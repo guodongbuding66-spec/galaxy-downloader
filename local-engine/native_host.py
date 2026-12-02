@@ -7,6 +7,7 @@ All requests go to the existing local Galaxy bridge on a fixed loopback port.
 from __future__ import annotations
 import ipaddress
 import json
+import math
 import re
 import struct
 import sys
@@ -16,6 +17,7 @@ import urllib.request
 
 HOST_NAME = "com.galaxy_downloader.local_engine"
 BASE = "http://127.0.0.1:17836"
+HEADLESS_BASE = "http://127.0.0.1:17837"
 MAX_INPUT = 32 * 1024
 MAX_BRIDGE = 8 * 1024 * 1024
 MAX_OUTPUT = 512 * 1024
@@ -47,12 +49,13 @@ def public_url(value):
     return value
 
 
-def bridge(path, payload=None, timeout=5):
-    if path not in {"/status", "/parse", "/download"}:
-        raise ValueError("Unsupported bridge route")
+def _loopback_json(base, path, payload=None, timeout=5, token=""):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     data = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": "application/json", "Accept": "application/json"})
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(base + path, data=data, headers=headers)
     try:
         response = opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as error:
@@ -71,14 +74,103 @@ def bridge(path, payload=None, timeout=5):
         return result
 
 
+def bridge(path, payload=None, timeout=5):
+    if path not in {"/status", "/parse", "/download"}:
+        raise ValueError("Unsupported bridge route")
+    return _loopback_json(BASE, path, payload, timeout)
+
+
+def headless(path, payload=None, timeout=5, token=""):
+    if path not in {"/v1/asr/providers", "/v1/media/sync", "/v1/media?limit=100&type=video",
+                    "/v1/media?limit=100&type=audio", "/v1/asr/transcribe"} and not re.fullmatch(
+        r"/v1/transcripts/[a-f0-9]{16,64}(?:/index|\?limit=5000)", path
+    ):
+        raise ValueError("Unsupported Headless route")
+    result = _loopback_json(HEADLESS_BASE, path, payload, timeout, token)
+    if not result.get("ok"):
+        raise RuntimeError("Headless 请求未成功")
+    return result
+
+
+def asr_token(value):
+    if not isinstance(value, str) or len(value) > 2048 or not re.fullmatch(r"[\x21-\x7e]*", value):
+        raise ValueError("无效 Headless Token")
+    return value
+
+
+def asr_media_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{16,64}", value):
+        raise ValueError("无效媒体 ID")
+    return value
+
+
+def asr_result(message, call):
+    token = asr_token(message.get("token", ""))
+    if message["op"] == "asr-list":
+        call("/v1/asr/providers", timeout=10, token=token)
+        call("/v1/media/sync", {}, timeout=120, token=token)
+        items = []
+        for kind in ("video", "audio"):
+            response = call("/v1/media?limit=100&type=" + kind, timeout=15, token=token)
+            for row in response.get("items", [])[:100]:
+                if not isinstance(row, dict) or row.get("mediaType") != kind:
+                    continue
+                try:
+                    media_id = asr_media_id(row.get("id"))
+                except ValueError:
+                    continue
+                items.append({"id": media_id, "title": clip(row.get("title"), 300), "mediaType": kind})
+        return {"ok": True, "items": items}
+    media_id = asr_media_id(message.get("mediaId"))
+    language = message.get("language", "")
+    if language not in ("", "zh", "en"):
+        raise ValueError("不支持的语音语言")
+    transcribed = call("/v1/asr/transcribe", {"mediaId": media_id, "language": language, "timeoutSeconds": 7200}, timeout=7260, token=token)
+    result = transcribed.get("transcript", {})
+    if not isinstance(result, dict) or result.get("ready") is not True or result.get("mediaId") != media_id:
+        raise RuntimeError("语音识别未生成当前媒体的逐字稿")
+    indexed = call("/v1/transcripts/" + media_id + "/index", {}, timeout=120, token=token)
+    response = call("/v1/transcripts/" + media_id + "?limit=5000", timeout=30, token=token)
+    rows = response.get("segments")
+    if not isinstance(rows, list):
+        raise ValueError("逐字稿格式无效")
+    segments = []
+    used = 0
+    for row in rows[:5000]:
+        if not isinstance(row, dict):
+            continue
+        try:
+            start, end = float(row["startSeconds"]), float(row["endSeconds"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        text = row.get("text")
+        if not isinstance(text, str) or not text.strip() or not math.isfinite(start) or not math.isfinite(end) or not 0 <= start <= end <= 31_536_000:
+            continue
+        segment = {"startSeconds": start, "endSeconds": end, "text": text}
+        # Account for the serialized UTF-8 bytes, not just the character count.
+        cost = len(json.dumps(segment, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+        if used + cost > MAX_OUTPUT - 4096:
+            break
+        used += cost
+        segments.append(segment)
+    if not segments:
+        raise RuntimeError("未获取到有效逐字稿")
+    count = indexed.get("segmentCount")
+    total = count if isinstance(count, int) and count >= len(rows) else len(rows)
+    return {"ok": True, "segments": segments, "total": total,
+            "partial": len(segments) < total or len(rows) >= 5000}
+
+
 def clip(value, size):
     return str(value or "")[:size]
 
 
-def dispatch(message, call=bridge):
+def dispatch(message, call=bridge, asr_call=headless):
     if not isinstance(message, dict):
         raise ValueError("需要 JSON 对象")
     op = message.get("op")
+    if op in ("asr-list", "asr-transcribe"):
+        return asr_result(message, asr_call)
     if op == "status":
         result = call("/status")
         if not result.get("ok"):

@@ -97,6 +97,40 @@ class NativeHostTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_asr_media_library_is_filtered_and_token_forwarded(self):
+        media_id = "a"*32
+        def call(path, payload=None, timeout=5, token=""):
+            self.assertEqual(token, "test-token")
+            if path.endswith("type=video"):
+                return {"ok":True,"items":[{"id":media_id,"mediaType":"video","title":"demo","path":"private"},{"id":"invalid","mediaType":"video"}]}
+            return {"ok":True,"items":[]}
+        result=dispatch({"op":"asr-list","token":"test-token"},asr_call=call)
+        self.assertEqual(result["items"],[{"id":media_id,"mediaType":"video","title":"demo"}])
+
+    def test_asr_transcript_routes_and_partial_budget(self):
+        media_id="b"*32
+        calls=[]
+        def call(path,payload=None,timeout=5,token=""):
+            calls.append(path)
+            if path=="/v1/asr/transcribe":
+                self.assertEqual(payload["language"],"zh")
+                return {"ok":True,"transcript":{"ready":True,"mediaId":media_id}}
+            if path.endswith("/index"):
+                return {"ok":True,"segmentCount":3}
+            return {"ok":True,"segments":[{"startSeconds":0,"endSeconds":1,"text":"你好"},{"startSeconds":1,"endSeconds":2,"text":"x"*600000},{"startSeconds":2,"endSeconds":3,"text":"end"}]}
+        result=dispatch({"op":"asr-transcribe","mediaId":media_id,"language":"zh"},asr_call=call)
+        self.assertEqual(calls,["/v1/asr/transcribe","/v1/transcripts/"+media_id+"/index","/v1/transcripts/"+media_id+"?limit=5000"])
+        self.assertEqual(result["segments"],[{"startSeconds":0.0,"endSeconds":1.0,"text":"你好"}])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["total"],3)
+
+    def test_asr_validation_before_network(self):
+        def forbidden(*args,**kwargs):
+            self.fail("invalid message made network request")
+        for message in ({"op":"asr-list","token":"x\nInjected: yes"},{"op":"asr-transcribe","mediaId":"../secrets"},{"op":"asr-transcribe","mediaId":"c"*32,"language":"unsupported"}):
+            with self.assertRaises(ValueError):
+                dispatch(message,asr_call=forbidden)
+
     def test_not_claim_rejected_download(self):
         with self.assertRaises(RuntimeError):
             dispatch({"op":"download","url":"https://example.com/a","quality":"best"},lambda *a,**kw:{"ok":False,"accepted":False,"message":"busy"})

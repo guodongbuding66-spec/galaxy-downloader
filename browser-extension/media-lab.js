@@ -54,26 +54,42 @@ $("scene-form").addEventListener("submit",async e=>{
   finally{if(worker)await worker.terminate().catch(()=>{});video.removeAttribute("src");video.load();URL.revokeObjectURL(object);sceneBusy=false;$("scene-run").disabled=false;$("scene-stop").disabled=true;$("ocr-run").disabled=!ocrAvailable;}
 });
 let segments=[],asrBusy=false;
-const BASE="http://127.0.0.1:17837";
-async function request(path,body,timeout=30000){
-  const token=$("asr-token").value.trim();const headers={};if(token)headers.Authorization="Bearer "+token;
-  if(body!==undefined)headers["Content-Type"]="application/json";
-  const response=await fetch(BASE+path,{method:body===undefined?"GET":"POST",headers,body:body===undefined?undefined:JSON.stringify(body),credentials:"omit",redirect:"error",signal:AbortSignal.timeout(timeout)});
-  const data=await response.json();if(!response.ok||!data.ok)throw Error(data.error||data.code||"HTTP "+response.status);return data;
+async function asrRequest(message){
+  const data=await api.runtime.sendNativeMessage("com.galaxy_downloader.local_engine",{...message,token:$("asr-token").value.trim()});
+  if(!data||data.ok!==true)throw Error(data?.error||"本机连接器请求失败");
+  return data;
 }
-$("asr-load").addEventListener("click",async()=>{if(asrBusy)return;asrBusy=true;$("asr-load").disabled=true;$("asr-run").disabled=true;
-  try{await request("/v1/asr/providers");await request("/v1/media/sync",{});const data=await request("/v1/media?limit=100");const select=$("asr-media");select.replaceChildren();
-    for(const item of data.items||[]){if(!["audio","video"].includes(item.mediaType)||!/^[a-f0-9]{16,64}$/.test(item.id))continue;const option=document.createElement("option");option.value=item.id;option.textContent=item.title||item.id;select.append(option);}
-    select.disabled=!select.options.length;$("asr-run").disabled=select.disabled;status("asr-status",select.disabled?"媒体库为空，请先下载媒体":"已连接 · "+select.options.length+" 项媒体");
-  }catch(error){status("asr-status","本机 ASR 不可用："+String(error.message||error));}
+$("asr-load").addEventListener("click",async()=>{
+  if(asrBusy)return;
+  asrBusy=true;$("asr-load").disabled=true;$("asr-run").disabled=true;$("asr-media").disabled=true;
+  const select=$("asr-media");select.replaceChildren();segments=[];$("asr-result").value="";
+  for(const format of ["txt","srt","vtt"])$("asr-"+format).disabled=true;
+  try{
+    const allowed=await api.permissions.request({permissions:["nativeMessaging"]});
+    if(!allowed)throw Error("未授权本机消息权限");
+    status("asr-status","正在同步本机媒体库…");
+    const data=await asrRequest({op:"asr-list"});
+    for(const item of data.items||[]){
+      if(!["audio","video"].includes(item.mediaType)||!/^[a-f0-9]{16,64}$/.test(item.id))continue;
+      const option=document.createElement("option");option.value=item.id;option.textContent=item.title||item.id;select.append(option);
+    }
+    select.disabled=!select.options.length;$("asr-run").disabled=select.disabled;
+    status("asr-status",select.disabled?"媒体库为空，请先下载媒体":"已连接 · "+select.options.length+" 项媒体（每种类型最多 100 项）");
+  }catch(error){status("asr-status","本机 ASR 不可用："+String(error.message||error)+"。请确认已注册连接器，启动 Headless 服务，并填写有效 Token（如已启用）。");}
   finally{asrBusy=false;$("asr-load").disabled=false;}
 });
-$("asr-run").addEventListener("click",async()=>{if(asrBusy)return;const mediaId=$("asr-media").value;if(!/^[a-f0-9]{16,64}$/.test(mediaId))return;asrBusy=true;$("asr-run").disabled=true;$("asr-load").disabled=true;$("asr-media").disabled=true;segments=[];$("asr-result").value="";for(const format of ["txt","srt","vtt"])$("asr-"+format).disabled=true;
-  try{status("asr-status","本机语音识别运行中，请保持页面打开");await request("/v1/asr/transcribe",{mediaId,language:$("asr-language").value},14400000);
-    await request("/v1/transcripts/"+mediaId+"/index",{},120000);
-    const data=await request("/v1/transcripts/"+mediaId+"?limit=5000");segments=Array.isArray(data.segments)?data.segments:[];
-    $("asr-result").value=exportSegments(segments,"txt");for(const format of ["txt","srt","vtt"])$("asr-"+format).disabled=!segments.length;
-    status("asr-status","识别完成 · "+segments.length+" 段"+(segments.length>=5000?"（展示与导出上限 5000 段）":""));
+$("asr-run").addEventListener("click",async()=>{
+  if(asrBusy)return;
+  const mediaId=$("asr-media").value;if(!/^[a-f0-9]{16,64}$/.test(mediaId))return;
+  asrBusy=true;$("asr-run").disabled=true;$("asr-load").disabled=true;$("asr-media").disabled=true;
+  segments=[];$("asr-result").value="";for(const format of ["txt","srt","vtt"])$("asr-"+format).disabled=true;
+  try{
+    status("asr-status","本机语音识别运行中，请保持页面打开");
+    const data=await asrRequest({op:"asr-transcribe",mediaId,language:$("asr-language").value});
+    segments=Array.isArray(data.segments)?data.segments:[];
+    if(!segments.length)throw Error("逐字稿为空");
+    $("asr-result").value=exportSegments(segments,"txt");for(const format of ["txt","srt","vtt"])$("asr-"+format).disabled=false;
+    status("asr-status","已读取 "+segments.length+" / "+data.total+" 段"+(data.partial?"（仅部分结果；完整逐字稿请在本地引擎导出）":""));
   }catch(error){status("asr-status",String(error.message||error));}
   finally{asrBusy=false;$("asr-run").disabled=false;$("asr-load").disabled=false;$("asr-media").disabled=false;}
 });
