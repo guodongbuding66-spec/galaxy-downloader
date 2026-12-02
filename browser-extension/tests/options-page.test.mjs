@@ -42,3 +42,16 @@ test("settings UI includes responsive and dark-mode treatment", () => {
   assert(css.includes("@media(prefers-color-scheme:dark)"));
   assert(css.includes("focus-visible"));
 });
+
+
+test("native messaging is optional and every workbench control has a unique ID", () => {
+  assert(manifest.optional_permissions.includes("nativeMessaging"));
+  assert(!manifest.permissions.includes("nativeMessaging"));
+  const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(match=>match[1]);
+  assert.equal(new Set(ids).size,ids.length);
+  for(const file of ["download-center.js","native-client.js","media-lab.js"]) {
+    const source=fs.readFileSync(path.join(root,file),"utf8");
+    for(const match of source.matchAll(/\$\("([^"]+)"\)/g))assert(ids.includes(match[1]),file+": "+match[1]);
+    assert(html.includes('src="'+file+'"'));
+  }
+});

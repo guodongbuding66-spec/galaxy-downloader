@@ -193,6 +193,8 @@ jobs:
           python scripts/test-local-ffmpeg-update-status.py
           python scripts/test-local-recovery-policy.py
           python scripts/test-local-desktop-hooks.py
+          python local-engine/test_native_host.py
+          python local-engine/test_workbench_v18_native.py
 
       - name: Exercise Edge or Chrome CDP renderer
         run: python scripts/test-dynamic-document.py
@@ -209,6 +211,13 @@ jobs:
           --collect-all yt_dlp
           --add-data "local-engine/VERSION;."
           local-engine/entrypoint.py
+
+      - name: Build native messaging connector
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
 
       - name: Verify packaged executable architecture
         shell: pwsh
@@ -231,6 +240,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/package | Out-Null
           Copy-Item dist/GalaxyLocalEngine.exe dist/package/GalaxyLocalEngine.exe
+          Copy-Item dist/GalaxyNativeHost.exe dist/package/GalaxyNativeHost.exe
+          Copy-Item local-engine/register-native-host.ps1 dist/package/register-native-host.ps1
           Copy-Item local-engine/install.cmd dist/package/install.cmd
           Copy-Item local-engine/install.ps1 dist/package/install.ps1
           Copy-Item local-engine/uninstall.cmd dist/package/uninstall.cmd
@@ -250,6 +261,7 @@ jobs:
           -Architecture '${{ matrix.arch }}'
           -Path @(
             'dist/package/GalaxyLocalEngine.exe',
+            'dist/package/GalaxyNativeHost.exe',
             'dist/package/yt-dlp.exe',
             'dist/package/ffmpeg/bin/ffmpeg.exe',
             'dist/package/ffmpeg/bin/ffprobe.exe'
@@ -263,6 +275,8 @@ jobs:
         run: |
           $required = @(
             'GalaxyLocalEngine.exe',
+            'GalaxyNativeHost.exe',
+            'register-native-host.ps1',
             'yt-dlp.exe',
             'ffmpeg\bin\ffmpeg.exe',
             'ffmpeg\bin\ffprobe.exe',
@@ -296,7 +310,7 @@ jobs:
             throw "Protocol command does not target the installed executable: $registeredCommand"
           }
 
-          foreach ($file in @('VERSION', 'yt-dlp.exe', 'ffmpeg\bin\ffmpeg.exe', 'ffmpeg\bin\ffprobe.exe')) {
+          foreach ($file in @('GalaxyNativeHost.exe', 'register-native-host.ps1', 'VERSION', 'yt-dlp.exe', 'ffmpeg\bin\ffmpeg.exe', 'ffmpeg\bin\ffprobe.exe')) {
             if (-not (Test-Path (Join-Path $testInstall $file))) {
               throw "Portable install is missing $file"
             }
@@ -312,7 +326,27 @@ jobs:
           }
           Write-Host "Bundled yt-dlp version: $externalVersion"
 
+          $nativeRegistration = Join-Path $testInstall 'register-native-host.ps1'
+          $nativeHosts = @{
+            Chrome = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+            Edge = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+            Firefox = 'HKCU:\Software\Mozilla\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+          }
+          foreach ($browser in @('Chrome','Edge','Firefox')) {
+            if ($browser -eq 'Firefox') { & $nativeRegistration -Browser $browser }
+            else { & $nativeRegistration -Browser $browser -ExtensionId ('a' * 32) }
+            $manifestPath = (Get-Item $nativeHosts[$browser]).GetValue('')
+            $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+            if ($manifest.path -ne (Join-Path $testInstall 'GalaxyNativeHost.exe')) { throw "$browser connector points to the wrong executable" }
+            if ($browser -eq 'Firefox') {
+              if ($manifest.allowed_extensions[0] -ne 'galaxy-media-capture@galaxy-downloader') { throw 'Firefox ID mismatch' }
+            } elseif ($manifest.allowed_origins[0] -ne ('chrome-extension://' + ('a' * 32) + '/')) { throw "$browser ID mismatch" }
+          }
+
           & 'dist/package/uninstall.ps1' -InstallDir $testInstall
+          foreach ($key in $nativeHosts.Values) {
+            if (Test-Path $key) { throw "Native host registration remained after uninstall: $key" }
+          }
           if (Test-Path 'HKCU:\Software\Classes\galaxy-downloader') {
             throw 'galaxy-downloader protocol registration remained after uninstall'
           }
