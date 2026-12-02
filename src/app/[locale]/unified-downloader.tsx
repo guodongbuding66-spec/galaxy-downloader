@@ -14,7 +14,6 @@ import type { MediaPreviewRequest } from '@/components/downloader/media-preview'
 import { buildResultPreviewForSelection } from '@/components/downloader/media-preview';
 import { LocalEngineSetupHint } from '@/components/downloader/LocalEngineSetupHint';
 import { BatchWorkbench } from '@/components/downloader/BatchWorkbench';
-const ContentCollectionWorkbench = dynamic(() => import('@/components/downloader/ContentCollectionWorkbench').then(m => m.ContentCollectionWorkbench), { ssr: false });
 import {
     ArrowUp,
     ChevronDown,
@@ -34,6 +33,8 @@ import { useDictionary } from '@/i18n/client';
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors';
 import { getPlatformLabel, normalizePlatform } from '@/lib/platforms';
 import { UnifiedParseReloadError, requestUnifiedParse } from '@/lib/unified-parse';
+
+const ContentCollectionWorkbench = dynamic(() => import('@/components/downloader/ContentCollectionWorkbench').then(m => m.ContentCollectionWorkbench), { ssr: false });
 
 const UnifiedDownloaderLowerSections = dynamic(
     () => import('./unified-downloader-lower-sections').then((m) => m.UnifiedDownloaderLowerSections),

@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="workspace"><aside class="navigation"><div class="brand-mark">G</div><strong>Galaxy</strong><span>Media Capture</span><nav aria-label="工作台"><a href="#download-center">下载中心</a><a href="#media-tools">媒体处理</a><a href="#discovery-title">发现设置</a><a href="#domains-title">忽略域名</a><a href="#handoff-title">桌面引擎</a></nav><a class="web-link" href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">打开网页工作台 ↗</a></aside><main class="page-shell">
+  <div class="workspace"><aside class="navigation"><div class="brand-mark">G</div><strong>Galaxy</strong><span>Media Capture</span><nav aria-label="工作台"><a href="#download-center">下载中心</a><a href="#media-tools">媒体处理</a><a href="#scene-tools">智能截帧 / OCR</a><a href="#asr-tools">口播转文字</a><a href="#discovery-title">发现设置</a><a href="#domains-title">忽略域名</a><a href="#handoff-title">桌面引擎</a></nav><a class="web-link" href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">打开网页工作台 ↗</a></aside><main class="page-shell">
     <header class="page-header">
       <div>
         <p class="eyebrow">GALAXY MEDIA CAPTURE</p>
@@ -33,6 +33,28 @@
         <p class="help">截帧保留视频原有像素和水印；图文原图请优先通过网页或当前页面媒体候选列表保存。</p>
       </form><progress id="media-progress" max="1" value="0" hidden></progress><p id="media-status" role="status" aria-live="polite" class="help">单任务输入上限 128 MiB。请保持此页打开；不支持 DRM 或需登录的流媒体。</p>
     </section>
+    <section class="settings-card" id="scene-tools">
+      <div class="section-heading"><div><h2>智能截帧与画面文字</h2><p>对本地视频均匀采样，按画面差异筛选关键帧；相似画面自动合并。不会去除嵌入视频的水印。</p></div></div>
+      <form id="scene-form" class="download-form">
+        <label for="scene-file">视频文件（浏览器支持的 MP4 / WebM 等）</label><input id="scene-file" type="file" accept="video/*" required>
+        <label for="scene-count">最多采样帧数（5–60）</label><input id="scene-count" type="number" min="5" max="60" value="24" required>
+        <label for="scene-threshold">画面差异阈值（0–64，越大筛选越严格）</label><input id="scene-threshold" type="number" min="1" max="64" value="10" required>
+        <label><input id="scene-ocr" type="checkbox"> 同时识别关键帧文字（需要 OCR 增强构建）</label>
+        <div class="input-row"><button id="scene-run" class="primary" type="submit">提取关键帧 ZIP</button><button id="scene-stop" type="button" class="secondary" disabled>停止</button></div>
+      </form><p id="scene-status" role="status" aria-live="polite" class="help">输出 JPG、时间戳和可选 OCR 文本；图片保持原画面比例，长边最多 1920px。</p>
+      <form id="ocr-form" class="download-form"><label for="ocr-file">独立图片 OCR</label><input id="ocr-file" type="file" accept="image/*" required><button id="ocr-run" class="primary" type="submit" disabled>识别中文 / 英文</button><textarea id="ocr-result" rows="5" readonly aria-label="OCR 结果"></textarea><button id="ocr-save" type="button" class="secondary" disabled>保存文字 TXT</button></form><p id="ocr-status" class="help" role="status">检测 OCR 引擎…</p>
+    </section>
+    <section class="settings-card" id="asr-tools">
+      <div class="section-heading"><div><h2>视频口播转文字 · Local Engine</h2><p>连接本机 Galaxy Headless 的 ASR 服务，选择已下载的视频或音频。识别模型在本机运行，令牌仅保留在当前输入框。</p></div></div>
+      <div class="download-form"><label for="asr-token">本机服务 Bearer Token（未设置可留空）</label><input id="asr-token" type="password" autocomplete="off">
+      <button id="asr-load" type="button" class="secondary">连接 127.0.0.1:17837 并刷新媒体库</button>
+      <label for="asr-media">本地媒体</label><select id="asr-media" disabled><option>请先连接</option></select>
+      <label for="asr-language">语音语言</label><select id="asr-language"><option value="">自动</option><option value="zh">中文</option><option value="en">英语</option></select>
+      <button id="asr-run" type="button" class="primary" disabled>生成逐字稿</button>
+      <p id="asr-status" role="status" aria-live="polite" class="help">请先启动支持 ASR 的 Galaxy Headless，并安装语音识别模型。</p>
+      <textarea id="asr-result" rows="6" readonly aria-label="语音识别结果"></textarea>
+      <div class="input-row"><button id="asr-txt" type="button" class="secondary" disabled>TXT</button><button id="asr-srt" type="button" class="secondary" disabled>SRT</button><button id="asr-vtt" type="button" class="secondary" disabled>VTT</button></div></div>
+    </section>
     <section class="settings-card" aria-labelledby="discovery-title">
       <div class="section-heading"><div><h2 id="discovery-title">媒体发现</h2><p>过滤页面中尺寸过小的图片和视频，减少图标、头像和预览碎片。</p></div></div>
       <div class="size-grid">
@@ -52,6 +74,7 @@
     <footer class="action-bar"><div id="status" class="status" role="status" aria-live="polite">正在读取设置…</div><button id="reset" class="secondary" type="button">恢复默认</button><button id="save" class="primary" type="button">保存设置</button></footer>
   </main></div>
   <script type="module" src="download-center.js"></script>
+  <script type="module" src="media-lab.js"></script>
   <script type="module" src="options.js"></script>
 </body>
 </html>

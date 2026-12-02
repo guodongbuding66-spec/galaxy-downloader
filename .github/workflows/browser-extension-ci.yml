@@ -42,6 +42,8 @@ jobs:
           node --check browser-extension/download-center.js
           node --check browser-extension/download-center-core.js
           node --check browser-extension/build-enhanced.mjs
+          node --check browser-extension/media-lab.js
+          node --check browser-extension/media-lab-core.js
           node --check browser-extension/page-probe.js
           node -e "JSON.parse(require('node:fs').readFileSync('browser-extension/manifest.json','utf8'))"
 
@@ -53,6 +55,7 @@ jobs:
           node --test browser-extension/tests/handoff-policy.test.mjs
           node --test browser-extension/tests/options-page.test.mjs
           node --test browser-extension/tests/download-center.test.mjs
+          node --test browser-extension/tests/media-lab.test.mjs
 
   firefox-package:
     runs-on: ubuntu-latest
@@ -81,7 +84,7 @@ jobs:
           mkdir -p dist/firefox-unpacked
           python -m zipfile -e dist/GalaxyMediaCapture-Firefox.xpi dist/firefox-unpacked
           node -e "JSON.parse(require('node:fs').readFileSync('dist/firefox-unpacked/manifest.json','utf8'))"
-          for file in background.js candidate-browser.js content.js dynamic-scan.js element-actions.js media-core.js settings-core.js handoff-policy.js auto-handoff.js options.js page-probe.js download-center.js download-center-core.js; do
+          for file in background.js candidate-browser.js content.js dynamic-scan.js element-actions.js media-core.js settings-core.js handoff-policy.js auto-handoff.js options.js page-probe.js download-center.js download-center-core.js media-lab.js media-lab-core.js; do
             node --check "dist/firefox-unpacked/$file"
           done
           if grep -R -n -F 'chrome.' dist/firefox-unpacked --include='*.js'; then
@@ -109,8 +112,11 @@ jobs:
           cache: true
           install: false
       - run: pnpm install --frozen-lockfile
+      - name: Install pinned OCR build inputs
+        run: npm install --prefix "$RUNNER_TEMP/galaxy-ocr" --no-audit --no-fund --ignore-scripts --no-package-lock tesseract.js@6.0.1 tesseract.js-core@6.0.0 @tesseract.js-data/eng@1.0.0 @tesseract.js-data/chi_sim@1.0.0
       - name: Build both enhanced extensions
         run: |
+          export GALAXY_OCR_NODE_MODULES="$RUNNER_TEMP/galaxy-ocr/node_modules"
           node browser-extension/build-enhanced.mjs
           node browser-extension/build-enhanced.mjs --firefox
           for target in chromium-enhanced firefox-enhanced; do
@@ -120,6 +126,9 @@ jobs:
             test -s "$dir/vendor/core/ffmpeg-core.js"
             test -s "$dir/vendor/core/ffmpeg-core.wasm"
             test -s "$dir/options.html"
+            test -s "$dir/vendor/jszip.min.js"
+            test -s "$dir/vendor/ocr/worker.min.js"
+            test -s "$dir/vendor/ocr/lang/chi_sim.traineddata.gz"
           done
       - name: Upload unpacked development builds (not store-signed)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
