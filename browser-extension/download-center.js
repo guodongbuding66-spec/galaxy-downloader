@@ -41,8 +41,9 @@ let ffmpeg=null, controller=null, busy=false, ready=false;
 async function detect() {
   try {
     const module=await import(urlFor("vendor/ffmpeg/index.js"));
-    const response=await fetch(urlFor("vendor/core/ffmpeg-core.js"),{method:"HEAD"});
+    const response=await fetch(urlFor("vendor/core/ffmpeg-core.js"));
     if(!response.ok||typeof module.FFmpeg!=="function")throw Error("missing");
+    await response.body?.cancel();
     ready=true;say("engine-state","已打包 · 按需启动");$("media-run").disabled=false;
   }catch{say("engine-state","未打包");say("media-status","当前为轻量版。请使用 build-enhanced.mjs 构建内置 FFmpeg 版本，或使用桌面引擎。");}
 }

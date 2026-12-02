@@ -96,3 +96,35 @@ jobs:
           path: dist/GalaxyMediaCapture-Firefox.xpi
           if-no-files-found: error
           retention-days: 30
+
+  enhanced-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Build both enhanced extensions
+        run: |
+          node browser-extension/build-enhanced.mjs
+          node browser-extension/build-enhanced.mjs --firefox
+          for target in chromium-enhanced firefox-enhanced; do
+            dir="browser-extension/dist/$target"
+            test -s "$dir/vendor/ffmpeg/index.js"
+            test -s "$dir/vendor/ffmpeg/worker.js"
+            test -s "$dir/vendor/core/ffmpeg-core.js"
+            test -s "$dir/vendor/core/ffmpeg-core.wasm"
+            test -s "$dir/options.html"
+          done
+      - name: Upload unpacked development builds (not store-signed)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: GalaxyMediaCapture-enhanced-dev
+          path: browser-extension/dist/*-enhanced/
+          if-no-files-found: error
+          retention-days: 7
