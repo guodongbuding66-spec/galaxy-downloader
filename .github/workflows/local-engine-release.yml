@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build-and-release:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -155,6 +156,17 @@ jobs:
           --add-data "local-engine/VERSION;."
           local-engine/entrypoint.py
 
+      - name: Build optional native messaging connector
+        if: steps.release.outputs.exists != 'true'
+        shell: pwsh
+        run: |
+          python local-engine/test_native_host.py
+          if ($LASTEXITCODE -ne 0) { throw "Native connector tests failed" }
+          pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
+          if ($LASTEXITCODE -ne 0) { throw "Native connector build failed" }
+          python local-engine/test_packaged_native_host.py dist/GalaxyNativeHost.exe
+          if ($LASTEXITCODE -ne 0) { throw "Packaged native connector smoke failed" }
+
       - name: Validate packaged executable self-test
         if: steps.release.outputs.exists != 'true'
         shell: pwsh
@@ -185,6 +197,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/package | Out-Null
           Copy-Item dist/GalaxyLocalEngine.exe dist/package/GalaxyLocalEngine.exe
+          Copy-Item dist/GalaxyNativeHost.exe dist/package/GalaxyNativeHost.exe
+          Copy-Item local-engine/register-native-host.ps1 dist/package/register-native-host.ps1
           Copy-Item local-engine/install.cmd dist/package/install.cmd
           Copy-Item local-engine/install.ps1 dist/package/install.ps1
           Copy-Item local-engine/uninstall.cmd dist/package/uninstall.cmd
@@ -204,6 +218,8 @@ jobs:
         run: |
           $required = @(
             'GalaxyLocalEngine.exe',
+            'GalaxyNativeHost.exe',
+            'register-native-host.ps1',
             'yt-dlp.exe',
             'ffmpeg\bin\ffmpeg.exe',
             'ffmpeg\bin\ffprobe.exe',
@@ -254,7 +270,27 @@ jobs:
           }
           Write-Host "Bundled yt-dlp version: $externalVersion"
 
+          $nativeRegistration = Join-Path $testInstall 'register-native-host.ps1'
+          $nativeHosts = @{
+            Chrome = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+            Edge = 'HKCU:\Software\Microsoft\Edge\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+            Firefox = 'HKCU:\Software\Mozilla\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+          }
+          foreach ($browser in @('Chrome','Edge','Firefox')) {
+            if ($browser -eq 'Firefox') { & $nativeRegistration -Browser $browser }
+            else { & $nativeRegistration -Browser $browser -ExtensionId ('a' * 32) }
+            $manifestPath = (Get-Item $nativeHosts[$browser]).GetValue('')
+            $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+            if ($manifest.path -ne (Join-Path $testInstall 'GalaxyNativeHost.exe')) { throw "$browser connector points to the wrong executable" }
+            if ($browser -eq 'Firefox') {
+              if ($manifest.allowed_extensions[0] -ne 'galaxy-media-capture@galaxy-downloader') { throw 'Firefox ID mismatch' }
+            } elseif ($manifest.allowed_origins[0] -ne ('chrome-extension://' + ('a' * 32) + '/')) { throw "$browser ID mismatch" }
+          }
+
           & 'dist/package/uninstall.ps1' -InstallDir $testInstall
+          foreach ($key in $nativeHosts.Values) {
+            if (Test-Path $key) { throw "Native host registration remained after uninstall: $key" }
+          }
           if (Test-Path 'HKCU:\Software\Classes\galaxy-downloader') {
             throw 'galaxy-downloader protocol registration remained after uninstall'
           }

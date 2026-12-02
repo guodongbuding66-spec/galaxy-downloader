@@ -4,10 +4,12 @@ import type { UnifiedParseResult } from '@/lib/types';
 import { DocumentTextActions } from './DocumentTextActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
 import { ImageArchiveActions } from './ImageArchiveActions';
+import { ImageSourceNotice } from './ImageSourceNotice';
+import { SubtitleExportPanel } from './SubtitleExportPanel';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import { type MediaPreviewRequest } from './media-preview';
 import { ResultCardHeader } from './ResultCardHeader';
-import { getResultMediaActions, resolveResultDisplayImages } from './result-card-visibility';
+import { getResultMediaActions, resolveResultDisplayImages, resolveResultDownloadImages } from './result-card-visibility';
 import { SinglePartButtons } from './SinglePartButtons';
 
 type ResultData = NonNullable<UnifiedParseResult['data']>;
@@ -31,6 +33,7 @@ export function ImageResultPanel({
         images: result.images,
         coverUrl: result.cover,
     });
+    const downloadImages = resolveResultDownloadImages(displayImages,result.images);
     const documentText = result.textContent || result.desc || '';
     const embeddedVideos = result.videos || [];
 
@@ -63,9 +66,11 @@ export function ImageResultPanel({
                     sourceUrl={result.url}
                 />
 
+                <SubtitleExportPanel key={result.url} tracks={result.subtitles} title={result.title} />
+                {displayImages.length > 0 ? <ImageSourceNotice /> : null}
                 {displayImages.length > 1 ? (
                     <ImageArchiveActions
-                        images={displayImages}
+                        images={downloadImages}
                         title={result.title}
                         description={documentText}
                         markdownContent={result.markdownContent}
@@ -84,6 +89,7 @@ export function ImageResultPanel({
                         {displayImages.length > 0 ? (
                             <ImageNoteGrid
                                 images={displayImages}
+                                downloadImages={downloadImages}
                                 title={result.title}
                                 description={documentText}
                                 markdownContent={result.markdownContent}

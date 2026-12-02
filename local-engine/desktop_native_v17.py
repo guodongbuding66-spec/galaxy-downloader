@@ -8,7 +8,7 @@ from desktop_design_tokens import LAYOUT, TYPE, font
 from desktop_hooks import run_after_build_ui_hooks
 from media_policy import aria2c_available
 
-NATIVE_UI_REVISION = "1.7.0"
+NATIVE_UI_REVISION = "1.8.0"
 ui = None
 
 
@@ -121,6 +121,58 @@ def _metric(master, title: str, variable: tk.Variable) -> tk.Frame:
     return cell
 
 
+def _scroll_surface(parent, *, bg, padding=12):
+    """Independently scrollable content; never clip expanded settings."""
+    outer = tk.Frame(parent, bg=bg)
+    outer.grid_columnconfigure(0, weight=1)
+    outer.grid_rowconfigure(0, weight=1)
+    canvas = tk.Canvas(outer, bg=bg, bd=0, highlightthickness=0, takefocus=True, width=1, height=1)
+    bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=bar.set)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    bar.grid(row=0, column=1, sticky="ns")
+    inner = tk.Frame(canvas, bg=bg, padx=padding, pady=padding)
+    item = canvas.create_window(0, 0, anchor="nw", window=inner)
+    def fit(_event=None):
+        canvas.configure(scrollregion=canvas.bbox("all"))
+    inner.bind("<Configure>", fit, add="+")
+    canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width), add="+")
+    canvas.bind("<Prior>", lambda _event: canvas.yview_scroll(-1, "pages"), add="+")
+    canvas.bind("<Next>", lambda _event: canvas.yview_scroll(1, "pages"), add="+")
+    canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"), add="+")
+    def wheel(event):
+        widget = event.widget
+        if isinstance(widget, (tk.Text, tk.Listbox, ttk.Combobox, ttk.Treeview)):
+            return
+        while widget is not None:
+            if widget is inner:
+                delta = -1 if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0 else 1
+                if canvas.yview() != (0.0, 1.0):
+                    canvas.yview_scroll(delta, "units")
+                    return "break"
+                return
+            widget = getattr(widget, "master", None)
+    for event_name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        parent.winfo_toplevel().bind(event_name, wheel, add="+")
+    return outer, inner
+
+
+def _arrange_buttons(parent, *, columns=2, leading=None):
+    """Reflow controls registered by legacy hooks without replacing commands."""
+    widgets = [widget for widget in parent.winfo_children() if widget.winfo_manager() == "pack"]
+    for widget in widgets:
+        widget.pack_forget()
+    for col in range(columns):
+        parent.grid_columnconfigure(col, weight=1, uniform="action")
+    row = 0
+    if leading in widgets:
+        leading.grid(row=0, column=0, columnspan=columns, sticky="ew", pady=(0, 8))
+        widgets.remove(leading)
+        row = 1
+    for index, widget in enumerate(widgets):
+        widget.grid(row=row + index // columns, column=index % columns, sticky="ew", padx=3, pady=3)
+
+
 def _build_quick_panel_v17(window, engine_module) -> None:
     import desktop_quick_download as quick
 
@@ -197,8 +249,9 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     controls = tk.Frame(panel, bg=ui.PANEL_2)
     controls.pack(fill="x", pady=(12, 0))
     left = tk.Frame(controls, bg=ui.PANEL_2)
-    left.pack(side="left")
-    _label(left, "登录环境", size="caption", color=ui.SUBTLE, bg=ui.PANEL_2).pack(side="left")
+    left.pack(fill="x")
+    left.grid_columnconfigure(1, weight=1)
+    _label(left, "登录环境", size="caption", color=ui.SUBTLE, bg=ui.PANEL_2).grid(row=0, column=0, sticky="w", pady=3)
     window._quick_browser_var = tk.StringVar(value=quick._BROWSER_BY_KEY["none"])
     ttk.Combobox(
         left,
@@ -207,8 +260,8 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         state="readonly",
         width=18,
         style="Galaxy.TCombobox",
-    ).pack(side="left", padx=(8, 16))
-    _label(left, "下载 Profile", size="caption", color=ui.SUBTLE, bg=ui.PANEL_2).pack(side="left")
+    ).grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=3)
+    _label(left, "下载方案", size="caption", color=ui.SUBTLE, bg=ui.PANEL_2).grid(row=1, column=0, sticky="w", pady=3)
     window._quick_profile_var = tk.StringVar(value=quick._AUTO_PROFILE_LABEL)
     window._quick_profile_ids = {quick._AUTO_PROFILE_LABEL: ""}
     window._quick_profile_combo = ttk.Combobox(
@@ -219,14 +272,14 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         width=19,
         style="Galaxy.TCombobox",
     )
-    window._quick_profile_combo.pack(side="left", padx=(8, 8))
+    window._quick_profile_combo.grid(row=1, column=1, sticky="ew", padx=(8, 8), pady=3)
     ui.ActionButton(
         left,
         text="刷新",
         command=lambda: quick._refresh_quick_profiles(window, engine_module),
         kind="ghost",
         compact=True,
-    ).pack(side="left")
+    ).grid(row=1, column=2, sticky="e", pady=3)
 
     window._quick_state_var = tk.StringVar(value="等待链接 · 不会在后台读取剪贴板或自动联网")
     _label(
@@ -235,7 +288,7 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         size="body_sm",
         color=ui.CYAN,
         bg=ui.PANEL_2,
-        wraplength=820,
+        wraplength=400,
         justify="left",
     ).pack(anchor="w", pady=(11, 0))
 
@@ -243,7 +296,7 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     window._quick_preview_panel = preview_panel
     window._quick_title_var = tk.StringVar()
     window._quick_meta_var = tk.StringVar()
-    _label(preview_panel, variable=window._quick_title_var, size="title_sm", weight="bold", bg=ui.PANEL_3, wraplength=760, justify="left").pack(anchor="w")
+    _label(preview_panel, variable=window._quick_title_var, size="title_sm", weight="bold", bg=ui.PANEL_3, wraplength=400, justify="left").pack(anchor="w")
     _label(preview_panel, variable=window._quick_meta_var, size="body_sm", color=ui.MUTED, bg=ui.PANEL_3).pack(anchor="w", pady=(4, 10))
 
     format_row = tk.Frame(preview_panel, bg=ui.PANEL_3)
@@ -267,7 +320,7 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         size="caption",
         color=ui.SUBTLE,
         bg=ui.PANEL_3,
-    ).pack(side="left")
+    ).pack(anchor="w", fill="x", pady=(0, 6))
     window._quick_download_button = ui.ActionButton(
         footer,
         text="下载所选内容",
@@ -275,12 +328,15 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         kind="primary",
     )
     window._quick_download_button.pack(side="right")
+    window._quick_caption_button = ui.ActionButton(footer, text="作品文案", command=lambda: quick._show_quick_caption(window), kind="secondary", compact=True)
+    window._quick_caption_button.pack(side="left")
+    window._quick_caption_button.state(["disabled"])
     window._quick_download_button.state(["disabled"])
 
     window._quick_preview = None
     window._quick_video_display = {}
     window._quick_audio_display = {}
-    window._quick_parse_generation = 0
+    quick._bind_quick_url_state(window)
     quick._refresh_quick_profiles(window, engine_module)
 
 
@@ -298,8 +354,9 @@ def install_native_desktop_v17(engine_module, ui_module):
 
     def build_ui(window) -> None:
         window.configure(bg=ui.BG)
-        window.geometry("1320x880")
-        window.minsize(1100, 760)
+        screen_w, screen_h = window.winfo_screenwidth(), window.winfo_screenheight()
+        window.geometry(f"{min(1400, max(920, screen_w - 72))}x{min(900, max(560, screen_h - 120))}")
+        window.minsize(920, 560)
         window.option_add("*Font", "{Segoe UI} 11")
         # Keep the platform's DPI-derived Tk scaling. V1.6 forced 1.0, which
         # made the native UI physically too small on common 125–200% displays.
@@ -315,7 +372,7 @@ def install_native_desktop_v17(engine_module, ui_module):
         shell = tk.Frame(window, bg=ui.BG)
         shell.pack(fill="both", expand=True)
 
-        header = tk.Frame(shell, bg=ui.BG, padx=28, pady=18)
+        header = tk.Frame(shell, bg=ui.BG, padx=18, pady=10)
         header.pack(fill="x")
         identity = tk.Frame(header, bg=ui.BG)
         identity.pack(side="left", fill="x", expand=True)
@@ -333,11 +390,19 @@ def install_native_desktop_v17(engine_module, ui_module):
             bg=ui.BG,
         ).pack(anchor="w", pady=(3, 0))
 
-        header_actions = tk.Frame(header, bg=ui.BG)
-        header_actions.pack(side="right", anchor="center")
+        body = tk.Frame(shell, bg=ui.BG, padx=12, pady=8)
+        body.pack(fill="both", expand=True)
+        body.grid_columnconfigure(0, weight=0, minsize=166)
+        body.grid_columnconfigure(1, weight=1, minsize=430)
+        body.grid_columnconfigure(2, weight=0, minsize=280)
+        body.grid_rowconfigure(0, weight=1)
+        nav_outer, header_actions = _scroll_surface(body, bg=ui.BG, padding=6)
+        nav_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        nav_title = _label(header_actions, "工作台 / 工具", size="caption", color=ui.SUBTLE, bg=ui.BG)
+        nav_title.pack(fill="x", anchor="w", pady=(4, 8))
         ui.ActionButton(
             header_actions,
-            text="打开 SparkDownloader",
+            text="在线工作台",
             command=lambda: webbrowser.open(ui.WEBSITE_URL),
             kind="secondary",
             compact=True,
@@ -351,21 +416,33 @@ def install_native_desktop_v17(engine_module, ui_module):
         )
         window._copy_diag_button.pack(side="left")
 
-        body = tk.Frame(shell, bg=ui.BG, padx=28)
-        body.pack(fill="both", expand=True, pady=(0, 26))
-        body.grid_columnconfigure(0, weight=72, uniform="workbench")
-        body.grid_columnconfigure(1, weight=28, uniform="workbench")
-        body.grid_rowconfigure(0, weight=1)
+        main_outer, main = _scroll_surface(body, bg=ui.PANEL, padding=14)
+        main_outer.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
+        rail_outer, rail = _scroll_surface(body, bg=ui.PANEL, padding=12)
+        rail_outer.grid(row=0, column=2, sticky="nsew")
+        current_layout = None
 
-        main = tk.Frame(body, bg=ui.PANEL, padx=20, pady=20, highlightthickness=1, highlightbackground=ui.BORDER)
-        main.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
-        rail = tk.Frame(body, bg=ui.PANEL, padx=18, pady=18, highlightthickness=1, highlightbackground=ui.BORDER)
-        rail.grid(row=0, column=1, sticky="nsew")
+        def reflow(event=None):
+            nonlocal current_layout
+            width = body.winfo_width()
+            if width <= 1:
+                return
+            compact = width < 1140
+            if compact == current_layout:
+                return
+            current_layout = compact
+            body.grid_columnconfigure(2, minsize=0 if compact else 280)
+            body.grid_rowconfigure(0, weight=3 if compact else 1)
+            body.grid_rowconfigure(1, weight=1 if compact else 0, minsize=145 if compact else 0)
+            nav_outer.grid_configure(rowspan=2 if compact else 1)
+            rail_outer.grid_configure(row=1 if compact else 0, column=1 if compact else 2, pady=(8, 0) if compact else 0, padx=(0, 10) if compact else 0)
+
+        body.bind("<Configure>", reflow, add="+")
 
         section_head = tk.Frame(main, bg=ui.PANEL)
         section_head.pack(fill="x")
         _label(section_head, "下载工作区", size="title", weight="bold").pack(side="left")
-        _label(section_head, "解析、选择、排队、恢复都在本机完成", size="body_sm", color=ui.MUTED).pack(side="right", anchor="s")
+        # The quick panel already explains the operation; avoid duplicating copy.
 
         current = tk.Frame(main, bg=ui.PANEL)
         current.pack(fill="x", pady=(18, 0))
@@ -425,16 +502,16 @@ def install_native_desktop_v17(engine_module, ui_module):
         )
         toggle.pack(side="left")
         window._advanced_summary_var = tk.StringVar(value="片段 · 章节 · 字幕/音轨 · SponsorBlock · aria2c")
-        _label(toggle_row, variable=window._advanced_summary_var, size="body_sm", color=ui.SUBTLE).pack(side="right")
+        _label(advanced, variable=window._advanced_summary_var, size="caption", color=ui.SUBTLE, wraplength=400, justify="left").pack(anchor="w", pady=(0, 4))
         window._advanced_panel = tk.Frame(advanced, bg=ui.PANEL_2, padx=16, pady=16, highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
         ui._build_advanced_panel(window, engine_module)
 
         actions = tk.Frame(main, bg=ui.PANEL)
         actions.pack(fill="x", side="bottom", pady=(18, 0))
-        window.cancel_button = ui.ActionButton(actions, text="取消当前任务", command=window.cancel, kind="danger")
+        window.cancel_button = ui.ActionButton(actions, text="取消任务", command=window.cancel, kind="danger")
         window.cancel_button.pack(side="left")
         window.cancel_button.state(["disabled"])
-        window.folder_button = ui.ActionButton(actions, text="打开下载目录", command=window.open_folder, kind="secondary")
+        window.folder_button = ui.ActionButton(actions, text="打开目录", command=window.open_folder, kind="secondary")
         window.folder_button.pack(side="right")
 
         queue_head = tk.Frame(rail, bg=ui.PANEL)
@@ -465,6 +542,9 @@ def install_native_desktop_v17(engine_module, ui_module):
         window._update_button.pack(fill="x")
 
         run_after_build_ui_hooks(window)
+        _arrange_buttons(header_actions, columns=1, leading=nav_title)
+        _arrange_buttons(queue_head, columns=2, leading=queue_copy)
+        _arrange_buttons(actions, columns=2)
         window._galaxy_ui_tick()
         window._galaxy_queue_tick()
 
@@ -474,7 +554,7 @@ def install_native_desktop_v17(engine_module, ui_module):
 
 
 def run_native_desktop_v17_self_test() -> None:
-    assert NATIVE_UI_REVISION == "1.7.0"
+    assert NATIVE_UI_REVISION == "1.8.0"
     assert TYPE["body"] >= 11
     assert TYPE["caption"] >= 9
     assert callable(install_native_desktop_v17)

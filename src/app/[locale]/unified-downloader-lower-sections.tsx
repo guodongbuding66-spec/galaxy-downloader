@@ -20,6 +20,7 @@ interface UnifiedDownloaderLowerSectionsProps {
     onRequestPreview: (request: MediaPreviewRequest) => void;
     onClearPreview: () => void;
     activePreview?: MediaPreviewRequest | null;
+    batchWorkbench?: ReactNode;
     mobileAd?: ReactNode;
     mobileGuides?: ReactNode;
     downloadHistory: RecentParseRecord[];
@@ -36,6 +37,7 @@ export function UnifiedDownloaderLowerSections({
     onRequestPreview,
     onClearPreview,
     activePreview,
+    batchWorkbench,
     mobileAd,
     mobileGuides,
     downloadHistory,
@@ -64,11 +66,7 @@ export function UnifiedDownloaderLowerSections({
                 </section>
             )}
 
-            {mobileAd && (
-                <div className="lg:hidden min-h-[250px] overflow-hidden rounded-lg">
-                    {mobileAd}
-                </div>
-            )}
+            {batchWorkbench}
 
             <section ref={historyRef} className="scroll-mt-20">
                 {hasRecentParses ? (
@@ -81,6 +79,12 @@ export function UnifiedDownloaderLowerSections({
                     <div className="min-h-[48px]" aria-hidden />
                 ) : null}
             </section>
+
+            {mobileAd && (
+                <div className="lg:hidden min-h-[250px] overflow-hidden rounded-lg">
+                    {mobileAd}
+                </div>
+            )}
 
             {mobileGuides && <div className="flex flex-col gap-3 lg:hidden">{mobileGuides}</div>}
         </div>

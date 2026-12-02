@@ -23,6 +23,13 @@ RUNTIME_FILES = (
     "options.html",
     "options.css",
     "options.js",
+    "download-center.js",
+    "download-center-core.js",
+    "media-lab.js",
+    "media-lab-core.js",
+    "post-assets.js",
+    "stream-core.js",
+    "native-client.js",
     "page-probe.js",
 )
 DEFAULT_OUTPUT = ROOT / "dist" / "GalaxyMediaCapture-Firefox.xpi"
@@ -57,6 +64,7 @@ def validate_manifests(chrome: dict[str, Any], firefox: dict[str, Any]) -> None:
         "version",
         "description",
         "permissions",
+        "optional_permissions",
         "host_permissions",
         "content_scripts",
         "action",

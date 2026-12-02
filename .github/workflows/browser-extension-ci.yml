@@ -39,6 +39,14 @@ jobs:
           node --check browser-extension/handoff-policy.js
           node --check browser-extension/auto-handoff.js
           node --check browser-extension/options.js
+          node --check browser-extension/download-center.js
+          node --check browser-extension/download-center-core.js
+          node --check browser-extension/build-enhanced.mjs
+          node --check browser-extension/media-lab.js
+          node --check browser-extension/media-lab-core.js
+          node --check browser-extension/post-assets.js
+          node --check browser-extension/stream-core.js
+          node --check browser-extension/native-client.js
           node --check browser-extension/page-probe.js
           node -e "JSON.parse(require('node:fs').readFileSync('browser-extension/manifest.json','utf8'))"
 
@@ -49,6 +57,10 @@ jobs:
           node --test browser-extension/tests/settings-core.test.mjs
           node --test browser-extension/tests/handoff-policy.test.mjs
           node --test browser-extension/tests/options-page.test.mjs
+          node --test browser-extension/tests/download-center.test.mjs
+          node --test browser-extension/tests/media-lab.test.mjs
+          node --test browser-extension/tests/post-assets.test.mjs
+          node --test browser-extension/tests/stream-core.test.mjs
 
   firefox-package:
     runs-on: ubuntu-latest
@@ -77,7 +89,7 @@ jobs:
           mkdir -p dist/firefox-unpacked
           python -m zipfile -e dist/GalaxyMediaCapture-Firefox.xpi dist/firefox-unpacked
           node -e "JSON.parse(require('node:fs').readFileSync('dist/firefox-unpacked/manifest.json','utf8'))"
-          for file in background.js candidate-browser.js content.js dynamic-scan.js element-actions.js media-core.js settings-core.js handoff-policy.js auto-handoff.js options.js page-probe.js; do
+          for file in background.js candidate-browser.js content.js dynamic-scan.js element-actions.js media-core.js settings-core.js handoff-policy.js auto-handoff.js options.js page-probe.js download-center.js download-center-core.js media-lab.js media-lab-core.js post-assets.js stream-core.js native-client.js; do
             node --check "dist/firefox-unpacked/$file"
           done
           if grep -R -n -F 'chrome.' dist/firefox-unpacked --include='*.js'; then
@@ -92,3 +104,56 @@ jobs:
           path: dist/GalaxyMediaCapture-Firefox.xpi
           if-no-files-found: error
           retention-days: 30
+
+  enhanced-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned OCR build inputs
+        run: npm install --prefix "$RUNNER_TEMP/galaxy-ocr" --no-audit --no-fund --ignore-scripts --no-package-lock tesseract.js@6.0.1 tesseract.js-core@6.0.0 @tesseract.js-data/eng@1.0.0 @tesseract.js-data/chi_sim@1.0.0
+      - name: Build both enhanced extensions
+        run: |
+          export GALAXY_OCR_NODE_MODULES="$RUNNER_TEMP/galaxy-ocr/node_modules"
+          node browser-extension/build-enhanced.mjs
+          node browser-extension/build-enhanced.mjs --firefox
+          for target in chromium-enhanced firefox-enhanced; do
+            dir="browser-extension/dist/$target"
+            test -s "$dir/vendor/ffmpeg/index.js"
+            test -s "$dir/vendor/ffmpeg/worker.js"
+            test -s "$dir/vendor/core/ffmpeg-core.js"
+            test -s "$dir/vendor/core/ffmpeg-core.wasm"
+            test -s "$dir/options.html"
+            test -s "$dir/vendor/jszip.min.js"
+            test -s "$dir/vendor/ocr/worker.min.js"
+            test -s "$dir/vendor/ocr/lang/chi_sim.traineddata.gz"
+          done
+      - name: Install browser and media fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Run real enhanced extension stream smoke
+        run: python browser-extension/tests/test_stream_browser.py
+      - name: Upload stream smoke evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-extension-stream-smoke
+          path: artifacts/extension-stream/
+          if-no-files-found: warn
+      - name: Upload unpacked development builds (not store-signed)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: GalaxyMediaCapture-enhanced-dev
+          path: browser-extension/dist/*-enhanced/
+          if-no-files-found: error
+          retention-days: 7

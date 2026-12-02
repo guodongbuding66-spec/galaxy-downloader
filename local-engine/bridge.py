@@ -468,6 +468,9 @@ def _success_payload(completed: subprocess.CompletedProcess[str], source_url: st
     data: dict[str, Any] = {
         "title": title,
         "desc": description,
+        "textContent": description,
+        "author": info.get("uploader") or info.get("channel") or info.get("creator"),
+        "publishedAt": info.get("upload_date"),
         "cover": thumbnail,
         "platform": _platform_name(info),
         "downloadAudioUrl": selected_audio_url,

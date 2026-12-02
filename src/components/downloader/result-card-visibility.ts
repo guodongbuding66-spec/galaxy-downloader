@@ -155,7 +155,7 @@ function extractResultImageUrl(value: string | UnifiedParseResultImage | null | 
         return ''
     }
 
-    if (typeof value.url === 'string') {
+    if (typeof value.url === 'string' && value.url.trim()) {
         return value.url.trim()
     }
 
@@ -185,7 +185,8 @@ export function resolveResultDisplayImages({
         return normalizedImages
     }
 
-    if (noteType === 'video' || noteType === 'audio') {
+    // Video posts may contain a separate photo gallery. Exclude the cover below.
+    if (noteType === 'audio') {
         return []
     }
 
@@ -195,6 +196,18 @@ export function resolveResultDisplayImages({
     }
 
     return normalizedImages.filter((imageUrl) => imageUrl !== normalizedCoverUrl)
+}
+
+/** Keep preview order but prefer an explicit download source for saving. */
+export function resolveResultDownloadImages(displayImages: string[], images?: Array<string | UnifiedParseResultImage> | null): string[] {
+    const preferred = new Map<string,string>()
+    for (const entry of images || []) {
+        if (typeof entry === 'string' || !entry) continue
+        const display = extractResultImageUrl(entry)
+        const source = entry.downloadUrl?.trim()
+        if (display && source && (/^https?:\/\//i.test(source) || /^\/api\//.test(source)) && !preferred.has(display)) preferred.set(display,source)
+    }
+    return displayImages.map(url => preferred.get(url) || url)
 }
 
 function isLoopbackImageProxy(parsed: URL): boolean {

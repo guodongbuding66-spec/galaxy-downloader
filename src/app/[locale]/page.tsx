@@ -25,16 +25,16 @@ export default async function HomePage({
             <StructuredData locale={locale} dict={dict} />
             <UnifiedDownloaderClient
                 leftRail={
-                    <div className="grid gap-3 md:col-span-2 md:grid-cols-3 xl:col-span-3">
+                    <div className="grid min-w-0 gap-3">
                         <TodayStatsCard dict={dict} />
                         <QuickStartCard dict={dict} locale={locale} />
                         <FreeSupportCard dict={dict} />
                     </div>
                 }
                 rightRail={
-                    <div className="space-y-3 md:col-span-2 xl:col-span-3">
+                    <div className="min-w-0 space-y-3">
                         <PlatformGuideCard dict={dict} />
-                        <div className="grid gap-3 lg:grid-cols-2">
+                        <div className="grid gap-3">
                             <ViewportSideRailAd slot="1341604736" showOn="desktop" minHeight={90} />
                             <ViewportSideRailAd slot="6380909506" showOn="desktop" minHeight={90} />
                         </div>

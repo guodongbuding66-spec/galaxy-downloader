@@ -29,6 +29,8 @@
   let batchButton = null;
   let selectButton = null;
   let candidates = [];
+  let captionPanel = null;
+  let postImagesButton = null;
   let activeFilter = "all";
   const selectedIds = new Set();
 
@@ -256,13 +258,58 @@
       for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
       renderTabs();
       renderRows();
-      setStatus(`已加载 ${candidates.length} 个候选源；真实 URL 不会显示在页面 UI 中。`, "success");
+      setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
     } catch (error) {
       candidates = [];
       renderTabs();
       renderRows();
       setStatus(String(error?.message || error), "error");
     }
+  }
+
+  function extractPostText() {
+    const structured = globalThis.GalaxyPostAssets?.fromPage(document,location.href);
+    if(structured?.caption)return {text:structured.caption,source:"当前作品正文（匹配作品 ID 的页面数据）"};
+    const hostname = location.hostname.toLowerCase();
+    const selectors = /(^|\.)douyin\.com$/.test(hostname) ? ["[data-e2e=video-desc]", "[data-e2e=video-detail-desc]"] : /(^|\.)xiaohongshu\.com$/.test(hostname) ? ["#detail-desc"] : [];
+    for (const selector of selectors) {
+      const matches = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
+      if (matches.length !== 1) continue;
+      const text = String(matches[0].innerText || matches[0].textContent || "").trim();
+      if (text) return {text:text.slice(0,50000),source:"当前作品正文（页面）"};
+    }
+    for (const selector of ['meta[property="og:description"]', 'meta[name="description"]', 'meta[name="twitter:description"]']) {
+      const text = String(document.querySelector(selector)?.content || "").trim();
+      if (text) return {text:text.slice(0,50000),source:"网页描述（可能为摘要，并非完整作品文案）"};
+    }
+    return null;
+  }
+  async function downloadPostImages() {
+    const post=globalThis.GalaxyPostAssets?.fromPage(document,location.href);
+    if(!post?.images?.length){setStatus("未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
+    const page=location.href;postImagesButton.disabled=true;
+    let accepted=0,failed=0;
+    try{
+      for(const [index,url] of post.images.entries()){
+        if(location.href!==page)break;
+        if(index>=20)break;
+        try{const response=await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,candidate:{url,mediaKind:"image",source:"meta-media",label:"Post original candidate"},saveAs:false});if(response?.ok)accepted++;else failed++;}catch{failed++;}
+      }
+      setStatus("作品原图候选：已提交 "+accepted+"，失败 "+failed+(post.images.length>20?"（每批最多 20 张，请在图片分类继续选择）":"")+"；水印状态未验证。",failed?"warn":"success");
+    }finally{postImagesButton.disabled=false;}
+  }
+  function renderCaption() {
+    captionPanel.replaceChildren();
+    const result = extractPostText();
+    const title = document.createElement("strong");
+    title.textContent = "作品文案"; captionPanel.append(title);
+    const note = document.createElement("p"); note.textContent = result?.source || "未发现当前作品文案，请打开单条作品详情页后重试。"; captionPanel.append(note);
+    if (!result) return;
+    const text = document.createElement("textarea"); text.readOnly=true; text.rows=4; text.value=result.text; text.setAttribute("aria-label","提取的作品文案"); captionPanel.append(text);
+    const actions=document.createElement("div"); actions.className="actions";
+    const copy=document.createElement("button"); copy.type="button";copy.textContent="复制文案";copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(text.value);setStatus("已复制文案","success");}catch{text.focus();text.select();setStatus("请按 Ctrl+C 手动复制","warn");}});
+    const save=document.createElement("button");save.type="button";save.textContent="保存 TXT";save.addEventListener("click",()=>{const url=URL.createObjectURL(new Blob([text.value],{type:"text/plain;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="galaxy-post.txt";captionPanel.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);});
+    actions.append(copy,save);captionPanel.append(actions);
   }
 
   function closeBrowser() {
@@ -291,10 +338,11 @@
       .shell{width:min(920px,100%);max-height:min(760px,calc(100vh - 64px));display:flex;flex-direction:column;overflow:hidden;background:#0b1220;border:1px solid #263348;border-radius:16px;box-shadow:0 28px 100px rgba(0,0,0,.48)}
       .header{display:flex;align-items:center;gap:12px;padding:15px 17px;border-bottom:1px solid #202c3d}.header strong{font-size:15px}.header span{color:#8fa1b7;flex:1}.header button{border:0;background:transparent;color:#94a3b8;font-size:24px;cursor:pointer}
       .tabs{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #202c3d;overflow:auto}.tabs button,.toolbar button,.actions button{border:1px solid #34445c;background:#172238;color:#dce8f6;border-radius:8px;padding:7px 9px;font:600 12px/1 system-ui;cursor:pointer;white-space:nowrap}.tabs button.active{background:#e2e8f0;color:#0f172a;border-color:#e2e8f0}
-      .toolbar{display:flex;align-items:center;gap:7px;padding:10px 14px;background:#0e1728;border-bottom:1px solid #202c3d}.toolbar .summary{flex:1;color:#8fa1b7}.toolbar button.primary,.actions button.primary{background:#0ea5e9;border-color:#0ea5e9;color:white}.toolbar button:disabled,.actions button:disabled{opacity:.45;cursor:default}
+      .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:10px 14px;background:#0e1728;border-bottom:1px solid #202c3d}.toolbar .summary{flex:1;color:#8fa1b7}.toolbar button.primary,.actions button.primary{background:#0ea5e9;border-color:#0ea5e9;color:white}.toolbar button:disabled,.actions button:disabled{opacity:.45;cursor:default}
       .list{min-height:180px;max-height:520px;overflow:auto;padding:7px}.row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border-radius:11px}.row:hover{background:#121d30}.select{display:flex;align-items:center;justify-content:center}.select input{width:15px;height:15px;accent-color:#0ea5e9}
       .info{min-width:0}.title{display:flex;align-items:center;gap:8px}.title strong{font-size:13px;color:#f8fafc}.type{display:inline-flex;padding:2px 6px;border-radius:999px;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700}.type.video{color:#bae6fd}.type.audio{color:#ddd6fe}.type.image{color:#bbf7d0}.type.hls,.type.dash{color:#fde68a}
       .meta{display:flex;gap:10px;color:#7f93aa;font-size:11px;margin-top:3px}.label{color:#9badc1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:580px;margin-top:2px}.actions{display:flex;gap:6px}.empty{padding:36px 18px;text-align:center;color:#8fa1b7}
+      .caption-panel{flex:0 1 auto;max-height:230px;overflow:auto;padding:12px 14px;border-bottom:1px solid #263348}.caption-panel[hidden]{display:none}.caption-panel p{margin:5px 0;color:#9badc1}.caption-panel textarea{display:block;width:100%;resize:vertical;min-height:60px;max-height:130px;background:#09111e;border:1px solid #34445c;color:#e5edf7;font:inherit;border-radius:6px;padding:8px;margin-bottom:8px}.caption-panel button:focus-visible{outline:2px solid #7dd3fc}
       .status{padding:9px 14px;border-top:1px solid #202c3d;color:#7dd3fc;background:#09111e}.status[data-kind="success"]{color:#86efac}.status[data-kind="error"]{color:#fca5a5}.status[data-kind="warn"]{color:#fde68a}
       @media(max-width:680px){.dialog{padding:12px}.shell{max-height:calc(100vh - 24px)}.row{grid-template-columns:24px minmax(0,1fr)}.actions{grid-column:2}.label{max-width:58vw}.header span{display:none}}
     `;
@@ -316,6 +364,7 @@
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "×";
+    close.setAttribute("aria-label", "关闭媒体候选浏览器");
     close.addEventListener("click", closeBrowser);
     header.append(heading, subtitle, close);
 
@@ -338,7 +387,17 @@
     batchButton.className = "primary";
     batchButton.textContent = "批量下载";
     batchButton.addEventListener("click", () => void batchDownload());
-    toolbar.append(summaryNode, selectButton, refresh, batchButton);
+    const center = document.createElement("button");
+    center.type = "button";
+    center.textContent = "下载中心";
+    center.addEventListener("click", async () => {
+      try { const result = await chrome.runtime.sendMessage({type:"galaxy:open-download-center"}); if (!result?.ok) throw new Error(result?.error || "无法打开下载中心"); }
+      catch (error) { setStatus(String(error?.message || error), "error"); }
+    });
+    const captionButton=document.createElement("button");captionButton.type="button";captionButton.textContent="提取文案";captionButton.addEventListener("click",()=>{captionPanel.hidden=!captionPanel.hidden;if(!captionPanel.hidden)renderCaption();captionButton.setAttribute("aria-expanded",String(!captionPanel.hidden));});captionButton.setAttribute("aria-expanded","false");
+    postImagesButton=document.createElement("button");postImagesButton.type="button";postImagesButton.textContent="作品原图";postImagesButton.title="只保存当前作品结构化数据提供的图片（每批最多20张）";postImagesButton.addEventListener("click",()=>void downloadPostImages());
+    toolbar.append(summaryNode, selectButton, refresh, batchButton, center, captionButton, postImagesButton);
+    captionPanel=document.createElement("section");captionPanel.className="caption-panel";captionPanel.hidden=true;
 
     listNode = document.createElement("div");
     listNode.className = "list";
@@ -346,7 +405,7 @@
     statusNode.className = "status";
     statusNode.textContent = "等待打开候选浏览器。";
 
-    shell.append(header, tabsNode, toolbar, listNode, statusNode);
+    shell.append(header, tabsNode, toolbar, captionPanel, listNode, statusNode);
     dialog.appendChild(shell);
     shadow.append(style, dialog);
     document.documentElement.appendChild(host);
@@ -361,6 +420,7 @@
     }
     if (message?.type === "galaxy:page-reset") {
       selectedIds.clear();
+      if(captionPanel){captionPanel.hidden=true;captionPanel.replaceChildren();}
       candidates = [];
       if (dialog?.classList.contains("open")) void refreshCandidates();
     }

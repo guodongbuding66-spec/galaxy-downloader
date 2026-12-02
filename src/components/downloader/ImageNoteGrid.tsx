@@ -58,6 +58,7 @@ function largeBatchMessage(count: number): string {
 
 export function ImageNoteGrid({
     images,
+    downloadImages,
     title,
     singleImageMode = false,
     description,
@@ -67,6 +68,7 @@ export function ImageNoteGrid({
     sourceUrl,
 }: {
     images: string[];
+    downloadImages?: string[];
     title: string;
     singleImageMode?: boolean;
     description?: string | null;
@@ -81,6 +83,7 @@ export function ImageNoteGrid({
         <ImageNoteGridContent
             key={imageSetKey}
             images={images}
+            downloadImages={downloadImages}
             title={title}
             singleImageMode={singleImageMode}
             description={description}
@@ -105,6 +108,7 @@ function archiveText(title: string, metadata: ArchiveMetadata): string {
 
 function ImageNoteGridContent({
     images,
+    downloadImages,
     title,
     singleImageMode = false,
     description,
@@ -114,6 +118,7 @@ function ImageNoteGridContent({
     sourceUrl,
 }: {
     images: string[];
+    downloadImages?: string[];
     title: string;
     singleImageMode?: boolean;
     description?: string | null;
@@ -165,7 +170,10 @@ function ImageNoteGridContent({
 
     const downloadCandidates = (index: number, originalUrl: string): string[] => {
         const state = imageStates[index];
+        const preferred = downloadImages?.[index] || originalUrl;
         return [
+            resolveImageDownloadSrc(preferred, sourceUrl),
+            preferred,
             resolveImageDownloadSrc(originalUrl, sourceUrl),
             state?.src || '',
             resolveImageSrc(originalUrl, sourceUrl),
@@ -175,7 +183,7 @@ function ImageNoteGridContent({
 
     const handleDownload = async (index: number, originalUrl: string) => {
         const local = await submitLocalImageDownload({
-            images: [originalUrl],
+            images: [downloadImages?.[index] || originalUrl],
             title: `${sanitizeFilename(title)}-${singleImageMode ? 'cover' : index + 1}`,
             sourceUrl,
             package: false,
@@ -217,7 +225,7 @@ function ImageNoteGridContent({
 
         try {
             const local = await submitLocalImageDownload({
-                images,
+                images: images.map((url,index)=>downloadImages?.[index] || url),
                 title: sanitizeFilename(title),
                 sourceUrl,
                 package: true,

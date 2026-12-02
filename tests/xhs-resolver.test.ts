@@ -81,6 +81,14 @@ describe('XHS resolver provider', () => {
         expect(isXhsSourceUrl('not a url')).toBe(false);
     });
 
+    it('preserves video post description and any separately supplied gallery', () => {
+        const detail = videoResolverPayload().data;
+        detail.媒体.push({ 序号: 2, 类型: '图片', 地址: 'https://sns-webpic-qc.xhscdn.com/photo.jpg', 扩展名: 'jpg', 预览地址: 'https://sns-webpic-qc.xhscdn.com/photo.jpg' });
+        const result = normalizeXhsDetail(detail, 'https://www.xiaohongshu.com/explore/abc', 'https://media.example.com');
+        expect(result.textContent).toBe(result.desc || undefined);
+        expect(result.images).toEqual([{ index: 2, url: 'https://sns-webpic-qc.xhscdn.com/photo.jpg', downloadUrl: 'https://sns-webpic-qc.xhscdn.com/photo.jpg' }]);
+    });
+
     it('normalizes a resolver video into a first-party download route', () => {
         const result = normalizeXhsDetail(videoResolverPayload().data, sourceUrl, 'https://media.example.com');
 

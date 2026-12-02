@@ -33,6 +33,8 @@ class QuickPreview:
     default_video_id: str | None
     default_audio_id: str | None
     collection_count: int
+    caption: str = ""
+    author: str = ""
 
     @property
     def has_exact_formats(self) -> bool:
@@ -138,6 +140,8 @@ def preview_from_parse_result(source_url: str, result: object) -> QuickPreview:
         default_video_id=default_video_id or (_text(videos[0].get("id")) if videos else None),
         default_audio_id=default_audio_id or (_text(audios[0].get("id")) if audios else None),
         collection_count=max(1, int(_safe_float(data.get("collectionCount")) or 1)),
+        caption=str(data.get("textContent") or data.get("desc") or "").strip()[:50000],
+        author=_text(data.get("author"))[:300],
     )
 
 
@@ -228,10 +232,34 @@ def _browser_key(label: str) -> str:
     return _BROWSER_LABELS.get(_text(label), "none")
 
 
-def _show_parse_error(window, message: str) -> None:
-    window._quick_state_var.set(message[:280])
-    window._quick_download_button.state(["disabled"])
+def _clear_quick_preview(window) -> None:
+    window._quick_preview = None
     window._quick_preview_panel.pack_forget()
+    window._quick_download_button.state(["disabled"])
+    if hasattr(window, "_quick_caption_button"):
+        window._quick_caption_button.state(["disabled"])
+
+
+def _on_quick_url_changed(window) -> None:
+    # Invalidate in-flight parse callbacks as well as already displayed results.
+    window._quick_parse_generation += 1
+    window._quick_parsing = False
+    _clear_quick_preview(window)
+    if not window._quick_submitting:
+        window._quick_parse_button.state(["!disabled"])
+        window._quick_state_var.set("链接已修改，请重新解析。")
+
+
+def _bind_quick_url_state(window) -> None:
+    window._quick_parse_generation = 0
+    window._quick_parsing = False
+    window._quick_submitting = False
+    window._quick_url_var.trace_add("write", lambda *_args: _on_quick_url_changed(window))
+
+
+def _show_parse_error(window, message: str) -> None:
+    _clear_quick_preview(window)
+    window._quick_state_var.set(message[:280])
 
 
 def _sync_format_controls(window, preview: QuickPreview) -> None:
@@ -259,6 +287,8 @@ def _sync_format_controls(window, preview: QuickPreview) -> None:
 
 
 def _submit_quick_download(window, engine_module) -> None:
+    if window._quick_submitting or window._quick_parsing:
+        return
     preview = getattr(window, "_quick_preview", None)
     if not isinstance(preview, QuickPreview):
         _show_parse_error(window, "请先解析链接并选择格式。")
@@ -279,6 +309,7 @@ def _submit_quick_download(window, engine_module) -> None:
         _show_parse_error(window, str(exc))
         return
 
+    window._quick_submitting = True
     window._quick_download_button.state(["disabled"])
     window._quick_parse_button.state(["disabled"])
     window._quick_state_var.set("正在提交到本机下载队列…")
@@ -293,8 +324,13 @@ def _submit_quick_download(window, engine_module) -> None:
         def finish() -> None:
             if not _window_exists(window):
                 return
+            window._quick_submitting = False
             window._quick_parse_button.state(["!disabled"])
-            window._quick_download_button.state(["!disabled"])
+            if window._quick_preview is preview:
+                window._quick_download_button.state(["!disabled"])
+            else:
+                window._quick_state_var.set(("上一链接任务已提交" if accepted else "上一链接任务提交失败") + "；当前链接请重新解析。")
+                return
             if accepted:
                 prefix = "已加入等待队列" if code == "QUEUED" else "已开始下载"
                 window._quick_state_var.set(f"{prefix} · {message or preview.title}"[:280])
@@ -309,7 +345,52 @@ def _submit_quick_download(window, engine_module) -> None:
     threading.Thread(target=worker, name="GalaxyQuickSubmit", daemon=True).start()
 
 
+def _show_quick_caption(window) -> None:
+    from tkinter import filedialog
+    from pathlib import Path
+    preview = getattr(window, "_quick_preview", None)
+    if not isinstance(preview, QuickPreview) or not preview.caption:
+        window._quick_state_var.set("解析结果未提供发布文案。口播请使用字幕与转写。")
+        return
+    dialog = tk.Toplevel(window)
+    dialog.title("作品文案")
+    dialog.configure(bg=ui.PANEL)
+    dialog.geometry("680x500")
+    dialog.minsize(360, 260)
+    dialog.transient(window)
+    frame = tk.Frame(dialog, bg=ui.PANEL, padx=16, pady=14)
+    frame.pack(fill="both", expand=True)
+    ui._label(frame, preview.title, size=13, weight="bold", wraplength=600, justify="left").pack(anchor="w", fill="x")
+    ui._label(frame, "发布文案 / 非语音转写", size=9, color=ui.MUTED).pack(anchor="w", pady=(4, 12))
+    controls = tk.Frame(frame, bg=ui.PANEL)
+    controls.pack(side="bottom", fill="x", pady=(10, 0))
+    text = tk.Text(frame, wrap="word", bg=ui.PANEL_2, fg=ui.TEXT, insertbackground=ui.TEXT, font=("Segoe UI", 11), relief="flat", padx=10, pady=10)
+    text.insert("1.0", preview.caption)
+    text.configure(state="disabled")
+    text.pack(fill="both", expand=True)
+    def copy():
+        dialog.clipboard_clear()
+        dialog.clipboard_append(preview.caption)
+        window._quick_state_var.set("已复制作品文案")
+    def save():
+        path = filedialog.asksaveasfilename(parent=dialog, defaultextension=".txt", initialfile="galaxy-caption.txt", filetypes=[("Text", "*.txt"), ("Markdown", "*.md")])
+        if path:
+            try:
+                content = preview.caption + "\n"
+                if Path(path).suffix.lower() == ".md":
+                    content = "# " + preview.title + "\n\n" + content
+                Path(path).write_text(content, encoding="utf-8")
+                window._quick_state_var.set("已保存作品文案")
+            except OSError as exc:
+                window._quick_state_var.set("保存失败：" + str(exc))
+    ui.ActionButton(controls, text="复制文案", command=copy, kind="primary").pack(side="left")
+    ui.ActionButton(controls, text="导出 TXT / MD", command=save, kind="secondary").pack(side="left", padx=8)
+    ui.ActionButton(controls, text="关闭", command=dialog.destroy, kind="ghost").pack(side="right")
+
+
 def _parse_quick_url(window, engine_module) -> None:
+    if window._quick_submitting or window._quick_parsing:
+        return
     source_url = _text(window._quick_url_var.get())
     if not source_url:
         _show_parse_error(window, "请粘贴一个 HTTP(S) 媒体链接。")
@@ -322,10 +403,9 @@ def _parse_quick_url(window, engine_module) -> None:
 
     generation = int(getattr(window, "_quick_parse_generation", 0)) + 1
     window._quick_parse_generation = generation
-    window._quick_preview = None
+    window._quick_parsing = True
+    _clear_quick_preview(window)
     window._quick_parse_button.state(["disabled"])
-    window._quick_download_button.state(["disabled"])
-    window._quick_preview_panel.pack_forget()
     window._quick_state_var.set("正在本机解析媒体信息和真实格式…")
     browser = _browser_key(window._quick_browser_var.get())
 
@@ -341,11 +421,14 @@ def _parse_quick_url(window, engine_module) -> None:
         def finish() -> None:
             if not _window_exists(window) or generation != int(getattr(window, "_quick_parse_generation", 0)):
                 return
+            window._quick_parsing = False
             window._quick_parse_button.state(["!disabled"])
             if preview is None:
                 _show_parse_error(window, error or "解析失败。")
                 return
             window._quick_preview = preview
+            if hasattr(window, "_quick_caption_button"):
+                window._quick_caption_button.state(["!disabled"] if preview.caption else ["disabled"])
             window._quick_title_var.set(preview.title[:140])
             meta = f"{preview.platform} · {_human_duration(preview.duration_seconds)}"
             if preview.collection_count > 1:
@@ -542,7 +625,7 @@ def _build_quick_panel(window, engine_module) -> None:
     window._quick_preview = None
     window._quick_video_display = {}
     window._quick_audio_display = {}
-    window._quick_parse_generation = 0
+    _bind_quick_url_state(window)
     _refresh_quick_profiles(window, engine_module)
 
 

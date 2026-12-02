@@ -10,7 +10,11 @@ import { toast } from '@/lib/deferred-toast';
 import { isHlsPlaylistUrl } from '@/lib/hls-playback';
 import type { UnifiedParseResult } from '@/lib/types';
 
+import { DocumentTextActions } from './DocumentTextActions';
+import { ImageArchiveActions } from './ImageArchiveActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
+import { ImageSourceNotice } from './ImageSourceNotice';
+import { SubtitleExportPanel } from './SubtitleExportPanel';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import {
     buildEmbeddedVideoPreview,
@@ -23,7 +27,7 @@ import {
 import { MultiPartList } from './MultiPartList';
 import { ResultCardHeader } from './ResultCardHeader';
 import { replaceTemplate, resolveCoverSrc } from './result-card-utils';
-import { resolveResultDisplayImages } from './result-card-visibility';
+import { resolveResultDisplayImages, resolveResultDownloadImages } from './result-card-visibility';
 import { SinglePartButtons } from './SinglePartButtons';
 
 type ResultData = NonNullable<UnifiedParseResult['data']>;
@@ -136,6 +140,7 @@ export function VideoResultPanel({
         coverUrl: result.cover,
     });
     const isMultiPart = hasMultiplePages;
+    const downloadImages = resolveResultDownloadImages(displayImages,result.images);
     const isImageNote = result.noteType === 'image' && displayImages.length > 0;
     const hasEmbeddedVideos = !!result.videos?.length;
     const hasSeasonAlternative = (result.videos?.length || 0) > 1;
@@ -369,9 +374,11 @@ export function VideoResultPanel({
                 onClose={onClose}
             />
 
-            <div className="p-2 sm:p-2.5">
+            <div className="space-y-2 p-2 sm:p-2.5">
+                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
+                <SubtitleExportPanel key={effectiveResult.url + String(previewItem || "")} tracks={effectiveResult.subtitles} title={effectiveResult.title} />
                 {isImageNote ? (
-                    <ImageNoteGrid images={displayImages} title={displayTitle} />
+                    <ImageNoteGrid images={displayImages} downloadImages={downloadImages} title={displayTitle} />
                 ) : (
                     <div className={hasPrimaryVisual
                         ? 'grid min-w-0 gap-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(340px,400px)] lg:items-start'
@@ -392,8 +399,10 @@ export function VideoResultPanel({
                 )}
 
                 {hasSupplementalImages ? (
-                    <section className="mt-2.5 border-t pt-2.5">
-                        <ImageNoteGrid images={displayImages} title={displayTitle} />
+                    <section className="mt-2.5 space-y-2 border-t pt-2.5">
+                        <ImageSourceNotice />
+                        <ImageArchiveActions images={downloadImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} platform={result.platform} />
+                        <ImageNoteGrid images={displayImages} downloadImages={downloadImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                     </section>
                 ) : null}
             </div>

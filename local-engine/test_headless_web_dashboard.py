@@ -91,8 +91,12 @@ class HeadlessWebDashboardTest(unittest.TestCase):
         self.assertIn(b"Galaxy Local Engine", body)
         self.assertIn(b"/dashboard/learning-attachments.css", body)
         self.assertIn(b"/dashboard/learning-attachments.js", body)
+        self.assertIn(b"/dashboard/workbench-v18.css", body)
+        self.assertIn(b"/dashboard/workbench-v18.js", body)
 
         for asset, content_type in (
+            ("/dashboard/workbench-v18.css", "text/css"),
+            ("/dashboard/workbench-v18.js", "text/javascript"),
             ("/dashboard/app.js", "text/javascript"),
             ("/dashboard/styles.css", "text/css"),
             ("/dashboard/ai-subscriptions.js", "text/javascript"),

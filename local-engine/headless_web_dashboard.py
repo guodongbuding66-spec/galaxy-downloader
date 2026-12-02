@@ -35,6 +35,8 @@ _DASHBOARD_ASSETS = {
     "/dashboard/transcript-player.css": ("transcript-player.css", "text/css; charset=utf-8"),
     "/dashboard/galaxy-v16.css": ("galaxy-v16.css", "text/css; charset=utf-8"),
     "/dashboard/galaxy-v16.js": ("galaxy-v16.js", "text/javascript; charset=utf-8"),
+    "/dashboard/workbench-v18.css": ("workbench-v18.css", "text/css; charset=utf-8"),
+    "/dashboard/workbench-v18.js": ("workbench-v18.js", "text/javascript; charset=utf-8"),
     "/dashboard/assets/galaxy-icon.svg": ("assets/galaxy-icon.svg", "image/svg+xml; charset=utf-8"),
 }
 _LEARNING_STYLE_TAG = '<link rel="stylesheet" href="/dashboard/learning.css">'
@@ -90,6 +92,11 @@ def _with_learning_assets(body: bytes, file_name: str) -> bytes:
     ):
         if script_tag not in html:
             html = html.replace("</body>", f"  {script_tag}\n</body>", 1)
+    # Workbench overrides must follow all optional feature styles.
+    if "/dashboard/workbench-v18.css" not in html:
+        html = html.replace("</head>", '  <link rel="stylesheet" href="/dashboard/workbench-v18.css">\n</head>', 1)
+    if "/dashboard/workbench-v18.js" not in html:
+        html = html.replace("</body>", '  <script src="/dashboard/workbench-v18.js" defer></script>\n</body>', 1)
     return html.encode("utf-8")
 
 

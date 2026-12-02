@@ -3,19 +3,78 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Galaxy Media Capture 设置</title>
+  <title>Galaxy · 下载工作台</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <main class="page-shell">
+  <div class="workspace"><aside class="navigation"><div class="brand-mark">G</div><strong>Galaxy</strong><span>Media Capture</span><nav aria-label="工作台"><a href="#download-center">下载中心</a><a href="#native-tools">yt-dlp 解析</a><a href="#media-tools">媒体处理</a><a href="#scene-tools">智能截帧 / OCR</a><a href="#asr-tools">口播转文字</a><a href="#discovery-title">发现设置</a><a href="#domains-title">忽略域名</a><a href="#handoff-title">桌面引擎</a></nav><a class="web-link" href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">打开网页工作台 ↗</a></aside><main class="page-shell">
     <header class="page-header">
       <div>
         <p class="eyebrow">GALAXY MEDIA CAPTURE</p>
-        <h1>扩展设置</h1>
-        <p class="subtitle">控制媒体发现过滤、忽略域名和桌面自动交接。设置仅保存在当前浏览器扩展本地。</p>
+        <h1>下载工作台</h1>
+        <p class="subtitle">直接保存媒体、处理本地或在线文件，以及管理媒体捕获规则。</p>
       </div>
-      <span class="version">v0.4.0</span>
+      <span class="version">v0.6.0</span>
     </header>
+    <section class="settings-card" id="download-center" aria-labelledby="download-title">
+      <div class="section-heading"><div><h2 id="download-title">直接下载</h2><p>适用于可直接访问的 HTTP(S) 视频、音频、图片和文件链接。网页链接请使用网页解析或桌面引擎。</p></div></div>
+      <form id="direct-form" class="download-form"><label for="direct-url">文件链接</label><div class="input-row"><input id="direct-url" type="url" required placeholder="https://example.com/video.mp4"><button class="primary" type="submit">保存文件</button></div></form>
+      <p id="download-status" role="status" aria-live="polite" class="help">下载由浏览器管理，关闭此页不会中断直接下载。</p>
+      <p class="help">平台网页、播放列表及大文件：<a href="galaxy-downloader://open">打开 Local Engine（yt-dlp）</a> · <a href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">网页解析</a></p>
+      <button id="history-refresh" class="secondary" type="button">刷新浏览器下载记录</button><ul id="download-list" class="download-list" aria-label="最近的 Galaxy 下载"></ul>
+    </section>
+    <section class="settings-card" id="native-tools">
+      <div class="section-heading"><div><h2>yt-dlp 本地解析</h2><p>通过官方 Native Messaging 连接已安装的 Galaxy Local Engine；不需要打开网页解析服务。不在浏览器内执行原生程序，也不读取浏览器登录数据。</p></div></div>
+      <div class="download-form">
+        <label for="native-id">当前扩展 ID（安装连接器时使用）</label><input id="native-id" readonly>
+        <button id="native-connect" class="secondary" type="button">授权并检测本机连接器</button>
+        <p class="help">Windows：安装包中的 register-native-host.ps1 可注册 Chrome / Edge / Firefox 连接器；请先启动本地引擎。</p>
+        <form id="native-form" class="download-form">
+          <label for="native-url">公开作品链接</label><input id="native-url" type="url" required placeholder="https://…">
+          <button id="native-parse" class="primary" type="submit" disabled>解析作品</button>
+        </form>
+        <div id="native-preview" hidden>
+          <h3 id="native-title"></h3><p id="native-meta" class="help"></p>
+          <label for="native-caption">平台发布文案（非口播转写）</label><textarea id="native-caption" rows="5" readonly></textarea>
+          <button id="native-copy" class="secondary" type="button" disabled>复制文案</button>
+          <label for="native-quality">下载质量</label><select id="native-quality"><option value="best">最高可用质量</option><option value="2160p">4K</option><option value="1440p">2K</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option><option value="audio-only">仅音频</option></select>
+          <button id="native-download" class="primary" type="button" disabled>提交至本机下载队列</button>
+        </div>
+        <p id="native-status" role="status" aria-live="polite" class="help">未连接。只有主动点击授权与解析后才发起请求。</p>
+      </div>
+    </section>
+    <section class="settings-card" id="media-tools" aria-labelledby="tools-title">
+      <div class="section-heading"><div><h2 id="tools-title">FFmpeg 媒体处理</h2><p>内置 WASM 版本（增强构建）。在浏览器中转换本地文件或直接媒体链接，无需桌面程序。</p></div><span id="engine-state" class="counter">检测中</span></div>
+      <form id="media-form" class="download-form">
+        <label for="media-file">本地文件（与在线链接二选一）</label><input id="media-file" type="file" accept="video/*,audio/*">
+        <label for="media-url">在线媒体链接</label><input id="media-url" type="url" placeholder="https://example.com/video.mp4">
+        <label for="media-format">输出格式</label><div class="input-row"><select id="media-format"><option value="mp3">MP3 · 提取音频</option><option value="wav">WAV · 无压缩音频</option><option value="mp4">MP4 · H.264 / AAC</option><option value="png">PNG · 视频指定时间截帧</option><option value="stream">HLS / DASH · 无损封装 MP4</option></select><button id="media-run" class="primary" type="submit" disabled>开始处理</button><button id="media-cancel" class="secondary" type="button" disabled>取消</button></div>
+        <label id="frame-time-label" for="frame-time" hidden>截帧时间（秒）<input id="frame-time" type="number" min="0" max="86400" step="0.001" value="0" disabled></label>
+        <p class="help">截帧保留视频原有像素和水印；图文原图请优先通过网页或当前页面媒体候选列表保存。</p>
+      </form><progress id="media-progress" max="1" value="0" hidden></progress><p id="media-status" role="status" aria-live="polite" class="help">单任务输入上限 128 MiB。流媒体支持未加密 HLS 点播（TS / 单初始化 fMP4）和单 Period、SegmentList / 有限 SegmentTemplate 的 DASH MP4；自动选择最高兼容码率。复杂分段、直播、加密流、需登录资源请使用本地引擎，不绕过访问控制。请保持此页打开。</p>
+    </section>
+    <section class="settings-card" id="scene-tools">
+      <div class="section-heading"><div><h2>智能截帧与画面文字</h2><p>对本地视频均匀采样，按画面差异筛选关键帧；相似画面自动合并。不会去除嵌入视频的水印。</p></div></div>
+      <form id="scene-form" class="download-form">
+        <label for="scene-file">视频文件（浏览器支持的 MP4 / WebM 等）</label><input id="scene-file" type="file" accept="video/*" required>
+        <label for="scene-count">最多采样帧数（5–60）</label><input id="scene-count" type="number" min="5" max="60" value="24" required>
+        <label for="scene-threshold">画面差异阈值（0–64，越大筛选越严格）</label><input id="scene-threshold" type="number" min="1" max="64" value="10" required>
+        <label><input id="scene-ocr" type="checkbox"> 同时识别关键帧文字（需要 OCR 增强构建）</label>
+        <div class="input-row"><button id="scene-run" class="primary" type="submit">提取关键帧 ZIP</button><button id="scene-stop" type="button" class="secondary" disabled>停止</button></div>
+      </form><p id="scene-status" role="status" aria-live="polite" class="help">输出 JPG、时间戳和可选 OCR 文本；图片保持原画面比例，长边最多 1920px。</p>
+      <form id="ocr-form" class="download-form"><label for="ocr-file">独立图片 OCR</label><input id="ocr-file" type="file" accept="image/*" required><button id="ocr-run" class="primary" type="submit" disabled>识别中文 / 英文</button><textarea id="ocr-result" rows="5" readonly aria-label="OCR 结果"></textarea><button id="ocr-save" type="button" class="secondary" disabled>保存文字 TXT</button></form><p id="ocr-status" class="help" role="status">检测 OCR 引擎…</p>
+    </section>
+    <section class="settings-card" id="asr-tools">
+      <div class="section-heading"><div><h2>视频口播转文字 · Local Engine</h2><p>通过已注册的 Native Messaging 连接器访问本机 Galaxy Headless ASR 服务，选择已下载的视频或音频。识别模型在本机运行，令牌不保存。</p></div></div>
+      <div class="download-form"><label for="asr-token">本机服务 Bearer Token（未设置可留空）</label><input id="asr-token" type="password" autocomplete="off">
+      <button id="asr-load" type="button" class="secondary">授权本机连接器并刷新媒体库</button>
+      <label for="asr-media">本地媒体</label><select id="asr-media" disabled><option>请先连接</option></select>
+      <label for="asr-language">语音语言</label><select id="asr-language"><option value="">自动</option><option value="zh">中文</option><option value="en">英语</option></select>
+      <button id="asr-run" type="button" class="primary" disabled>生成逐字稿</button>
+      <p id="asr-status" role="status" aria-live="polite" class="help">请先注册本机连接器，启动支持 ASR 的 Galaxy Headless，并安装语音识别模型。</p>
+      <textarea id="asr-result" rows="6" readonly aria-label="语音识别结果"></textarea>
+      <div class="input-row"><button id="asr-txt" type="button" class="secondary" disabled>TXT</button><button id="asr-srt" type="button" class="secondary" disabled>SRT</button><button id="asr-vtt" type="button" class="secondary" disabled>VTT</button></div></div>
+    </section>
     <section class="settings-card" aria-labelledby="discovery-title">
       <div class="section-heading"><div><h2 id="discovery-title">媒体发现</h2><p>过滤页面中尺寸过小的图片和视频，减少图标、头像和预览碎片。</p></div></div>
       <div class="size-grid">
@@ -33,7 +92,10 @@
       <div class="toggle-row"><div><h2 id="handoff-title">自动交给 Galaxy</h2><p>发现必须由 Local Engine 解析的 HLS / DASH 流媒体时，自动请求打开 Galaxy 桌面应用。普通 MP4、音频和图片仍使用浏览器直接下载。</p></div><label class="switch"><input id="auto-handoff" type="checkbox"><span aria-hidden="true"></span><strong>启用</strong></label></div>
     </section>
     <footer class="action-bar"><div id="status" class="status" role="status" aria-live="polite">正在读取设置…</div><button id="reset" class="secondary" type="button">恢复默认</button><button id="save" class="primary" type="button">保存设置</button></footer>
-  </main>
+  </main></div>
+  <script type="module" src="download-center.js"></script>
+  <script type="module" src="media-lab.js"></script>
+  <script type="module" src="native-client.js"></script>
   <script type="module" src="options.js"></script>
 </body>
 </html>

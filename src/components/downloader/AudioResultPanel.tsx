@@ -3,6 +3,8 @@ import { useDictionary } from '@/i18n/client';
 import { toast } from '@/lib/deferred-toast';
 import type { UnifiedParseResult } from '@/lib/types';
 
+import { DocumentTextActions } from './DocumentTextActions';
+import { SubtitleExportPanel } from './SubtitleExportPanel';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import {
     buildMediaPreviewUrl,
@@ -81,7 +83,9 @@ export function AudioResultPanel({
                 onCopyShareLink={() => void handleCopySharePlayLink()}
                 onClose={onClose}
             />
-            <div className="p-2 sm:p-2.5">
+            <div className="space-y-2 p-2 sm:p-2.5">
+                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
+                <SubtitleExportPanel key={result.url} tracks={result.subtitles} title={result.title} />
                 <div className={coverSrc ? 'grid gap-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(300px,380px)] lg:items-start' : 'space-y-2.5'}>
                     <div className="min-w-0 space-y-2">
                         {playerPreview && playerUrl ? (

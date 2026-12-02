@@ -1,0 +1,88 @@
+/* Galaxy Local Engine • Workbench 1.8. Layout layer only; existing skin tokens remain authoritative. */
+body .shell{grid-template-columns:clamp(184px,var(--gle-sidebar-width,216px),260px) minmax(0,1fr)!important;align-items:start!important}
+body .sidebar{display:flex!important;flex-direction:column!important;min-width:0!important;height:100dvh!important;padding:16px 12px 12px!important;overflow:hidden!important}
+body .sidebar nav{display:flex!important;flex-direction:column!important;flex:1 1 auto!important;min-height:0!important;overflow:auto!important;scrollbar-width:thin!important;gap:3px!important}
+body .brand{height:auto!important;min-height:56px!important;flex:0 0 auto!important}
+body .brand-copy{min-width:0!important}
+body .brand-copy strong{font-size:14px!important;line-height:1.4!important;white-space:normal!important}
+body .nav-label{color:var(--x-text-2)!important;font-size:11px!important;margin:15px 8px 4px!important}
+body .nav-item{position:relative!important;min-height:40px!important;font-size:13px!important;justify-content:flex-start!important;flex-shrink:0!important;border-radius:7px!important}
+body .nav-item svg{flex:none!important;width:18px!important;height:18px!important}
+body .nav-item.is-active{background:var(--x-accent-soft)!important}
+body .sidebar-meta{flex:none!important}
+body .main{min-width:0!important;min-height:100dvh!important;overflow:visible!important}
+body .topbar{position:sticky!important;top:0!important;z-index:15!important;height:auto!important;min-height:68px!important;padding:12px 24px!important;gap:14px!important;flex-wrap:wrap!important}
+body .topbar h1{font-size:23px!important;font-weight:650!important;letter-spacing:-.035em!important}
+body .topbar .page-subtitle{color:var(--x-text-2)!important;font-size:12px!important;line-height:1.5!important}
+body .topbar-actions{flex-wrap:wrap!important;max-width:100%!important;gap:7px!important}
+body .button{min-height:38px!important;height:auto!important;line-height:1.4!important;padding:8px 12px!important;border-radius:7px!important;font-size:12px!important;white-space:normal!important}
+body .button.primary{color:#101827!important;font-weight:700!important}
+body .button:disabled{opacity:.48!important;cursor:not-allowed!important}
+body #dashboardView{display:grid!important;grid-template-columns:minmax(0,1.7fr) minmax(260px,1fr)!important;grid-template-rows:auto auto!important;align-items:start!important;gap:16px!important;padding:20px 24px 36px!important;min-height:0!important;max-width:1680px!important;margin:0 auto!important}
+body #dashboardView.is-hidden,body .view.is-hidden{display:none!important}
+body #dashboardView>.workbench-summary{grid-column:1/-1!important;grid-row:1!important;display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr))!important;gap:0!important;padding:0!important;background:var(--x-raised)!important;border:1px solid var(--x-line-strong)!important;border-radius:10px!important;overflow:hidden!important}
+body #dashboardView>.workbench-summary>.metric{display:flex!important;flex-direction:column!important;align-items:flex-start!important;gap:5px!important;padding:14px 16px!important;border:0!important;min-width:0!important}
+body #dashboardView>.workbench-summary>.metric+.metric{border-inline-start:1px solid var(--x-line)!important}
+body .workbench-summary .metric strong{font-size:22px!important;line-height:1.15!important;letter-spacing:-.025em!important;font-variant-numeric:tabular-nums!important;max-width:100%!important;overflow-wrap:anywhere!important}
+body .workbench-summary .metric span{font-size:12px!important;color:var(--x-text-2)!important}
+body .workbench-summary .metric small{font-size:11px!important;color:var(--x-text-2)!important;overflow-wrap:anywhere!important}
+body #quickDownloadPanel{grid-column:1!important;grid-row:2!important;margin:0!important;min-width:0!important;border:1px solid var(--x-line-strong)!important;border-radius:10px!important;background:var(--x-work)!important}
+body .quick-panel-head{padding:18px 20px!important;flex-wrap:wrap!important;gap:8px!important}
+body .quick-panel-head h2{font-size:17px!important}
+body .quick-panel-head p{font-size:12px!important;color:var(--x-text-2)!important}
+body .quick-download-form{padding:16px 20px 22px!important;min-width:0!important;gap:14px!important}
+body .quick-url-control{height:46px!important;min-width:0!important;border-radius:8px!important}
+body .quick-url-control input{min-width:0!important;font-size:14px!important}
+body .media-preview{border-radius:8px!important;min-width:0!important}
+body .media-preview-head,body .preview-selection,body .quick-form-actions,body .preview-format-toolbar{flex-wrap:wrap!important;gap:9px!important}
+body .media-preview-copy,body .preview-meta,body .preview-selection-copy,body .quick-field-help{min-width:0!important;overflow-wrap:anywhere!important}
+body .media-preview-copy>span,body .quick-field-help,body .preview-accuracy-note{font-size:12px!important;color:var(--x-text-2)!important}
+body .preview-format-list{overflow:auto!important;max-height:360px!important}
+body .preview-format-row{min-width:0!important}
+body .quick-options-grid,body .quick-options{grid-template-columns:repeat(2,minmax(0,1fr))!important;min-width:0!important}
+body .quick-toggles{grid-column:1/-1!important}
+body .quick-options-grid select,body .quick-option-card select{min-width:0!important;max-width:100%!important}
+body #dashboardView>.workbench-recent{grid-column:2!important;grid-row:2!important;border:1px solid var(--x-line-strong)!important;border-radius:10px!important;min-width:0!important;overflow:hidden!important}
+body .panel{border-radius:9px!important;min-width:0!important}
+body .panel-header{padding:14px 16px!important;gap:12px!important;flex-wrap:wrap!important}
+body .panel-header h2{font-size:15px!important}
+body .panel-header p{font-size:12px!important;color:var(--x-text-2)!important}
+body .recent-row{padding:12px 14px!important;min-height:60px!important;grid-template-columns:78px minmax(0,1fr)!important}
+body .recent-row>*{min-width:0!important}
+body .title-primary{font-size:13px!important}
+body .title-secondary,body .muted{font-size:11px!important;color:var(--x-text-2)!important}
+body .view:not(#dashboardView){padding:20px 24px 36px!important;min-width:0!important;max-width:1680px!important;margin:0 auto!important}
+body .table-wrap,body .download-table-wrap{max-width:100%!important;overflow-x:auto!important}
+body .filterbar,body .download-filterbar,body .toolbar,body .relabel-form{flex-wrap:wrap!important;gap:8px!important}
+body .field,body .field.grow{min-width:min(160px,100%)!important;max-width:100%!important}
+body table{font-size:13px!important}
+body th{font-size:11px!important;color:var(--x-text-2)!important}
+body td{font-size:12px!important}
+body .empty{color:var(--x-text-2)!important}
+body input:focus-visible,body button:focus-visible,body select:focus-visible,body textarea:focus-visible{outline:2px solid var(--x-accent)!important;outline-offset:2px!important}
+@media(max-width:1150px){body #dashboardView{grid-template-columns:minmax(0,1fr)!important}body #quickDownloadPanel{grid-column:1!important;grid-row:2!important}body #dashboardView>.workbench-recent{grid-column:1!important;grid-row:3!important}}
+@media(max-width:780px){
+ body .shell{display:block!important;min-width:0!important}
+ body .sidebar{position:static!important;width:100%!important;height:auto!important;padding:10px 12px!important;border-right:0!important;border-bottom:1px solid var(--x-line)!important}
+ body .brand{justify-content:flex-start!important;min-height:38px!important;margin:0!important;padding:0!important}
+ body .brand-copy,body .nav-text{display:block!important}
+ body .sidebar nav{flex-direction:row!important;flex-wrap:nowrap!important;overflow-x:auto!important;overflow-y:hidden!important;margin:8px 0 0!important;padding:3px 0!important;min-height:44px!important}
+ body .nav-item{width:auto!important;min-width:max-content!important;padding:0 10px!important;justify-content:center!important}
+ body .nav-item.is-active::before{display:none!important}
+ body .nav-label,body .sidebar-footnote,body .sidebar-meta{display:none!important}
+ body .topbar{position:static!important;padding:12px 14px!important}
+ body .topbar h1{font-size:20px!important}
+ body .topbar .page-subtitle{display:block!important}
+ body #dashboardView,body .view:not(#dashboardView){padding:12px!important;gap:12px!important}
+ body #dashboardView>.workbench-summary{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+ body #dashboardView>.workbench-summary>.metric{border-bottom:1px solid var(--x-line)!important;padding:12px!important}
+ body .quick-panel-head,body .quick-download-form{padding:14px!important}
+ body .quick-options-grid,body .quick-options,body .quick-toggles{grid-template-columns:minmax(0,1fr)!important}
+ body .preview-hero{grid-template-columns:minmax(0,1fr)!important}
+ body .preview-thumb,body .preview-thumb-fallback{width:100%!important;height:150px!important}
+ body .transcript-workspace,body .subscription-workspace{display:block!important}
+ body .toolbar{max-width:100%!important}
+}
+@media(prefers-reduced-motion:reduce){body *,body *::before,body *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+@media(min-width:781px) and (max-width:900px){body .brand-copy,body .nav-text,body .nav-label{display:block!important}body .brand{justify-content:flex-start!important}body .sidebar-meta span:not(.status-dot){display:inline!important}body .sidebar-footnote{display:block!important}body .nav-item{padding:0 10px!important}}

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Galaxy Media Capture",
-  "version": "0.4.0",
-  "description": "Discover page-visible image, video, audio and streaming sources and hand them to Galaxy Local Engine.",
+  "version": "0.6.0",
+  "description": "Discover and download media, with optional bundled FFmpeg processing and Galaxy Local Engine handoff.",
   "permissions": [
     "downloads",
     "webRequest",
@@ -17,14 +17,27 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["page-probe.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "page-probe.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js", "dynamic-scan.js", "element-actions.js", "candidate-browser.js", "auto-handoff.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js",
+        "dynamic-scan.js",
+        "element-actions.js",
+        "post-assets.js",
+        "candidate-browser.js",
+        "auto-handoff.js"
+      ],
       "run_at": "document_idle",
       "world": "ISOLATED"
     }
@@ -35,5 +48,11 @@
   "options_ui": {
     "page": "options.html",
     "open_in_tab": true
-  }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "optional_permissions": [
+    "nativeMessaging"
+  ]
 }

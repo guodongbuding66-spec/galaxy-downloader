@@ -111,6 +111,8 @@ export function resolveImageDownloadExtension(sourceUrl: string, contentType: st
         'image/gif': 'gif',
         'image/svg+xml': 'svg',
         'image/avif': 'avif',
+        'image/bmp': 'bmp',
+        'image/tiff': 'tiff',
     };
 
     const mappedExtension = contentTypeMap[normalizedContentType];

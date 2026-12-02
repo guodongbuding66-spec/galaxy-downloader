@@ -71,7 +71,7 @@ if (-not (Same-Path $SourceDir $InstallDir)) {
     Copy-Item -Force $YtDlpSource (Join-Path $InstallDir 'yt-dlp.exe')
     Copy-Item -Recurse -Force $FfmpegSourceDir (Join-Path $InstallDir 'ffmpeg')
 
-    foreach ($name in @('install.cmd', 'install.ps1', 'uninstall.cmd', 'uninstall.ps1', 'README.md', '使用说明.txt', 'VERSION')) {
+    foreach ($name in @('GalaxyNativeHost.exe', 'register-native-host.ps1', 'install.cmd', 'install.ps1', 'uninstall.cmd', 'uninstall.ps1', 'README.md', '使用说明.txt', 'VERSION')) {
         $source = Join-Path $SourceDir $name
         if (Test-Path $source) {
             Copy-Item -Force $source (Join-Path $InstallDir $name)

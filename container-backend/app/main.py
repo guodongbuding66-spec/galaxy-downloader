@@ -431,6 +431,9 @@ def normalize_parse_result(info: dict[str, Any], source_url: str, base: str) -> 
     return {
         "title": str(info.get("title") or info.get("fulltitle") or "Untitled media"),
         "desc": info.get("description") or "",
+        "textContent": info.get("description") or "",
+        "author": info.get("uploader") or info.get("channel") or info.get("creator"),
+        "publishedAt": info.get("upload_date"),
         "cover": info.get("thumbnail"),
         "platform": platform_id(info),
         "downloadAudioUrl": audio_url,
