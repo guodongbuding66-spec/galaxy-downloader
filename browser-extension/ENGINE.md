@@ -18,3 +18,5 @@ Smart frame sampling uses browser video decoding, a 9×8 dHash, and local JSZip.
 Strict Douyin/XHS static gallery fallback uses a matching post ID in publicly supplied JSON, prefers explicit source URLs, preserves URL signatures, rejects unrelated asset hosts, and returns no gallery if the post cannot be identified. This is not a guaranteed no-watermark resolver; platform live tests are required.
 
 Extension 0.6.0: structured current-post data is read only on an explicit action. The post asset button submits up to 20 observed image URLs to the existing bounded download API, with no modification of watermark or URL signatures. When structured data is unavailable, the ordinary candidate picker remains available.
+
+Batch content collection supports XLSX OpenXML workbooks as well as CSV, with inline string cells to avoid formula execution, plus TXT/Markdown inside archives. Explicit upstream download URLs are preferred over preview URLs when provided.

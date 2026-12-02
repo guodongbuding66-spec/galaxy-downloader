@@ -29,11 +29,14 @@ function csvCell(value: unknown): string {
   if (/^[\s\uFEFF]*[=+@-]/.test(text) || /^[\t\r\n]/.test(text)) text = "'" + text
   return '"' + text.replace(/"/g, '""') + '"'
 }
-export function collectionCsv(rows: CollectionRow[]): string {
-  return '\uFEFF' + [
+export function collectionMatrix(rows: CollectionRow[]): unknown[][] {
+  return [
     ['source','platform','title','author','published','caption','images','video','status','error'],
     ...rows.map(({url,data,error}) => [url,data?.platform,data?.title,data?.author,data?.publishedAt,data ? collectionText(data) : '',data ? imageSources(data).length : 0,data?.downloadVideoUrl || data?.originDownloadVideoUrl || '',data ? 'ok' : 'failed',error]),
-  ].map(row => row.map(csvCell).join(',')).join('\r\n')
+  ]
+}
+export function collectionCsv(rows: CollectionRow[]): string {
+  return '\uFEFF' + collectionMatrix(rows).map(row => row.map(csvCell).join(',')).join('\r\n')
 }
 export async function readArchiveAsset(response: Response, limit: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   if (!response.ok || !response.body) throw new Error('Asset unavailable: HTTP ' + response.status)

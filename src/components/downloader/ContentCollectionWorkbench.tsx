@@ -42,6 +42,13 @@ export function ContentCollectionWorkbench() {
       setMessage(tx('成功','Succeeded') + ' ' + output.filter(row => row.data).length + '/' + urls.length + (task.signal.aborted ? tx(' · 已停止',' · stopped') : ''))
     } finally { running.current = false; controller.current = null; setBusy(false) }
   }
+  async function spreadsheet() {
+    if (running.current || !rows.length) return
+    running.current=true;setBusy(true)
+    try{const {collectionXlsx}=await import('@/lib/collection-xlsx');save(await collectionXlsx(rows),'galaxy-collection.xlsx');setMessage(tx('Excel 已生成','Excel workbook generated'))}
+    catch(error){setMessage(String(error))}
+    finally{running.current=false;setBusy(false)}
+  }
   async function archive() {
     if (running.current || !rows.length) return
     const task = new AbortController(); controller.current = task; running.current = true; setBusy(true)
@@ -57,6 +64,7 @@ export function ContentCollectionWorkbench() {
         if (!data) { failures.push(row.url + ': ' + row.error); continue }
         const folder=zip.folder(String(n+1).padStart(3,'0'))!
         folder.file('caption.txt',collectionText(data))
+        folder.file('caption.md',data.markdownContent || ('# '+data.title+'\n\n'+collectionText(data)))
         folder.file('metadata.json',JSON.stringify({title:data.title,author:data.author,publishedAt:data.publishedAt,source:row.url,platform:data.platform,images:imageSources(data),video:data.downloadVideoUrl || data.originDownloadVideoUrl,watermarkStatus:'unverified'},null,2))
         for (const [index,url] of imageSources(data).entries()) {
           if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
@@ -100,7 +108,8 @@ export function ContentCollectionWorkbench() {
       <div className="flex flex-wrap gap-2">
         <Button type="button" disabled={busy||!input.trim()} onClick={()=>void run()}>{tx('开始采集','Collect')}</Button>
         <Button type="button" variant="outline" disabled={!busy} onClick={()=>controller.current?.abort()}>{tx('停止','Stop')}</Button>
-        <Button type="button" variant="outline" disabled={busy||!rows.length} onClick={()=>save(new Blob([collectionCsv(rows)],{type:'text/csv;charset=utf-8'}),'galaxy-collection.csv')}>CSV / Excel</Button>
+        <Button type="button" variant="outline" disabled={busy||!rows.length} onClick={()=>save(new Blob([collectionCsv(rows)],{type:'text/csv;charset=utf-8'}),'galaxy-collection.csv')}>CSV</Button>
+        <Button type="button" variant="outline" disabled={busy||!rows.length} onClick={()=>void spreadsheet()}>Excel (.xlsx)</Button>
         <Button type="button" variant="outline" disabled={busy||!rows.length} onClick={()=>void archive()}>{tx('整套 ZIP 归档','Export ZIP')}</Button>
       </div>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={media} disabled={busy} onChange={e=>setMedia(e.target.checked)} />{tx('归档时包含可直接保存的 MP4/WebM（总上限 128 MiB）','Include directly accessible MP4/WebM (128 MiB total cap)')}</label>

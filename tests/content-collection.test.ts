@@ -7,3 +7,6 @@ describe('content collection',()=>{
  it('bounds streamed bytes',async()=>{await expect(readArchiveAsset(new Response(new Uint8Array([1,2])),1)).rejects.toThrow();expect(await readArchiveAsset(new Response(new Uint8Array([1,2])),2)).toEqual(new Uint8Array([1,2]))})
  it('converts SRT/VTT and text',()=>{const cues=parseCues('WEBVTT\n\n00:01.000 --> 00:02.500 align:start\n你好\n\n');expect(serializeCues(cues,'srt')).toContain('00:00:01,000 --> 00:00:02,500');expect(serializeCues(cues,'txt')).toBe('你好\n')})
 })
+
+import { collectionWorksheetXml } from '../src/lib/collection-xlsx'
+it('writes inline text cells, escapes XML, and avoids formula cells',()=>{const sheet=collectionWorksheetXml([{url:'=1+1',error:'<error>&'}]);expect(sheet).toContain('t="inlineStr"');expect(sheet).toContain('&lt;error&gt;&amp;');expect(sheet).not.toContain('<f>')})

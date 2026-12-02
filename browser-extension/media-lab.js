@@ -9,7 +9,7 @@ function script(path){if(!scripts.has(path))scripts.set(path,new Promise((resolv
 let ocrAvailable=false, ocrBusy=false, sceneBusy=false, stop=false;
 async function openOCR(){
   await script("vendor/ocr/tesseract.min.js");
-  return globalThis.Tesseract.createWorker("chi_sim+eng",1,{workerPath:local("vendor/ocr/worker.min.js"),corePath:local("vendor/ocr/core"),langPath:local("vendor/ocr/lang"),workerBlobURL:false,cacheMethod:"none"});
+  return globalThis.Tesseract.createWorker(["chi_sim","eng"],1,{workerPath:local("vendor/ocr/worker.min.js"),corePath:local("vendor/ocr/core"),langPath:local("vendor/ocr/lang"),workerBlobURL:false,cacheMethod:"none"});
 }
 async function detectOCR(){try{await script("vendor/ocr/tesseract.min.js");ocrAvailable=true;status("ocr-status","已打包本地 OCR，中文 / 英文");$("ocr-run").disabled=false;}catch{status("ocr-status","未安装 OCR 增强资源。请按 ENGINE.md 构建 OCR 版。");$("scene-ocr").disabled=true;}}
 $("ocr-form").addEventListener("submit",async e=>{e.preventDefault();if(ocrBusy||sceneBusy||!ocrAvailable)return;const file=$("ocr-file").files[0];if(!file||file.size>32*1024*1024){status("ocr-status","请选择不超过 32 MiB 的图片");return;}ocrBusy=true;$("ocr-run").disabled=true;$("scene-run").disabled=true;$("ocr-result").value="";$("ocr-save").disabled=true;let worker;try{status("ocr-status","正在启动识别模型…");worker=await openOCR();const result=await worker.recognize(file);$("ocr-result").value=result.data.text||"";$("ocr-save").disabled=!$("ocr-result").value;status("ocr-status","识别完成，结果需人工核对");}catch(error){status("ocr-status",String(error.message||error));}finally{if(worker)await worker.terminate().catch(()=>{});ocrBusy=false;$("ocr-run").disabled=false;$("scene-run").disabled=false;}});
