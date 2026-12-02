@@ -182,3 +182,16 @@ describe('strict social gallery extraction',()=>{
         expect(extractSocialPostFromHtml('https://www.xiaohongshu.com/explore/abc123',html)?.images[0]?.url).toBe('https://sns-webpic-qc.xhscdn.com/source')
     })
 })
+
+describe('XHS hydration assignment',()=>{
+    it('accepts bounded inert JSON with undefined without changing quoted text',()=>{
+        const html='<script>window.__INITIAL_STATE__ = {"note":{"noteDetailMap":{"abc":{"note":{"noteId":"abc","desc":"undefined in a string","imageList":[{"originalUrl":"https://img.xhscdn.com/source?sig=123","infoList":[{"imageScene":"WB_DFT","url":"https://img.xhscdn.com/default"}]}],"optional":undefined}}}}};</script>'
+        const result=extractSocialPostFromHtml('https://www.xiaohongshu.com/explore/abc',html)
+        expect(result?.textContent).toBe('undefined in a string')
+        expect(result?.images[0]?.downloadUrl).toBe('https://img.xhscdn.com/source?sig=123')
+    })
+    it('does not evaluate script expressions or unrelated payload',()=>{
+        const html='<script>window.__INITIAL_STATE__={"noteId":"abc","imageList":[{"url":"https://img.xhscdn.com/source"}]};alert(1)</script>'
+        expect(extractSocialPostFromHtml('https://www.xiaohongshu.com/explore/abc',html)).toBeNull()
+    })
+})

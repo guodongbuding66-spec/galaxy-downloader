@@ -156,12 +156,36 @@ function parseJsonCandidate(raw: string): unknown | null {
     return null
 }
 
+function parseHydrationAssignment(raw: string): unknown | null {
+  // Only a single known assignment containing JSON (plus bare undefined values).
+  // No evaluation, function calls, comments, arbitrary JS or property access.
+  const match=raw.match(/^(?:window\.)?__(?:INITIAL_STATE|INITIAL_DATA)__\s*=\s*([\s\S]+?)\s*;?\s*$/);
+  if(!match)return null;
+  const body=match[1].trim();
+  if(body.length>2500000||!body.startsWith("{"))return null;
+  let quoted=false,escaped=false,start=0;
+  const pieces: string[]=[];
+  for(let i=0;i<body.length;i++){
+    const c=body[i];
+    if(quoted){if(escaped)escaped=false;else if(c==="\\")escaped=true;else if(c==='"')quoted=false;continue;}
+    if(c==='"'){quoted=true;continue;}
+    if(c==="u"&&body.startsWith("undefined",i)&&/[:\[,]\s*$/.test(body.slice(Math.max(0,i-128),i))&&/^\s*[,}\]]/.test(body.slice(i+9,i+137))){
+      pieces.push(body.slice(start,i),"null");i+=8;start=i+1;
+    }
+  }
+  pieces.push(body.slice(start));
+  try{const value=JSON.parse(pieces.join(""));return value&&typeof value==="object"&&!Array.isArray(value)?value:null;}catch{return null;}
+}
+
 function scriptJsonValues(html: string): unknown[] {
     const result: unknown[] = []
     for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
         const attrs = attrMap(match[1] || '')
         const body = (match[2] || '').trim()
         if (!body || body.length > 2_500_000) continue
+        if (result.length >= 30) break
+        const assigned = parseHydrationAssignment(body)
+        if (assigned !== null) { result.push(assigned); continue }
         const likelyJson = /json/i.test(attrs.type || '')
             || /(?:__next_data__|serialized-server-data|render_data|__initial_state__|__data__|product)/i.test(attrs.id || '')
             || /^[\[{]/.test(body)
@@ -408,11 +432,15 @@ export function extractSocialPostFromHtml(sourceUrl: string, html: string): Pars
         if(!image)return null
         // Prefer an explicitly exposed original/source URL. Never synthesize a
         // CDN path, strip a signature, or claim watermark verification.
-        const candidates=[image.originalUrl,image.originUrl,image.origin_url,image.original_url,image.urlDefault,image.url_default,...list(image.download_url_list),...list(image.downloadUrlList),...list(image.url_list),...list(image.urlList),image.url,image.urlPre]
+        const originalInfo: unknown[]=[]
+        const defaultInfo: unknown[]=[]
         for(const info of list(image.infoList ?? image.info_list)){
             const item=rec(info)
-            if(item && /^(?:WB_DFT|original|origin)$/i.test(string(item.imageScene ?? item.image_scene))) candidates.unshift(item.url)
+            const scene=string(item?.imageScene ?? item?.image_scene)
+            if(item && /^(?:original|origin)$/i.test(scene)) originalInfo.push(item.url)
+            if(item && /^WB_DFT$/i.test(scene)) defaultInfo.push(item.url)
         }
+        const candidates=[image.originalUrl,image.originUrl,image.origin_url,image.original_url,...originalInfo,...list(image.download_url_list),...list(image.downloadUrlList),image.urlDefault,image.url_default,...defaultInfo,...list(image.url_list),...list(image.urlList),image.url,image.urlPre]
         for(const candidate of candidates){const found=asset(candidate);if(found)return found}
         return null
     }

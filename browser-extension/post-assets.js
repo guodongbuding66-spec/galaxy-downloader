@@ -20,8 +20,14 @@
     function image(value){
       if(typeof value==="string")return asset(value);
       if(!object(value))return "";
-      const candidates=[value.originalUrl,value.originUrl,value.original_url,value.origin_url,value.urlDefault,value.url_default,...list(value.download_url_list),...list(value.downloadUrlList),...list(value.url_list),...list(value.urlList),value.url,value.urlPre];
-      for(const info of list(value.infoList??value.info_list))if(object(info)&&/^(?:WB_DFT|original|origin)$/i.test(str(info.imageScene??info.image_scene)))candidates.unshift(info.url);
+      const originalInfo=[],defaultInfo=[];
+      for(const info of list(value.infoList??value.info_list)){
+        if(!object(info))continue;
+        const scene=str(info.imageScene??info.image_scene);
+        if(/^(?:original|origin)$/i.test(scene))originalInfo.push(info.url);
+        if(/^WB_DFT$/i.test(scene))defaultInfo.push(info.url);
+      }
+      const candidates=[value.originalUrl,value.originUrl,value.original_url,value.origin_url,...originalInfo,...list(value.download_url_list),...list(value.downloadUrlList),value.urlDefault,value.url_default,...defaultInfo,...list(value.url_list),...list(value.urlList),value.url,value.urlPre];
       for(const candidate of candidates){const found=asset(candidate);if(found)return found;}
       return "";
     }
@@ -40,12 +46,35 @@
     }
     return null;
   }
+  function parseHydrationAssignment(raw) {
+    // Only a single known assignment containing JSON (plus bare undefined values).
+    // No evaluation, function calls, comments, arbitrary JS or property access.
+    const match=raw.match(/^(?:window\.)?__(?:INITIAL_STATE|INITIAL_DATA)__\s*=\s*([\s\S]+?)\s*;?\s*$/);
+    if(!match)return null;
+    const body=match[1].trim();
+    if(body.length>2500000||!body.startsWith("{"))return null;
+    let quoted=false,escaped=false,start=0;
+    const pieces=[];
+    for(let i=0;i<body.length;i++){
+      const c=body[i];
+      if(quoted){if(escaped)escaped=false;else if(c==="\\")escaped=true;else if(c==='"')quoted=false;continue;}
+      if(c==='"'){quoted=true;continue;}
+      if(c==="u"&&body.startsWith("undefined",i)&&/[:\[,]\s*$/.test(body.slice(Math.max(0,i-128),i))&&/^\s*[,}\]]/.test(body.slice(i+9,i+137))){
+        pieces.push(body.slice(start,i),"null");i+=8;start=i+1;
+      }
+    }
+    pieces.push(body.slice(start));
+    try{const value=JSON.parse(pieces.join(""));return value&&typeof value==="object"&&!Array.isArray(value)?value:null;}catch{return null;}
+  }
   function fromPage(doc,page){
     const payloads=[];
-    for(const node of doc.querySelectorAll('script[type="application/json"],script[type="application/ld+json"],script#RENDER_DATA,script#__NEXT_DATA__')){
+    for(const node of doc.querySelectorAll('script:not([src])')){
       if(payloads.length>=30)break;
       let raw=String(node.textContent||"").trim();
       if(!raw||raw.length>2500000)continue;
+      const assigned=parseHydrationAssignment(raw);
+      if(assigned!==null){payloads.push(assigned);continue;}
+      if(!/^[\[{]|^%7b|^%5b/i.test(raw))continue;
       try{if(/^%7b|^%5b/i.test(raw))raw=decodeURIComponent(raw);payloads.push(JSON.parse(raw));}catch{/* no execution of page scripts */}
     }
     return extract(page,payloads);
