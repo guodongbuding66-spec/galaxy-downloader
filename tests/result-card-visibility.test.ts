@@ -36,14 +36,14 @@ it('keeps multi-image previews visible even when one item fails', () => {
     ).toBe(false)
 })
 
-it('hides supplemental images for explicit video notes', () => {
+it('preserves supplemental images for explicit video notes, excluding cover', () => {
     expect(
         resolveResultDisplayImages({
             noteType: 'video',
             images: ['https://img.example.com/cover.jpg', 'https://img.example.com/extra.jpg'],
             coverUrl: 'https://img.example.com/cover.jpg',
         })
-    ).toEqual([])
+    ).toEqual(['https://img.example.com/extra.jpg'])
 })
 
 it('keeps image lists for image notes', () => {

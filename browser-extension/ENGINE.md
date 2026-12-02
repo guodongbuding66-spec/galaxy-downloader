@@ -6,3 +6,6 @@
 - FFmpeg is packaged from the existing locked npm dependencies, loaded locally in an extension-page worker. 128 MiB input cap, single task, MP3/WAV/MP4, cancel by terminating worker. Keep workbench open during conversion and blob saving. No remote JS/WASM. Review FFmpeg license and source distribution obligations before public distribution.
 - This is not a full browser port of yt-dlp. For platform pages, HLS/DASH manifests, large jobs, authenticated content, use the existing Galaxy Local Engine or web parser where supported. No DRM circumvention.
 - Verify with authorized public direct media and local fixtures, including invalid URL, oversize, cancellation, audio-only and video files, and Chrome/Edge/Firefox. A real browser run is required before release.
+
+## Post text and galleries
+Video results expose upstream textContent/desc and supplementary images, with existing TXT/Markdown/ZIP/CBZ actions. The extension candidate browser exposes a user-triggered post-text panel, using visible detail selectors and clearly labeled metadata fallback. Image sources are upstream candidates, not guaranteed watermark-free. This change does not erase embedded watermarks or transcribe speech/OCR.

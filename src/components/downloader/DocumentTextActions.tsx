@@ -72,9 +72,7 @@ export function DocumentTextActions({
         '',
         cleanedText,
     ].filter((line, index, all) => line || (index > 0 && all[index - 1])).join('\n')
-    const exportMarkdown = cleanedMarkdown
-        ? `${metadataPrefix(title, author, publishedAt, sourceUrl)}\n${cleanedMarkdown}\n`
-        : ''
+    const exportMarkdown = `${metadataPrefix(title, author, publishedAt, sourceUrl)}\n${cleanedMarkdown || cleanedText}\n`
 
     const handleCopy = async () => {
         const copyValue = cleanedText || cleanedMarkdown
@@ -88,15 +86,16 @@ export function DocumentTextActions({
             textarea.style.opacity = '0'
             document.body.appendChild(textarea)
             textarea.select()
-            document.execCommand('copy')
-            textarea.remove()
-            toast.success(copy.copied)
+            let copied = false
+            try { copied = document.execCommand('copy') } catch { /* manual selection remains available */ } finally { textarea.remove() }
+            if (copied) toast.success(copy.copied)
+            else toast.error(locale === 'zh' ? '复制失败，请手动选中文案。' : 'Copy failed; select the text manually.')
         }
     }
 
     return (
         <div className="border-y py-2">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
                 <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <button
                     type="button"
@@ -106,7 +105,7 @@ export function DocumentTextActions({
                 >
                     {copy.label}
                 </button>
-                <Button type="button" variant="ghost" size="xs" onClick={() => void handleCopy()}>
+                <Button type="button" variant="ghost" size="xs" aria-label={copy.copy} onClick={() => void handleCopy()}>
                     <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="hidden sm:inline">{copy.copy}</span>
                 </Button>
@@ -115,6 +114,7 @@ export function DocumentTextActions({
                         type="button"
                         variant="ghost"
                         size="xs"
+                        aria-label={copy.download}
                         onClick={() => triggerTextDownload(exportText, `${sanitizeFilename(title)}.txt`)}
                     >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -126,6 +126,7 @@ export function DocumentTextActions({
                         type="button"
                         variant="ghost"
                         size="xs"
+                        aria-label={copy.markdown}
                         onClick={() => triggerTextDownload(exportMarkdown, `${sanitizeFilename(title)}.md`, 'text/markdown;charset=utf-8')}
                     >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />

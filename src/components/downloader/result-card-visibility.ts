@@ -155,7 +155,7 @@ function extractResultImageUrl(value: string | UnifiedParseResultImage | null | 
         return ''
     }
 
-    if (typeof value.url === 'string') {
+    if (typeof value.url === 'string' && value.url.trim()) {
         return value.url.trim()
     }
 
@@ -185,7 +185,8 @@ export function resolveResultDisplayImages({
         return normalizedImages
     }
 
-    if (noteType === 'video' || noteType === 'audio') {
+    // Video posts may contain a separate photo gallery. Exclude the cover below.
+    if (noteType === 'audio') {
         return []
     }
 

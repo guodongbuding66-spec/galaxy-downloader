@@ -29,6 +29,7 @@
   let batchButton = null;
   let selectButton = null;
   let candidates = [];
+  let captionPanel = null;
   let activeFilter = "all";
   const selectedIds = new Set();
 
@@ -265,6 +266,35 @@
     }
   }
 
+  function extractPostText() {
+    const hostname = location.hostname.toLowerCase();
+    const selectors = /(^|\.)douyin\.com$/.test(hostname) ? ["[data-e2e=video-desc]", "[data-e2e=video-detail-desc]"] : /(^|\.)xiaohongshu\.com$/.test(hostname) ? ["#detail-desc"] : [];
+    for (const selector of selectors) {
+      const matches = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
+      if (matches.length !== 1) continue;
+      const text = String(matches[0].innerText || matches[0].textContent || "").trim();
+      if (text) return {text:text.slice(0,50000),source:"当前作品正文（页面）"};
+    }
+    for (const selector of ['meta[property="og:description"]', 'meta[name="description"]', 'meta[name="twitter:description"]']) {
+      const text = String(document.querySelector(selector)?.content || "").trim();
+      if (text) return {text:text.slice(0,50000),source:"网页描述（可能为摘要，并非完整作品文案）"};
+    }
+    return null;
+  }
+  function renderCaption() {
+    captionPanel.replaceChildren();
+    const result = extractPostText();
+    const title = document.createElement("strong");
+    title.textContent = "作品文案"; captionPanel.append(title);
+    const note = document.createElement("p"); note.textContent = result?.source || "未发现当前作品文案，请打开单条作品详情页后重试。"; captionPanel.append(note);
+    if (!result) return;
+    const text = document.createElement("textarea"); text.readOnly=true; text.rows=4; text.value=result.text; text.setAttribute("aria-label","提取的作品文案"); captionPanel.append(text);
+    const actions=document.createElement("div"); actions.className="actions";
+    const copy=document.createElement("button"); copy.type="button";copy.textContent="复制文案";copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(text.value);setStatus("已复制文案","success");}catch{text.focus();text.select();setStatus("请按 Ctrl+C 手动复制","warn");}});
+    const save=document.createElement("button");save.type="button";save.textContent="保存 TXT";save.addEventListener("click",()=>{const url=URL.createObjectURL(new Blob([text.value],{type:"text/plain;charset=utf-8"}));const a=document.createElement("a");a.href=url;a.download="galaxy-post.txt";captionPanel.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);});
+    actions.append(copy,save);captionPanel.append(actions);
+  }
+
   function closeBrowser() {
     if (dialog) dialog.classList.remove("open");
   }
@@ -295,6 +325,7 @@
       .list{min-height:180px;max-height:520px;overflow:auto;padding:7px}.row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border-radius:11px}.row:hover{background:#121d30}.select{display:flex;align-items:center;justify-content:center}.select input{width:15px;height:15px;accent-color:#0ea5e9}
       .info{min-width:0}.title{display:flex;align-items:center;gap:8px}.title strong{font-size:13px;color:#f8fafc}.type{display:inline-flex;padding:2px 6px;border-radius:999px;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700}.type.video{color:#bae6fd}.type.audio{color:#ddd6fe}.type.image{color:#bbf7d0}.type.hls,.type.dash{color:#fde68a}
       .meta{display:flex;gap:10px;color:#7f93aa;font-size:11px;margin-top:3px}.label{color:#9badc1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:580px;margin-top:2px}.actions{display:flex;gap:6px}.empty{padding:36px 18px;text-align:center;color:#8fa1b7}
+      .caption-panel{flex:0 1 auto;max-height:230px;overflow:auto;padding:12px 14px;border-bottom:1px solid #263348}.caption-panel[hidden]{display:none}.caption-panel p{margin:5px 0;color:#9badc1}.caption-panel textarea{display:block;width:100%;resize:vertical;min-height:60px;max-height:130px;background:#09111e;border:1px solid #34445c;color:#e5edf7;font:inherit;border-radius:6px;padding:8px;margin-bottom:8px}.caption-panel button:focus-visible{outline:2px solid #7dd3fc}
       .status{padding:9px 14px;border-top:1px solid #202c3d;color:#7dd3fc;background:#09111e}.status[data-kind="success"]{color:#86efac}.status[data-kind="error"]{color:#fca5a5}.status[data-kind="warn"]{color:#fde68a}
       @media(max-width:680px){.dialog{padding:12px}.shell{max-height:calc(100vh - 24px)}.row{grid-template-columns:24px minmax(0,1fr)}.actions{grid-column:2}.label{max-width:58vw}.header span{display:none}}
     `;
@@ -346,7 +377,9 @@
       try { const result = await chrome.runtime.sendMessage({type:"galaxy:open-download-center"}); if (!result?.ok) throw new Error(result?.error || "无法打开下载中心"); }
       catch (error) { setStatus(String(error?.message || error), "error"); }
     });
-    toolbar.append(summaryNode, selectButton, refresh, batchButton, center);
+    const captionButton=document.createElement("button");captionButton.type="button";captionButton.textContent="提取文案";captionButton.addEventListener("click",()=>{captionPanel.hidden=!captionPanel.hidden;if(!captionPanel.hidden)renderCaption();captionButton.setAttribute("aria-expanded",String(!captionPanel.hidden));});captionButton.setAttribute("aria-expanded","false");
+    toolbar.append(summaryNode, selectButton, refresh, batchButton, center, captionButton);
+    captionPanel=document.createElement("section");captionPanel.className="caption-panel";captionPanel.hidden=true;
 
     listNode = document.createElement("div");
     listNode.className = "list";
@@ -354,7 +387,7 @@
     statusNode.className = "status";
     statusNode.textContent = "等待打开候选浏览器。";
 
-    shell.append(header, tabsNode, toolbar, listNode, statusNode);
+    shell.append(header, tabsNode, toolbar, captionPanel, listNode, statusNode);
     dialog.appendChild(shell);
     shadow.append(style, dialog);
     document.documentElement.appendChild(host);
@@ -369,6 +402,7 @@
     }
     if (message?.type === "galaxy:page-reset") {
       selectedIds.clear();
+      if(captionPanel){captionPanel.hidden=true;captionPanel.replaceChildren();}
       candidates = [];
       if (dialog?.classList.contains("open")) void refreshCandidates();
     }

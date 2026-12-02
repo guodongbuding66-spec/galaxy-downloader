@@ -433,6 +433,7 @@ export function normalizeXhsDetail(detail: JsonObject, sourceUrl: string, origin
   const common: JsonObject = {
     title,
     desc: description,
+    textContent: description || undefined,
     cover,
     platform: 'xiaohongshu',
     url: sourceUrl,
@@ -462,7 +463,7 @@ export function normalizeXhsDetail(detail: JsonObject, sourceUrl: string, origin
       }],
       noteType: 'video',
       kind: 'video',
-      images: [],
+      images: images.map((item) => ({ index: item.index, url: item.url, downloadUrl: item.url })),
     };
   }
 

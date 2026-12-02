@@ -10,6 +10,8 @@ import { toast } from '@/lib/deferred-toast';
 import { isHlsPlaylistUrl } from '@/lib/hls-playback';
 import type { UnifiedParseResult } from '@/lib/types';
 
+import { DocumentTextActions } from './DocumentTextActions';
+import { ImageArchiveActions } from './ImageArchiveActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import {
@@ -369,7 +371,8 @@ export function VideoResultPanel({
                 onClose={onClose}
             />
 
-            <div className="p-2 sm:p-2.5">
+            <div className="space-y-2 p-2 sm:p-2.5">
+                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                 {isImageNote ? (
                     <ImageNoteGrid images={displayImages} title={displayTitle} />
                 ) : (
@@ -392,8 +395,9 @@ export function VideoResultPanel({
                 )}
 
                 {hasSupplementalImages ? (
-                    <section className="mt-2.5 border-t pt-2.5">
-                        <ImageNoteGrid images={displayImages} title={displayTitle} />
+                    <section className="mt-2.5 space-y-2 border-t pt-2.5">
+                        <ImageArchiveActions images={displayImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} platform={result.platform} />
+                        <ImageNoteGrid images={displayImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                     </section>
                 ) : null}
             </div>
