@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1" name="viewport"/>
-<meta content="dark" name="color-scheme"/>
+<meta content="light dark" name="color-scheme"/>
 <title>Galaxy Local Engine</title>
 <link href="/dashboard/styles.css" rel="stylesheet"/><link href="/dashboard/galaxy-v16.css" rel="stylesheet"/>
 <link href="/dashboard/ai-subscriptions.css" rel="stylesheet"/>
@@ -15,30 +15,30 @@
 <aside aria-label="主导航" class="sidebar">
 <div class="brand"><span aria-hidden="true" class="brand-mark"><svg aria-hidden="true" viewbox="0 0 64 64"><rect fill="#181A1E" height="60" rx="14" width="60" x="2" y="2"></rect><path d="M42.5 18.3A19 19 0 1 0 45 43" fill="none" stroke="#F3F4F6" stroke-linecap="round" stroke-width="6"></path><path d="M32 19v22m0 0-8-8m8 8 8-8" fill="none" stroke="#F3F4F6" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"></path><path d="M23 48h18" fill="none" stroke="#6F8FFF" stroke-linecap="round" stroke-width="5"></path><path d="M45 28h6v10" fill="none" stroke="#6F8FFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="5"></path></svg></span><span class="brand-copy"><strong>Galaxy Local Engine</strong><small>本地下载工作台</small></span></div>
 <nav>
-<p class="nav-label">工作台</p>
+<p class="nav-label">下载与资源</p>
 <button class="nav-item is-active" data-view="dashboard" type="button"><svg aria-hidden="true" fill="none" stroke="currentColor" viewbox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h4A1.5 1.5 0 0 1 11 5.5v4A1.5 1.5 0 0 1 9.5 11h-4A1.5 1.5 0 0 1 4 9.5v-4Zm9 0A1.5 1.5 0 0 1 14.5 4h4A1.5 1.5 0 0 1 20 5.5v4a1.5 1.5 0 0 1-1.5 1.5h-4A1.5 1.5 0 0 1 13 9.5v-4Zm-9 9A1.5 1.5 0 0 1 5.5 13h4a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 9.5 20h-4A1.5 1.5 0 0 1 4 18.5v-4Zm9 0a1.5 1.5 0 0 1 1.5-1.5h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5h-4a1.5 1.5 0 0 1-1.5-1.5v-4Z"></path></svg><span class="nav-text">快速下载</span></button>
 <button class="nav-item" data-view="downloads" type="button"><svg aria-hidden="true" fill="none" stroke="currentColor" viewbox="0 0 24 24"><path d="M12 3v11m0 0 4-4m-4 4-4-4M5 18v2h14v-2"></path></svg><span class="nav-text">下载队列</span></button>
 <button class="nav-item" data-view="library" type="button"><svg aria-hidden="true" fill="none" stroke="currentColor" viewbox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5v-13Z"></path><path d="M8 4v16M12 8h5M12 12h5M12 16h3"></path></svg><span class="nav-text">媒体库</span></button>
 <button class="nav-item" data-view="transcript" type="button"><svg aria-hidden="true" fill="none" stroke="currentColor" viewbox="0 0 24 24"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z"></path><path d="M8 9h8M8 13h5M8 17h7"></path></svg><span class="nav-text">字幕与转写</span></button>
-<p class="nav-label">自动化</p>
+<p class="nav-label">智能与自动化</p>
 <button class="nav-item" data-ops-view="ai" type="button"><svg aria-hidden="true" fill="none" stroke="currentColor" viewbox="0 0 24 24"><path d="m12 3 1.2 3.8L17 8l-3.8 1.2L12 13l-1.2-3.8L7 8l3.8-1.2L12 3Z"></path><path d="m18.5 13 .7 2.3 2.3.7-2.3.7-.7 2.3-.7-2.3-2.3-.7 2.3-.7.7-2.3Z"></path><path d="m6 14 .9 2.9L10 18l-3.1.9L6 22l-.9-3.1L2 18l3.1-1.1L6 14Z"></path></svg><span class="nav-text">AI 工具</span></button>
 <button class="nav-item" data-ops-view="subscriptions" type="button"><svg aria-hidden="true" fill="none" stroke="currentColor" viewbox="0 0 24 24"><path d="M6 8a6 6 0 0 1 10.4-4.1M18 16a6 6 0 0 1-10.4 4.1"></path><path d="M16 2v4h-4M8 22v-4h4"></path><circle cx="12" cy="12" r="3"></circle></svg><span class="nav-text">订阅监控</span></button>
 </nav>
 <div class="sidebar-meta"><span class="status-dot" id="connectionDot"></span><span id="connectionLabel">正在连接</span></div><div class="sidebar-footnote">Local Bridge · 127.0.0.1</div>
 </aside>
 <main class="main">
-<header class="topbar"><div class="topbar-copy"><h1 id="viewTitle">下载</h1><p class="page-subtitle" id="pageSubtitle">粘贴链接，解析资源，加入本地下载队列。</p></div><div class="topbar-actions"><button class="button secondary" id="refreshButton" type="button">刷新</button><button class="button secondary" id="credentialsButton" type="button">连接设置</button></div></header>
+<header class="topbar"><div class="topbar-copy"><h1 id="viewTitle">下载工作台</h1><p class="page-subtitle" id="pageSubtitle">粘贴链接，解析资源，加入本地下载队列。</p></div><div class="topbar-actions"><button class="button secondary" id="refreshButton" type="button">刷新</button><button class="button secondary" id="credentialsButton" type="button">连接设置</button></div></header>
 <div class="notice is-hidden" id="errorNotice" role="alert"><span id="errorText"></span><button class="link-button" id="retryButton" type="button">重试</button></div>
 <section aria-labelledby="credentialsTitle" class="credentials is-hidden" id="credentialsPanel">
 <div><h2 id="credentialsTitle">访问令牌</h2><p>远程 Headless 模式需要凭证。Token 仅保存在当前标签页的 sessionStorage。</p></div>
 <form id="credentialsForm"><label for="tokenInput">Token</label><div class="credential-row"><input autocomplete="off" id="tokenInput" name="token" spellcheck="false" type="password"/><button class="button primary" type="submit">连接</button><button class="button secondary" id="clearTokenButton" type="button">清除</button></div></form>
 </section>
-<section class="view" id="dashboardView">
+<section class="view workbench-v18" id="dashboardView">
 <section aria-labelledby="quickDownloadTitle" class="quick-panel" id="quickDownloadPanel">
 <div class="quick-panel-head">
 <div>
-<h2 id="quickDownloadTitle">新建下载</h2>
-<p>从网页或直链读取媒体信息；解析完成后选择需要的质量与资源。</p>
+<h2 id="quickDownloadTitle">新建下载任务</h2>
+<p>粘贴链接 → 解析资源 → 选择格式 → 加入队列</p>
 </div>
 <div aria-label="支持能力" class="quick-support">
 <span>yt-dlp</span><span>FFmpeg</span><span>Cookie</span>
@@ -95,14 +95,14 @@
 <span aria-live="polite" class="quick-inline-status" id="quickInlineStatus" role="status"></span>
 </div>
 </form>
-</section><div aria-label="任务摘要" class="metrics">
+</section><div aria-label="任务摘要" class="metrics workbench-summary">
 <article class="metric"><span>引擎</span><strong id="metricEngine">—</strong><small id="metricEngineDetail">检测中</small></article>
 <article class="metric"><span>进行中</span><strong id="metricActive">0</strong><small>准备 / 下载中</small></article>
 <article class="metric"><span>等待中</span><strong id="metricQueued">0</strong><small>等待开始</small></article>
 <article class="metric"><span>失败</span><strong id="metricFailed">0</strong><small>需要处理</small></article>
 <article class="metric"><span>已完成</span><strong id="metricCompleted">0</strong><small>已完成任务</small></article>
 </div>
-<section class="panel">
+<section class="panel workbench-recent">
 <div class="panel-header"><div><h2>最近下载</h2><p>最近 8 个本地下载任务</p></div><button class="link-button" data-view-jump="downloads" type="button">查看全部</button></div>
 <div class="recent-list" id="recentJobs"><div class="empty">正在加载…</div></div>
 </section>
