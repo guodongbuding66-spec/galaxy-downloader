@@ -17,9 +17,27 @@ export function parseCollectionLinks(input: string): string[] {
   if (urls.size > MAX_COLLECTION_LINKS) throw new Error('Maximum 20 unique links per collection')
   return [...urls]
 }
+export function collectionAssetUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null
+  const raw = value.trim()
+  try {
+    // Preserve exact, signed upstream URLs. Only known same-origin media
+    // relays may be represented as relative paths.
+    if (raw.startsWith('/') && !raw.startsWith('//')) {
+      const url = new URL(raw, 'https://galaxy.invalid')
+      if (url.origin === 'https://galaxy.invalid' && ['/api/proxy-image','/api/proxy-media'].includes(url.pathname)) return raw
+      return null
+    }
+    const url = new URL(raw)
+    if (!['http:','https:'].includes(url.protocol) || url.username || url.password) return null
+    return raw
+  } catch { return null }
+}
 export function imageSources(data: ContentData): string[] {
-  const raw = [...(data.images || []).map(x => typeof x === 'string' ? x : x.downloadUrl || x.url), data.cover]
-  return [...new Set(raw.filter((x): x is string => typeof x === 'string' && /^https?:\/\//i.test(x)))]
+  const images = (data.images || []).map(x => typeof x === 'string' ? collectionAssetUrl(x) : collectionAssetUrl(x.downloadUrl) || collectionAssetUrl(x.url)).filter((x): x is string => Boolean(x))
+  // The cover may be a resized copy of the first gallery image.
+  const cover = collectionAssetUrl(data.cover)
+  return [...new Set(images.length ? images : cover ? [cover] : [])]
 }
 export function collectionText(data: ContentData): string {
   return data.textContent?.trim() || data.desc?.trim() || data.markdownContent?.trim() || ''
