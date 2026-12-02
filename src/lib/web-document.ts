@@ -373,3 +373,69 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
         })),
     }
 }
+
+
+/** Strict social gallery fallback: match the current post ID, not unrelated
+ * feed recommendations, author avatars or a page-wide image scan. */
+export function extractSocialPostFromHtml(sourceUrl: string, html: string): ParsedWebDocument | null {
+    let base: URL
+    try { base = new URL(sourceUrl) } catch { return null }
+    const host = base.hostname.toLowerCase()
+    const platform = hostMatches(host,'douyin.com') ? 'douyin' : hostMatches(host,'xiaohongshu.com') ? 'xiaohongshu' : ''
+    if(!platform) return null
+    const id = platform === 'douyin'
+        ? base.pathname.match(/\/(?:note|video)\/(\d+)(?:\/|$)/)?.[1]
+        : base.pathname.match(/\/(?:explore|discovery\/item)\/([a-f0-9]+)(?:\/|$)/i)?.[1]
+    if(!id) return null
+    const rec = (value: unknown): Record<string,unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string,unknown> : null
+    const string = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+    const asset = (value: unknown): string | null => {
+        const raw=string(value)
+        if(!raw || !/^https?:\/\//i.test(raw)) return null
+        try {
+            const url=new URL(raw)
+            if(url.username||url.password)return null
+            const h=url.hostname.toLowerCase()
+            const allowed = platform==='douyin' ? ['douyinpic.com','douyincdn.com','byteimg.com','douyin.com','ibytedapm.com'] : ['xhscdn.com','xiaohongshu.com']
+            if(!allowed.some(domain=>hostMatches(h,domain)) || VIDEO_EXT_RE.test(url.pathname)) return null
+            return url.href
+        } catch { return null }
+    }
+    const list = (value: unknown): unknown[] => Array.isArray(value) ? value : value == null ? [] : [value]
+    const getImage = (value: unknown): string | null => {
+        if(typeof value==='string')return asset(value)
+        const image=rec(value)
+        if(!image)return null
+        // Prefer an explicitly exposed original/source URL. Never synthesize a
+        // CDN path, strip a signature, or claim watermark verification.
+        const candidates=[image.originalUrl,image.originUrl,image.origin_url,image.original_url,image.urlDefault,image.url_default,...list(image.download_url_list),...list(image.downloadUrlList),...list(image.url_list),...list(image.urlList),image.url,image.urlPre]
+        for(const info of list(image.infoList ?? image.info_list)){
+            const item=rec(info)
+            if(item && /^(?:WB_DFT|original|origin)$/i.test(string(item.imageScene ?? item.image_scene))) candidates.unshift(item.url)
+        }
+        for(const candidate of candidates){const found=asset(candidate);if(found)return found}
+        return null
+    }
+    const stack = scriptJsonValues(html).map(value=>({value,key:''}))
+    let visited=0
+    while(stack.length && visited++ < MAX_JSON_NODES){
+        const {value,key}=stack.pop()!
+        if(Array.isArray(value)){for(const child of value)stack.push({value:child,key:''});continue}
+        const post=rec(value)
+        if(!post)continue
+        const explicitId=string(post.aweme_id ?? post.awemeId ?? post.noteId ?? post.note_id ?? post.id)
+        const matched=explicitId===id || (!explicitId && key===id)
+        const imageList=post.images ?? post.imageList ?? post.image_list
+        if(matched && Array.isArray(imageList)){
+            const images=[...new Set(imageList.slice(0,MAX_IMAGES).map(getImage).filter((x):x is string=>Boolean(x)))]
+            if(images.length){
+                const author=rec(post.author ?? post.user)
+                const desc=string(post.desc ?? post.description ?? post.caption).slice(0,50000)
+                const title=string(post.title ?? post.displayTitle ?? post.display_title).slice(0,300) || desc.slice(0,100) || pageTitle(html) || (platform==='douyin'?'Douyin post':'Xiaohongshu post')
+                return {title,description:desc,textContent:desc,author:string(author?.nickname ?? author?.name)||undefined,platform,documentType:'post',images:images.map((url,index)=>({index:index+1,url,downloadUrl:url})),videos:[]}
+            }
+        }
+        for(const [childKey,child] of Object.entries(post)) if(child && typeof child==='object')stack.push({value:child,key:childKey})
+    }
+    return null
+}

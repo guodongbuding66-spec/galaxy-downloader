@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { extractWebDocumentFromHtml } from '@/lib/web-document'
+import { extractSocialPostFromHtml, extractWebDocumentFromHtml } from '@/lib/web-document'
 
 describe('web document parser', () => {
     it('extracts Shopify product copy, gallery images and product video', () => {
@@ -163,5 +163,22 @@ describe('web document parser', () => {
         for (const [url, platform] of fixtures) {
             expect(extractWebDocumentFromHtml(url, html)?.platform).toBe(platform)
         }
+    })
+})
+
+describe('strict social gallery extraction',()=>{
+    it('selects only the requested Douyin post and preserves signed image source',()=>{
+        const html='<script id="RENDER_DATA" type="application/json">'+JSON.stringify({items:[
+            {aweme_id:'999',desc:'unrelated',images:[{url_list:['https://p1.douyinpic.com/unrelated.jpg']}]},
+            {aweme_id:'123',desc:'作品\n#标签',images:[{originalUrl:'https://p1.douyinpic.com/original?sign=abc',url_list:['https://p1.douyinpic.com/preview.jpg']},{url_list:['https://evil.example.com/x.jpg']}]}
+        ]})+'</script>'
+        const result=extractSocialPostFromHtml('https://www.douyin.com/note/123',html)
+        expect(result?.textContent).toBe('作品\n#标签')
+        expect(result?.images).toEqual([{index:1,url:'https://p1.douyinpic.com/original?sign=abc',downloadUrl:'https://p1.douyinpic.com/original?sign=abc'}])
+        expect(extractSocialPostFromHtml('https://www.douyin.com/note/456',html)).toBeNull()
+    })
+    it('selects a matching Xiaohongshu note and excludes unrelated thumbnail',()=>{
+        const html='<script type="application/json">'+JSON.stringify({note:{noteId:'abc123',desc:'正文',imageList:[{urlDefault:'https://sns-webpic-qc.xhscdn.com/source',urlPre:'https://sns-webpic-qc.xhscdn.com/preview'}]}})+'</script>'
+        expect(extractSocialPostFromHtml('https://www.xiaohongshu.com/explore/abc123',html)?.images[0]?.url).toBe('https://sns-webpic-qc.xhscdn.com/source')
     })
 })

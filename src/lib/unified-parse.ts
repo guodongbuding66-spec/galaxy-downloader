@@ -177,6 +177,17 @@ export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedPars
         }
     }
 
+    // Social gallery fallback only after the normal media parsers failed.
+    // Match the actual current post, rather than interpreting a video cover as a gallery.
+    try {
+        const host = new URL(videoUrl).hostname
+        if (/(^|\.)douyin\.com$|(^|\.)xiaohongshu\.com$|^xhslink\.com$/i.test(host)) {
+            const gallery = await requestParseCandidate(API_ENDPOINTS.unified.documentParse, new URLSearchParams({url:videoUrl,postFallback:'1'}))
+            notifyTodayParseStatsChanged()
+            return gallery
+        }
+    } catch { /* Preserve the original actionable parser error. */ }
+
     // Do not replace a useful local failure with the old generic remote
     // "service unavailable" message. This is especially important when the
     // browser denied localhost/LNA permission or yt-dlp returned an actionable

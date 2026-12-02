@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { extractDocumentMarkdown } from '@/lib/document-markdown'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
 import type { EmbeddedVideoInfo, UnifiedParseResult } from '@/lib/types'
-import { extractWebDocumentFromHtml, type ParsedWebDocument } from '@/lib/web-document'
+import { extractSocialPostFromHtml, extractWebDocumentFromHtml, type ParsedWebDocument } from '@/lib/web-document'
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
 const MAX_HTML_BYTES = 8 * 1024 * 1024
@@ -130,7 +130,8 @@ export async function GET(request: NextRequest) {
     if (!isSafePublicHttpUrl(parsed)) {
         return noStoreJson({ success: false, code: 'BAD_REQUEST', status: 400, error: 'URL is not allowed', url: sourceUrl }, 400)
     }
-    if (isVideoFirstHost(parsed)) {
+    const socialFallback = request.nextUrl.searchParams.get('postFallback') === '1' && (hostMatches(parsed.hostname,'xiaohongshu.com') || parsed.hostname === 'xhslink.com' || hostMatches(parsed.hostname,'douyin.com'))
+    if (isVideoFirstHost(parsed) && !socialFallback) {
         return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'Prefer the media parser for this platform', url: sourceUrl }, 422)
     }
 
@@ -147,11 +148,14 @@ export async function GET(request: NextRequest) {
             }, 401)
         }
 
-        const document = extractWebDocumentFromHtml(finalUrl.toString(), html)
+        const targetedSocial = hostMatches(finalUrl.hostname,'douyin.com') || hostMatches(finalUrl.hostname,'xiaohongshu.com')
+        const document = socialFallback || targetedSocial
+            ? extractSocialPostFromHtml(finalUrl.toString(), html)
+            : extractWebDocumentFromHtml(finalUrl.toString(), html)
         if (!document) {
             return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'No downloadable document media found', url: sourceUrl }, 422)
         }
-        const markdownContent = extractDocumentMarkdown(finalUrl.toString(), html, document.platform)
+        const markdownContent = targetedSocial || socialFallback ? '' : extractDocumentMarkdown(finalUrl.toString(), html, document.platform)
         if (!hasMeaningfulDocumentSignal(document, markdownContent)) {
             return noStoreJson({
                 success: false,
