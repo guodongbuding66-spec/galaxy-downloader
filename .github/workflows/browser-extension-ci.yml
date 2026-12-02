@@ -134,6 +134,21 @@ jobs:
             test -s "$dir/vendor/ocr/worker.min.js"
             test -s "$dir/vendor/ocr/lang/chi_sim.traineddata.gz"
           done
+      - name: Install browser and media fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Run real enhanced extension stream smoke
+        run: python browser-extension/tests/test_stream_browser.py
+      - name: Upload stream smoke evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-extension-stream-smoke
+          path: artifacts/extension-stream/
+          if-no-files-found: warn
       - name: Upload unpacked development builds (not store-signed)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:

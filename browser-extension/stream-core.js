@@ -71,7 +71,7 @@ function isoSeconds(value){
 }
 function dashUrl(template,rep,number,time,base){
   const rendered=template.replace(/\$\$|\$(RepresentationID|Bandwidth|Number|Time)(?:%0(\d{1,2})d)?\$/g,(token,key,width)=>{
-    if(token==="$")return "\u0000";
+    if(token==="$$")return "\u0000";
     const value=key==="RepresentationID"?rep.getAttribute("id"):key==="Bandwidth"?rep.getAttribute("bandwidth"):key==="Number"?number:time;
     if(value==null||String(value)===""||(width&&(!/^\d+$/.test(String(value))||Number(width)>20)))fail("无法展开 DASH 模板");
     return width?String(value).padStart(Number(width),"0"):String(value);
