@@ -1,4 +1,4 @@
-# Browser download center (0.5.0)
+# Browser download center (0.6.0)
 - Existing toolbar still opens the page candidate browser; select 下载中心 to open the full extension workbench. Restricted browser pages fall back to the workbench.
 - Direct public HTTP(S) file URLs use the browser download manager, not FFmpeg. The extension records only its own download IDs. No cookies are exported.
 - Enhanced build: from repo root run `pnpm install --frozen-lockfile`, then `node browser-extension/build-enhanced.mjs`. Load `browser-extension/dist/chromium-enhanced` via chrome://extensions or edge://extensions, Developer mode, Load unpacked.

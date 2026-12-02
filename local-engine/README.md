@@ -14,6 +14,18 @@ Galaxy Local Engine 是 Galaxy Downloader 的 Windows 本地下载引擎。它�
 6. 返回 Galaxy Downloader 网站，等待状态显示 **“本地引擎已连接”**。
 7. 选择需要的 Edge / Chrome / Firefox 登录状态，然后点击 **“按当前方案本机下载”**。
 
+## 0.15.3：原生工作台与可选扩展连接器
+
+Windows 完整安装包包含 `GalaxyNativeHost.exe` 和 `register-native-host.ps1`。先安装并启动本地引擎，再打开 Galaxy 扩展的下载工作台，复制显示的扩展 ID。在安装目录内打开 PowerShell，执行：
+
+```powershell
+.\register-native-host.ps1 -Browser Chrome -ExtensionId YOUR_EXTENSION_ID
+```
+
+Edge 将 Chrome 替换为 Edge；Firefox 使用 `-Browser Firefox`。仅注册自己安装的扩展。返回扩展点击授权并检测；普通网页无法调用此 Native Messaging 主机。若移动安装目录，需要重新注册连接器。卸载会清除指向当前目录的注册，不删除已下载文件。
+
+口播识别另外需要运行支持 ASR 的 Headless 服务并安装模型；仅安装桌面引擎不代表 ASR 已就绪。增强扩展包含 FFmpeg WASM，yt-dlp 仍在本机执行。
+
 ## 0.15：活动下载暂停、继续与重启恢复
 
 Local Engine 0.15 在 0.14 任务中心基础上加入真正的可恢复任务状态：

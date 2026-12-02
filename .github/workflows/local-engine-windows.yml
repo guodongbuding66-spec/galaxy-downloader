@@ -218,6 +218,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
+          python local-engine/test_packaged_native_host.py dist/GalaxyNativeHost.exe
 
       - name: Verify packaged executable architecture
         shell: pwsh

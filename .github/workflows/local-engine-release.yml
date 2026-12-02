@@ -164,6 +164,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native connector tests failed" }
           pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
           if ($LASTEXITCODE -ne 0) { throw "Native connector build failed" }
+          python local-engine/test_packaged_native_host.py dist/GalaxyNativeHost.exe
+          if ($LASTEXITCODE -ne 0) { throw "Packaged native connector smoke failed" }
 
       - name: Validate packaged executable self-test
         if: steps.release.outputs.exists != 'true'

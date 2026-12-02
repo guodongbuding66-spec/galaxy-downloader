@@ -1,4 +1,4 @@
-# Galaxy Local Engine 0.15.2
+# Galaxy Local Engine 0.15.3
 
 Windows 便携式本地 yt-dlp + FFmpeg 下载引擎。
 
@@ -12,6 +12,15 @@ Windows 便携式本地 yt-dlp + FFmpeg 下载引擎。
 6. FFmpeg 与 `yt-dlp.exe` 已内置，首次安装无需访问 GitHub，也无需另外下载依赖。
 7. 下载的视频、音频、图片与文档默认保存在解压目录下的 `downloads` 文件夹。
 8. 返回 SparkDownloader，等待显示 **“本地引擎已连接”** 后即可使用。
+
+## 0.15.3
+
+- 原生桌面工作台 UI 1.8：导航、下载区和任务区重排，独立滚动与窄窗口布局，保留现有业务入口。
+- 快速解析与预览绑定当前输入链接，修改链接时立即清除旧结果，避免异步返回覆盖及误提交旧任务。
+- Windows 安装包新增可选 GalaxyNativeHost.exe 与 register-native-host.ps1，支持精确授权 Chrome、Edge、Firefox 扩展，主动解析公开作品、获取发布文案、选择画质和提交本机下载。
+- Native Messaging 同时连接已启动的 Headless ASR 服务；模型需独立安装，逐字稿有容量上限。完整逐字稿仍可在本地引擎导出。无需扩大 HTTP 跨域权限，也不读取浏览器 Cookie。
+- 安装、卸载及原生消息协议增加自动测试；Windows 正式发布流程只有通过成品测试后才上传安装 ZIP。
+- 浏览器 FFmpeg/OCR 另由增强扩展提供；扩展不包含原生 yt-dlp，也不保证源站图片无水印。此版本不代表浏览器商店签名或全平台真实下载测试完成。
 
 ## 0.15.2
 

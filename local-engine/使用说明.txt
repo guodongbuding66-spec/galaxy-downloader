@@ -7,6 +7,15 @@ Galaxy Local Engine 用于在本机调用 yt-dlp + FFmpeg 下载和合并视频�
 适合 YouTube、B站、小红书、快手、Dailymotion 等存在登录、反爬或 IP 绑定限制的平台。
 视频、Cookie 和 FFmpeg 处理都留在本机，不上传 Galaxy 服务器。
 
+0.15.3 主要变化
+---------------
+1. 桌面工作台 UI 1.8：独立滚动区、窄屏布局、预览和任务区调整。
+2. 更换链接立即清除旧解析结果，防止下载错误作品。
+3. Windows 安装包增加可选 GalaxyNativeHost.exe 与 register-native-host.ps1。
+4. 在扩展工作台复制扩展 ID，进入本机安装目录 PowerShell，执行 .\register-native-host.ps1 -Browser Chrome -ExtensionId YOUR_EXTENSION_ID（Edge 使用 Edge；Firefox 使用 -Browser Firefox）。启动本地引擎后在扩展内授权检测。
+5. 口播识别需单独运行支持 ASR 的 Headless 服务并安装模型；不要将此功能与发布文案提取混淆。
+6. 扩展连接器只接受有限操作，不读取浏览器 Cookie；无需开放本机服务跨域访问。
+
 0.15.0 主要变化
 ---------------
 1. 正在下载的媒体任务新增“暂停当前”。暂停会安全停止下载 worker，并保留可续传的 `.part` / 分片临时文件。
