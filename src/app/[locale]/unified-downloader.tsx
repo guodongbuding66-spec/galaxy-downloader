@@ -14,6 +14,7 @@ import type { MediaPreviewRequest } from '@/components/downloader/media-preview'
 import { buildResultPreviewForSelection } from '@/components/downloader/media-preview';
 import { LocalEngineSetupHint } from '@/components/downloader/LocalEngineSetupHint';
 import { BatchWorkbench } from '@/components/downloader/BatchWorkbench';
+const ContentCollectionWorkbench = dynamic(() => import('@/components/downloader/ContentCollectionWorkbench').then(m => m.ContentCollectionWorkbench), { ssr: false });
 import {
     ArrowUp,
     ChevronDown,
@@ -587,7 +588,7 @@ export function UnifiedDownloader({
                         onRequestPreview={openResultPreview}
                         onClearPreview={() => setActivePreview(null)}
                         activePreview={activePreview}
-                        batchWorkbench={<BatchWorkbench />}
+                        batchWorkbench={<><BatchWorkbench /><ContentCollectionWorkbench /></>}
                         mobileAd={mobileAd}
                         downloadHistory={downloadHistory}
                         clearHistory={clearDownloadHistory}

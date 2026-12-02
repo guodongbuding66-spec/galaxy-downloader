@@ -1,0 +1,9 @@
+import { describe, expect, it } from 'vitest'
+import { collectionCsv, parseCollectionLinks, readArchiveAsset } from '../src/lib/content-collection'
+import { parseCues, serializeCues } from '../src/lib/subtitle-export'
+describe('content collection',()=>{
+ it('deduplicates shared links and rejects embedded credentials',()=>expect(parseCollectionLinks('https://example.com/a https://example.com/a#b https://u:p@example.com/a')).toEqual(['https://example.com/a']))
+ it('escapes spreadsheet formula injection',()=>expect(collectionCsv([{url:'=1+1',error:'"bad"'}])).toContain('"\'=1+1"'))
+ it('bounds streamed bytes',async()=>{await expect(readArchiveAsset(new Response(new Uint8Array([1,2])),1)).rejects.toThrow();expect(await readArchiveAsset(new Response(new Uint8Array([1,2])),2)).toEqual(new Uint8Array([1,2]))})
+ it('converts SRT/VTT and text',()=>{const cues=parseCues('WEBVTT\n\n00:01.000 --> 00:02.500 align:start\n你好\n\n');expect(serializeCues(cues,'srt')).toContain('00:00:01,000 --> 00:00:02,500');expect(serializeCues(cues,'txt')).toBe('你好\n')})
+})

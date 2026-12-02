@@ -5,6 +5,7 @@ import { DocumentTextActions } from './DocumentTextActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
 import { ImageArchiveActions } from './ImageArchiveActions';
 import { ImageSourceNotice } from './ImageSourceNotice';
+import { SubtitleExportPanel } from './SubtitleExportPanel';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import { type MediaPreviewRequest } from './media-preview';
 import { ResultCardHeader } from './ResultCardHeader';
@@ -64,6 +65,7 @@ export function ImageResultPanel({
                     sourceUrl={result.url}
                 />
 
+                <SubtitleExportPanel key={result.url} tracks={result.subtitles} title={result.title} />
                 {displayImages.length > 0 ? <ImageSourceNotice /> : null}
                 {displayImages.length > 1 ? (
                     <ImageArchiveActions
