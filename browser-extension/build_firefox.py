@@ -28,6 +28,7 @@ RUNTIME_FILES = (
     "media-lab.js",
     "media-lab-core.js",
     "post-assets.js",
+    "stream-core.js",
     "page-probe.js",
 )
 DEFAULT_OUTPUT = ROOT / "dist" / "GalaxyMediaCapture-Firefox.xpi"

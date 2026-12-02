@@ -1,4 +1,5 @@
 import {INPUT_LIMIT,httpUrl,directFilename,outputArgs,readLimited} from "./download-center-core.js";
+import {collectStream,muxArgs} from "./stream-core.js";
 const $ = id => document.getElementById(id);
 const api = globalThis.browser || globalThis.chrome;
 const stateKey = "galaxyDownloadCenterIds";
@@ -38,7 +39,8 @@ api.downloads.onChanged.addListener(onDownloadChange);
 window.addEventListener("pagehide",()=>api.downloads.onChanged.removeListener(onDownloadChange),{once:true});
 void refresh().catch(e=>say("download-status",String(e.message||e)));
 let ffmpeg=null, controller=null, busy=false, ready=false;
-function syncFrameTime(){const frame=$("media-format").value==="png";$("frame-time-label").hidden=!frame;$("frame-time").disabled=!frame;}
+const streamMode=()=> $("media-format").value==="stream";
+function syncFrameTime(){const frame=$("media-format").value==="png";$("frame-time-label").hidden=!frame;$("frame-time").disabled=!frame;$("media-file").disabled=streamMode();if(streamMode())$("media-file").value="";}
 $("media-format").addEventListener("change",syncFrameTime);syncFrameTime();
 async function detect() {
   try {
@@ -59,22 +61,25 @@ $("media-form").addEventListener("submit",async e=>{
   try{
     const file=$("media-file").files[0], link=$("media-url").value.trim();
     const format=$("media-format").value;
-    const args=outputArgs(format,$("frame-time").value);
-    if(Boolean(file)===Boolean(link))throw Error("请选择一个本地文件或输入一个在线媒体链接");
+    const stream=format==="stream";
+    const args=stream?[]:outputArgs(format,$("frame-time").value);
+    if(Boolean(file)===Boolean(link)||stream&&!link)throw Error("请选择一个本地文件或输入一个在线媒体链接；流媒体模式仅接受清单链接");
     if(file&&file.size>INPUT_LIMIT)throw Error("文件超过 128 MiB，请使用桌面引擎");
     say("media-status","正在读取媒体…");
-    const data=file?new Uint8Array(await file.arrayBuffer()):await readLimited(await fetch(httpUrl(link).href,{credentials:"omit",signal:current.signal}),current.signal);
+    const tracks=stream?await collectStream(link,current.signal,(done,total,bytes)=>{say("media-status",`正在下载分段 ${done}/${total} · ${(bytes/1048576).toFixed(1)} MiB`);$("media-progress").value=done/total*.8;}):null;
+    const data=stream?null:file?new Uint8Array(await file.arrayBuffer()):await readLimited(await fetch(httpUrl(link).href,{credentials:"omit",signal:current.signal}),current.signal);
     check();
     const {FFmpeg}=await import(urlFor("vendor/ffmpeg/index.js"));check();engine=new FFmpeg();ffmpeg=engine;
     engine.on("progress",({progress})=>{if(Number.isFinite(progress))$("media-progress").value=Math.max(0,Math.min(.99,progress));});
     say("media-status","正在启动 FFmpeg…");
     await engine.load({coreURL:urlFor("vendor/core/ffmpeg-core.js"),wasmURL:urlFor("vendor/core/ffmpeg-core.wasm")});check();
-    output="galaxy-output."+format;
-    await engine.writeFile(input,data);check();say("media-status","正在处理媒体…");
-    const code=await engine.exec(["-i",input,...args,output]);check();
+    output=stream?"galaxy-stream.mp4":"galaxy-output."+format;
+    if(tracks){for(const [index,track] of tracks.entries()){check();await engine.writeFile("stream-"+index+"."+track.extension,track.data);}}else await engine.writeFile(input,data);
+    check();say("media-status",stream?"正在无损封装音视频…":"正在处理媒体…");
+    const code=await engine.exec(tracks?muxArgs(tracks):["-i",input,...args,output]);check();
     if(code!==0)throw Error("FFmpeg 处理失败（退出码 "+code+"）");
     const result=await engine.readFile(output);check();if(!(result instanceof Uint8Array)||!result.length)throw Error("输出为空");
-    const blobUrl=URL.createObjectURL(new Blob([result],{type:format==="png"?"image/png":format==="mp4"?"video/mp4":format==="mp3"?"audio/mpeg":"audio/wav"}));
+    const blobUrl=URL.createObjectURL(new Blob([result],{type:format==="png"?"image/png":(format==="mp4"||stream)?"video/mp4":format==="mp3"?"audio/mpeg":"audio/wav"}));
     try{
       const id=await api.downloads.download({url:blobUrl,filename:output,saveAs:true,conflictAction:"uniquify"});
       // Browser has accepted the blob; retain until transfer finishes or page closes.

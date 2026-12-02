@@ -20,3 +20,6 @@ Strict Douyin/XHS static gallery fallback uses a matching post ID in publicly su
 Extension 0.6.0: structured current-post data is read only on an explicit action. The post asset button submits up to 20 observed image URLs to the existing bounded download API, with no modification of watermark or URL signatures. When structured data is unavailable, the ordinary candidate picker remains available.
 
 Batch content collection supports XLSX OpenXML workbooks as well as CSV, with inline string cells to avoid formula execution, plus TXT/Markdown inside archives. Explicit upstream download URLs are preferred over preview URLs when provided.
+
+## Clear stream browser download
+The enhanced extension now includes explicit HLS/DASH mode. It supports finished clear HLS with muxed TS or single-map fMP4, and static single-period DASH MP4 with explicit SegmentList (separate audio/video tracks are remuxed). It rejects protected/live/complex streams and caps aggregate bytes at 128 MiB and segments at 800 (plus initialization). No credentials, key fetching, remote code or DRM bypass. Highest compatible bandwidth is selected; actual codecs and browser FFmpeg compatibility must be tested. DASH SegmentTemplate, byte-range and advanced HLS are not supported yet.

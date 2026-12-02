@@ -45,6 +45,7 @@ jobs:
           node --check browser-extension/media-lab.js
           node --check browser-extension/media-lab-core.js
           node --check browser-extension/post-assets.js
+          node --check browser-extension/stream-core.js
           node --check browser-extension/page-probe.js
           node -e "JSON.parse(require('node:fs').readFileSync('browser-extension/manifest.json','utf8'))"
 
@@ -58,6 +59,7 @@ jobs:
           node --test browser-extension/tests/download-center.test.mjs
           node --test browser-extension/tests/media-lab.test.mjs
           node --test browser-extension/tests/post-assets.test.mjs
+          node --test browser-extension/tests/stream-core.test.mjs
 
   firefox-package:
     runs-on: ubuntu-latest
@@ -86,7 +88,7 @@ jobs:
           mkdir -p dist/firefox-unpacked
           python -m zipfile -e dist/GalaxyMediaCapture-Firefox.xpi dist/firefox-unpacked
           node -e "JSON.parse(require('node:fs').readFileSync('dist/firefox-unpacked/manifest.json','utf8'))"
-          for file in background.js candidate-browser.js content.js dynamic-scan.js element-actions.js media-core.js settings-core.js handoff-policy.js auto-handoff.js options.js page-probe.js download-center.js download-center-core.js media-lab.js media-lab-core.js post-assets.js; do
+          for file in background.js candidate-browser.js content.js dynamic-scan.js element-actions.js media-core.js settings-core.js handoff-policy.js auto-handoff.js options.js page-probe.js download-center.js download-center-core.js media-lab.js media-lab-core.js post-assets.js stream-core.js; do
             node --check "dist/firefox-unpacked/$file"
           done
           if grep -R -n -F 'chrome.' dist/firefox-unpacked --include='*.js'; then
