@@ -336,7 +336,7 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     window._quick_preview = None
     window._quick_video_display = {}
     window._quick_audio_display = {}
-    window._quick_parse_generation = 0
+    quick._bind_quick_url_state(window)
     quick._refresh_quick_profiles(window, engine_module)
 
 

@@ -232,10 +232,34 @@ def _browser_key(label: str) -> str:
     return _BROWSER_LABELS.get(_text(label), "none")
 
 
-def _show_parse_error(window, message: str) -> None:
-    window._quick_state_var.set(message[:280])
-    window._quick_download_button.state(["disabled"])
+def _clear_quick_preview(window) -> None:
+    window._quick_preview = None
     window._quick_preview_panel.pack_forget()
+    window._quick_download_button.state(["disabled"])
+    if hasattr(window, "_quick_caption_button"):
+        window._quick_caption_button.state(["disabled"])
+
+
+def _on_quick_url_changed(window) -> None:
+    # Invalidate in-flight parse callbacks as well as already displayed results.
+    window._quick_parse_generation += 1
+    window._quick_parsing = False
+    _clear_quick_preview(window)
+    if not window._quick_submitting:
+        window._quick_parse_button.state(["!disabled"])
+        window._quick_state_var.set("链接已修改，请重新解析。")
+
+
+def _bind_quick_url_state(window) -> None:
+    window._quick_parse_generation = 0
+    window._quick_parsing = False
+    window._quick_submitting = False
+    window._quick_url_var.trace_add("write", lambda *_args: _on_quick_url_changed(window))
+
+
+def _show_parse_error(window, message: str) -> None:
+    _clear_quick_preview(window)
+    window._quick_state_var.set(message[:280])
 
 
 def _sync_format_controls(window, preview: QuickPreview) -> None:
@@ -263,6 +287,8 @@ def _sync_format_controls(window, preview: QuickPreview) -> None:
 
 
 def _submit_quick_download(window, engine_module) -> None:
+    if window._quick_submitting or window._quick_parsing:
+        return
     preview = getattr(window, "_quick_preview", None)
     if not isinstance(preview, QuickPreview):
         _show_parse_error(window, "请先解析链接并选择格式。")
@@ -283,6 +309,7 @@ def _submit_quick_download(window, engine_module) -> None:
         _show_parse_error(window, str(exc))
         return
 
+    window._quick_submitting = True
     window._quick_download_button.state(["disabled"])
     window._quick_parse_button.state(["disabled"])
     window._quick_state_var.set("正在提交到本机下载队列…")
@@ -297,8 +324,13 @@ def _submit_quick_download(window, engine_module) -> None:
         def finish() -> None:
             if not _window_exists(window):
                 return
+            window._quick_submitting = False
             window._quick_parse_button.state(["!disabled"])
-            window._quick_download_button.state(["!disabled"])
+            if window._quick_preview is preview:
+                window._quick_download_button.state(["!disabled"])
+            else:
+                window._quick_state_var.set(("上一链接任务已提交" if accepted else "上一链接任务提交失败") + "；当前链接请重新解析。")
+                return
             if accepted:
                 prefix = "已加入等待队列" if code == "QUEUED" else "已开始下载"
                 window._quick_state_var.set(f"{prefix} · {message or preview.title}"[:280])
@@ -357,6 +389,8 @@ def _show_quick_caption(window) -> None:
 
 
 def _parse_quick_url(window, engine_module) -> None:
+    if window._quick_submitting or window._quick_parsing:
+        return
     source_url = _text(window._quick_url_var.get())
     if not source_url:
         _show_parse_error(window, "请粘贴一个 HTTP(S) 媒体链接。")
@@ -369,12 +403,9 @@ def _parse_quick_url(window, engine_module) -> None:
 
     generation = int(getattr(window, "_quick_parse_generation", 0)) + 1
     window._quick_parse_generation = generation
-    window._quick_preview = None
-    if hasattr(window, "_quick_caption_button"):
-        window._quick_caption_button.state(["disabled"])
+    window._quick_parsing = True
+    _clear_quick_preview(window)
     window._quick_parse_button.state(["disabled"])
-    window._quick_download_button.state(["disabled"])
-    window._quick_preview_panel.pack_forget()
     window._quick_state_var.set("正在本机解析媒体信息和真实格式…")
     browser = _browser_key(window._quick_browser_var.get())
 
@@ -390,6 +421,7 @@ def _parse_quick_url(window, engine_module) -> None:
         def finish() -> None:
             if not _window_exists(window) or generation != int(getattr(window, "_quick_parse_generation", 0)):
                 return
+            window._quick_parsing = False
             window._quick_parse_button.state(["!disabled"])
             if preview is None:
                 _show_parse_error(window, error or "解析失败。")
@@ -593,7 +625,7 @@ def _build_quick_panel(window, engine_module) -> None:
     window._quick_preview = None
     window._quick_video_display = {}
     window._quick_audio_display = {}
-    window._quick_parse_generation = 0
+    _bind_quick_url_state(window)
     _refresh_quick_profiles(window, engine_module)
 
 

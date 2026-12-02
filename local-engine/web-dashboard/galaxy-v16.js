@@ -1234,28 +1234,33 @@
   }
   async function inspectViaHelper(url) {
     inspectController?.abort(); inspectController=new AbortController();
+    const requestController=inspectController;
     const browser=$('quickBrowser')?.value||'none';
-    const timer=setTimeout(()=>inspectController.abort(),48000);
+    const timer=setTimeout(()=>requestController.abort(),48000);
     try{
       const endpoint=`${HELPER}/inspect?url=${encodeURIComponent(url.href)}&browser=${encodeURIComponent(browser)}`;
-      const response=await fetch(endpoint,{method:'GET',cache:'no-store',signal:inspectController.signal,headers:{'X-Galaxy-Preview':'1'}});
+      const response=await fetch(endpoint,{method:'GET',cache:'no-store',signal:requestController.signal,headers:{'X-Galaxy-Preview':'1'}});
       const data=await response.json().catch(()=>({})); if(!response.ok||data.ok===false)throw new Error(data.error||`HTTP ${response.status}`); return data.media||data;
     } finally {clearTimeout(timer);}
   }
   async function inspect() {
     const url=validUrl($('quickSourceUrl')?.value); if(!url){showState('previewError','请输入有效的 http / https 链接后再解析。','error');$('quickSourceUrl')?.focus();return;}
+    const requestedUrl=$('quickSourceUrl').value;
+    const generation=++inspectGeneration;
     $('quickInspectButton').disabled=true; showState('previewLoading');
     try{
       let data;
       if(isDirectImage(url)) data=await inspectDirectImage(url);
       else if(isDirectVideo(url)) { try{data=await inspectDirectVideo(url);}catch{data=await inspectViaHelper(url);} }
       else data=await inspectViaHelper(url);
+      if(generation!==inspectGeneration||$('quickSourceUrl').value!==requestedUrl)return;
       render(data); setHelper('online','解析服务在线');
     }catch(error){
+      if(generation!==inspectGeneration)return;
       const galleryHint=/homedepot|wayfair|lowes|walmart|amazon|pinterest|alibaba|aliexpress|made-in-china/i.test(url.hostname);
       const hint=galleryHint?' 这类商品/图集页面也可以直接使用「下载原图 / 图集」。':' 仍可直接使用下方“开始下载”，或重新从 Launch-Modern-UI.cmd 启动以加载解析服务。';
       showState('previewError',`<strong>暂时无法取得媒体清单。</strong>${esc(error?.message||'解析服务不可用')}。${hint}`,'warn'); setHelper('offline','解析服务未启动');
-    }finally{$('quickInspectButton').disabled=false;}
+    }finally{if(generation===inspectGeneration)$('quickInspectButton').disabled=false;}
   }
   function applySelected() {
     if(!selected||selected.kind!=='video')return;
@@ -1264,12 +1269,15 @@
     select.dispatchEvent(new Event('change',{bubbles:true}));
     const status=$('quickInlineStatus'); if(status){status.textContent=`已将 ${qualityLabel(selected)} 映射到下载质量；实际下载仍由 yt-dlp 选择最佳匹配格式。`;status.dataset.tone='success';}
   }
+  let inspectGeneration=0;
   function clearForUrlChange() {
+    inspectGeneration++;inspectController?.abort();
+    $('quickInspectButton').disabled=false;
     current=null;selected=null;filter='recommended'; showState('previewIdle');
   }
   function boot() {
     $('quickInspectButton')?.addEventListener('click',inspect);
-    $('quickSourceUrl')?.addEventListener('input',()=>{if(current)clearForUrlChange();});
+    $('quickSourceUrl')?.addEventListener('input',clearForUrlChange);
     $('previewFormatList')?.addEventListener('click',(event)=>{const row=event.target.closest('[data-preview-format]');if(!row||!current)return;selected=current.formats.find(f=>f._key===row.dataset.previewFormat)||null;renderFormats();updateSelection();});
     document.querySelectorAll('[data-preview-filter]').forEach((b)=>b.addEventListener('click',()=>{filter=b.dataset.previewFilter;renderFormats();}));
     $('previewApplyButton')?.addEventListener('click',applySelected);
