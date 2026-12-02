@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Galaxy Media Capture",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Discover and download media, with optional bundled FFmpeg processing and Galaxy Local Engine handoff.",
   "permissions": [
     "downloads",
@@ -34,6 +34,7 @@
         "content.js",
         "dynamic-scan.js",
         "element-actions.js",
+        "post-assets.js",
         "candidate-browser.js",
         "auto-handoff.js"
       ],

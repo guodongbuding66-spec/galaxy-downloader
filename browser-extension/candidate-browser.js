@@ -30,6 +30,7 @@
   let selectButton = null;
   let candidates = [];
   let captionPanel = null;
+  let postImagesButton = null;
   let activeFilter = "all";
   const selectedIds = new Set();
 
@@ -267,6 +268,8 @@
   }
 
   function extractPostText() {
+    const structured = globalThis.GalaxyPostAssets?.fromPage(document,location.href);
+    if(structured?.caption)return {text:structured.caption,source:"当前作品正文（匹配作品 ID 的页面数据）"};
     const hostname = location.hostname.toLowerCase();
     const selectors = /(^|\.)douyin\.com$/.test(hostname) ? ["[data-e2e=video-desc]", "[data-e2e=video-detail-desc]"] : /(^|\.)xiaohongshu\.com$/.test(hostname) ? ["#detail-desc"] : [];
     for (const selector of selectors) {
@@ -280,6 +283,20 @@
       if (text) return {text:text.slice(0,50000),source:"网页描述（可能为摘要，并非完整作品文案）"};
     }
     return null;
+  }
+  async function downloadPostImages() {
+    const post=globalThis.GalaxyPostAssets?.fromPage(document,location.href);
+    if(!post?.images?.length){setStatus("未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
+    const page=location.href;postImagesButton.disabled=true;
+    let accepted=0,failed=0;
+    try{
+      for(const [index,url] of post.images.entries()){
+        if(location.href!==page)break;
+        if(index>=20)break;
+        try{const response=await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,candidate:{url,mediaKind:"image",source:"meta-media",label:"Post original candidate"},saveAs:false});if(response?.ok)accepted++;else failed++;}catch{failed++;}
+      }
+      setStatus("作品原图候选：已提交 "+accepted+"，失败 "+failed+(post.images.length>20?"（每批最多 20 张，请在图片分类继续选择）":"")+"；水印状态未验证。",failed?"warn":"success");
+    }finally{postImagesButton.disabled=false;}
   }
   function renderCaption() {
     captionPanel.replaceChildren();
@@ -378,7 +395,8 @@
       catch (error) { setStatus(String(error?.message || error), "error"); }
     });
     const captionButton=document.createElement("button");captionButton.type="button";captionButton.textContent="提取文案";captionButton.addEventListener("click",()=>{captionPanel.hidden=!captionPanel.hidden;if(!captionPanel.hidden)renderCaption();captionButton.setAttribute("aria-expanded",String(!captionPanel.hidden));});captionButton.setAttribute("aria-expanded","false");
-    toolbar.append(summaryNode, selectButton, refresh, batchButton, center, captionButton);
+    postImagesButton=document.createElement("button");postImagesButton.type="button";postImagesButton.textContent="作品原图";postImagesButton.title="只保存当前作品结构化数据提供的图片（每批最多20张）";postImagesButton.addEventListener("click",()=>void downloadPostImages());
+    toolbar.append(summaryNode, selectButton, refresh, batchButton, center, captionButton, postImagesButton);
     captionPanel=document.createElement("section");captionPanel.className="caption-panel";captionPanel.hidden=true;
 
     listNode = document.createElement("div");

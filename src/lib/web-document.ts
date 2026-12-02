@@ -396,7 +396,7 @@ export function extractSocialPostFromHtml(sourceUrl: string, html: string): Pars
             const url=new URL(raw)
             if(url.username||url.password)return null
             const h=url.hostname.toLowerCase()
-            const allowed = platform==='douyin' ? ['douyinpic.com','douyincdn.com','byteimg.com','douyin.com','ibytedapm.com'] : ['xhscdn.com','xiaohongshu.com']
+            const allowed = platform==='douyin' ? ['douyinpic.com','douyincdn.com','byteimg.com','douyin.com'] : ['xhscdn.com','xiaohongshu.com']
             if(!allowed.some(domain=>hostMatches(h,domain)) || VIDEO_EXT_RE.test(url.pathname)) return null
             return url.href
         } catch { return null }
