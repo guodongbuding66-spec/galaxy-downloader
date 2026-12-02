@@ -4,6 +4,7 @@ import type { UnifiedParseResult } from '@/lib/types';
 import { DocumentTextActions } from './DocumentTextActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
 import { ImageArchiveActions } from './ImageArchiveActions';
+import { ImageSourceNotice } from './ImageSourceNotice';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import { type MediaPreviewRequest } from './media-preview';
 import { ResultCardHeader } from './ResultCardHeader';
@@ -63,6 +64,7 @@ export function ImageResultPanel({
                     sourceUrl={result.url}
                 />
 
+                {displayImages.length > 0 ? <ImageSourceNotice /> : null}
                 {displayImages.length > 1 ? (
                     <ImageArchiveActions
                         images={displayImages}

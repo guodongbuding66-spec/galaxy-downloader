@@ -257,7 +257,7 @@
       for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
       renderTabs();
       renderRows();
-      setStatus(`已加载 ${candidates.length} 个候选源；真实 URL 不会显示在页面 UI 中。`, "success");
+      setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
     } catch (error) {
       candidates = [];
       renderTabs();

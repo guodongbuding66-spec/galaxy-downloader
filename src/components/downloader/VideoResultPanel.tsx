@@ -13,6 +13,7 @@ import type { UnifiedParseResult } from '@/lib/types';
 import { DocumentTextActions } from './DocumentTextActions';
 import { ImageArchiveActions } from './ImageArchiveActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
+import { ImageSourceNotice } from './ImageSourceNotice';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import {
     buildEmbeddedVideoPreview,
@@ -396,6 +397,7 @@ export function VideoResultPanel({
 
                 {hasSupplementalImages ? (
                     <section className="mt-2.5 space-y-2 border-t pt-2.5">
+                        <ImageSourceNotice />
                         <ImageArchiveActions images={displayImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} platform={result.platform} />
                         <ImageNoteGrid images={displayImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                     </section>
