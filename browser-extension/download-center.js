@@ -38,6 +38,8 @@ api.downloads.onChanged.addListener(onDownloadChange);
 window.addEventListener("pagehide",()=>api.downloads.onChanged.removeListener(onDownloadChange),{once:true});
 void refresh().catch(e=>say("download-status",String(e.message||e)));
 let ffmpeg=null, controller=null, busy=false, ready=false;
+function syncFrameTime(){const frame=$("media-format").value==="png";$("frame-time-label").hidden=!frame;$("frame-time").disabled=!frame;}
+$("media-format").addEventListener("change",syncFrameTime);syncFrameTime();
 async function detect() {
   try {
     const module=await import(urlFor("vendor/ffmpeg/index.js"));
@@ -56,6 +58,8 @@ $("media-form").addEventListener("submit",async e=>{
   let engine;let output;let input="input.media";
   try{
     const file=$("media-file").files[0], link=$("media-url").value.trim();
+    const format=$("media-format").value;
+    const args=outputArgs(format,$("frame-time").value);
     if(Boolean(file)===Boolean(link))throw Error("请选择一个本地文件或输入一个在线媒体链接");
     if(file&&file.size>INPUT_LIMIT)throw Error("文件超过 128 MiB，请使用桌面引擎");
     say("media-status","正在读取媒体…");
@@ -65,12 +69,12 @@ $("media-form").addEventListener("submit",async e=>{
     engine.on("progress",({progress})=>{if(Number.isFinite(progress))$("media-progress").value=Math.max(0,Math.min(.99,progress));});
     say("media-status","正在启动 FFmpeg…");
     await engine.load({coreURL:urlFor("vendor/core/ffmpeg-core.js"),wasmURL:urlFor("vendor/core/ffmpeg-core.wasm")});check();
-    const format=$("media-format").value;output="galaxy-output."+format;
+    output="galaxy-output."+format;
     await engine.writeFile(input,data);check();say("media-status","正在处理媒体…");
-    const code=await engine.exec(["-i",input,...outputArgs(format),output]);check();
+    const code=await engine.exec(["-i",input,...args,output]);check();
     if(code!==0)throw Error("FFmpeg 处理失败（退出码 "+code+"）");
     const result=await engine.readFile(output);check();if(!(result instanceof Uint8Array)||!result.length)throw Error("输出为空");
-    const blobUrl=URL.createObjectURL(new Blob([result],{type:format==="mp4"?"video/mp4":format==="mp3"?"audio/mpeg":"audio/wav"}));
+    const blobUrl=URL.createObjectURL(new Blob([result],{type:format==="png"?"image/png":format==="mp4"?"video/mp4":format==="mp3"?"audio/mpeg":"audio/wav"}));
     try{
       const id=await api.downloads.download({url:blobUrl,filename:output,saveAs:true,conflictAction:"uniquify"});
       // Browser has accepted the blob; retain until transfer finishes or page closes.

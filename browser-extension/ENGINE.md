@@ -9,3 +9,5 @@
 
 ## Post text and galleries
 Video results expose upstream textContent/desc and supplementary images, with existing TXT/Markdown/ZIP/CBZ actions. The extension candidate browser exposes a user-triggered post-text panel, using visible detail selectors and clearly labeled metadata fallback. Image sources are upstream candidates, not guaranteed watermark-free. This change does not erase embedded watermarks or transcribe speech/OCR.
+
+The enhanced extension also supports PNG frame capture at a user-selected timestamp from a local or directly accessible video. The result preserves any embedded watermarks; it does not reconstruct underlying pixels.

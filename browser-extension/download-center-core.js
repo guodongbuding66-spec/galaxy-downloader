@@ -4,7 +4,12 @@ export function httpUrl(value) {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("仅支持不含账号密码的 HTTP(S) 链接");
   return url;
 }
-export function outputArgs(format) {
+export function outputArgs(format, seconds = 0) {
+  if (format === "png") {
+    const time = Number(seconds);
+    if (!Number.isFinite(time) || time < 0 || time > 86400) throw new Error("截帧时间超出范围");
+    return ["-ss",String(time),"-map","0:v:0","-frames:v","1","-c:v","png"];
+  }
   if (format === "mp3") return ["-vn","-c:a","libmp3lame","-q:a","2"];
   if (format === "wav") return ["-vn","-c:a","pcm_s16le"];
   if (format === "mp4") return ["-c:v","libx264","-preset","fast","-c:a","aac","-movflags","+faststart"];

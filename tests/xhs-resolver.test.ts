@@ -81,6 +81,13 @@ describe('XHS resolver provider', () => {
         expect(isXhsSourceUrl('not a url')).toBe(false);
     });
 
+    it('preserves video post description and any separately supplied gallery', () => {
+        const detail = videoResolverPayload().data;
+        const result = normalizeXhsDetail(detail, 'https://www.xiaohongshu.com/explore/abc', 'https://media.example.com');
+        expect(result.textContent).toBe(result.desc || undefined);
+        expect(Array.isArray(result.images)).toBe(true);
+    });
+
     it('normalizes a resolver video into a first-party download route', () => {
         const result = normalizeXhsDetail(videoResolverPayload().data, sourceUrl, 'https://media.example.com');
 
