@@ -155,6 +155,15 @@ jobs:
           --add-data "local-engine/VERSION;."
           local-engine/entrypoint.py
 
+      - name: Build optional native messaging connector
+        if: steps.release.outputs.exists != 'true'
+        shell: pwsh
+        run: |
+          python local-engine/test_native_host.py
+          if ($LASTEXITCODE -ne 0) { throw "Native connector tests failed" }
+          pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
+          if ($LASTEXITCODE -ne 0) { throw "Native connector build failed" }
+
       - name: Validate packaged executable self-test
         if: steps.release.outputs.exists != 'true'
         shell: pwsh
@@ -185,6 +194,8 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/package | Out-Null
           Copy-Item dist/GalaxyLocalEngine.exe dist/package/GalaxyLocalEngine.exe
+          Copy-Item dist/GalaxyNativeHost.exe dist/package/GalaxyNativeHost.exe
+          Copy-Item local-engine/register-native-host.ps1 dist/package/register-native-host.ps1
           Copy-Item local-engine/install.cmd dist/package/install.cmd
           Copy-Item local-engine/install.ps1 dist/package/install.ps1
           Copy-Item local-engine/uninstall.cmd dist/package/uninstall.cmd
@@ -204,6 +215,8 @@ jobs:
         run: |
           $required = @(
             'GalaxyLocalEngine.exe',
+            'GalaxyNativeHost.exe',
+            'register-native-host.ps1',
             'yt-dlp.exe',
             'ffmpeg\bin\ffmpeg.exe',
             'ffmpeg\bin\ffprobe.exe',

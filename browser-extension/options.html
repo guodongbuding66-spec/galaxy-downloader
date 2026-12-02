@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="workspace"><aside class="navigation"><div class="brand-mark">G</div><strong>Galaxy</strong><span>Media Capture</span><nav aria-label="工作台"><a href="#download-center">下载中心</a><a href="#media-tools">媒体处理</a><a href="#scene-tools">智能截帧 / OCR</a><a href="#asr-tools">口播转文字</a><a href="#discovery-title">发现设置</a><a href="#domains-title">忽略域名</a><a href="#handoff-title">桌面引擎</a></nav><a class="web-link" href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">打开网页工作台 ↗</a></aside><main class="page-shell">
+  <div class="workspace"><aside class="navigation"><div class="brand-mark">G</div><strong>Galaxy</strong><span>Media Capture</span><nav aria-label="工作台"><a href="#download-center">下载中心</a><a href="#native-tools">yt-dlp 解析</a><a href="#media-tools">媒体处理</a><a href="#scene-tools">智能截帧 / OCR</a><a href="#asr-tools">口播转文字</a><a href="#discovery-title">发现设置</a><a href="#domains-title">忽略域名</a><a href="#handoff-title">桌面引擎</a></nav><a class="web-link" href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">打开网页工作台 ↗</a></aside><main class="page-shell">
     <header class="page-header">
       <div>
         <p class="eyebrow">GALAXY MEDIA CAPTURE</p>
@@ -22,6 +22,26 @@
       <p id="download-status" role="status" aria-live="polite" class="help">下载由浏览器管理，关闭此页不会中断直接下载。</p>
       <p class="help">平台网页、播放列表及大文件：<a href="galaxy-downloader://open">打开 Local Engine（yt-dlp）</a> · <a href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">网页解析</a></p>
       <button id="history-refresh" class="secondary" type="button">刷新浏览器下载记录</button><ul id="download-list" class="download-list" aria-label="最近的 Galaxy 下载"></ul>
+    </section>
+    <section class="settings-card" id="native-tools">
+      <div class="section-heading"><div><h2>yt-dlp 本地解析</h2><p>通过官方 Native Messaging 连接已安装的 Galaxy Local Engine；不需要打开网页解析服务。不在浏览器内执行原生程序，也不读取浏览器登录数据。</p></div></div>
+      <div class="download-form">
+        <label for="native-id">当前扩展 ID（安装连接器时使用）</label><input id="native-id" readonly>
+        <button id="native-connect" class="secondary" type="button">授权并检测本机连接器</button>
+        <p class="help">Windows：安装包中的 register-native-host.ps1 可注册 Chrome / Edge / Firefox 连接器；请先启动本地引擎。</p>
+        <form id="native-form" class="download-form">
+          <label for="native-url">公开作品链接</label><input id="native-url" type="url" required placeholder="https://…">
+          <button id="native-parse" class="primary" type="submit" disabled>解析作品</button>
+        </form>
+        <div id="native-preview" hidden>
+          <h3 id="native-title"></h3><p id="native-meta" class="help"></p>
+          <label for="native-caption">平台发布文案（非口播转写）</label><textarea id="native-caption" rows="5" readonly></textarea>
+          <button id="native-copy" class="secondary" type="button" disabled>复制文案</button>
+          <label for="native-quality">下载质量</label><select id="native-quality"><option value="best">最高可用质量</option><option value="2160p">4K</option><option value="1440p">2K</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option><option value="audio-only">仅音频</option></select>
+          <button id="native-download" class="primary" type="button" disabled>提交至本机下载队列</button>
+        </div>
+        <p id="native-status" role="status" aria-live="polite" class="help">未连接。只有主动点击授权与解析后才发起请求。</p>
+      </div>
     </section>
     <section class="settings-card" id="media-tools" aria-labelledby="tools-title">
       <div class="section-heading"><div><h2 id="tools-title">FFmpeg 媒体处理</h2><p>内置 WASM 版本（增强构建）。在浏览器中转换本地文件或直接媒体链接，无需桌面程序。</p></div><span id="engine-state" class="counter">检测中</span></div>
@@ -75,6 +95,7 @@
   </main></div>
   <script type="module" src="download-center.js"></script>
   <script type="module" src="media-lab.js"></script>
+  <script type="module" src="native-client.js"></script>
   <script type="module" src="options.js"></script>
 </body>
 </html>

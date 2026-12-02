@@ -4,7 +4,7 @@ import {resolve} from "node:path";
 const root=resolve("browser-extension");
 const firefox=process.argv.includes("--firefox");
 const out=resolve(root,"dist",firefox?"firefox-enhanced":"chromium-enhanced");
-const runtime=["background.js","candidate-browser.js","content.js","dynamic-scan.js","element-actions.js","media-core.js","settings-core.js","handoff-policy.js","auto-handoff.js","options.html","options.css","options.js","page-probe.js","download-center.js","download-center-core.js","media-lab.js","media-lab-core.js","post-assets.js","stream-core.js"];
+const runtime=["background.js","candidate-browser.js","content.js","dynamic-scan.js","element-actions.js","media-core.js","settings-core.js","handoff-policy.js","auto-handoff.js","options.html","options.css","options.js","page-probe.js","download-center.js","download-center-core.js","media-lab.js","media-lab-core.js","post-assets.js","stream-core.js","native-client.js"];
 await rm(out,{recursive:true,force:true});await mkdir(out,{recursive:true});
 for(const name of runtime){let source=await readFile(resolve(root,name),"utf8");if(firefox)source=source.replaceAll("chrome.","browser.").replaceAll("Chrome 下载","浏览器下载");await writeFile(resolve(out,name),source);}
 await cp(resolve(root,firefox?"manifest.firefox.json":"manifest.json"),resolve(out,"manifest.json"));
