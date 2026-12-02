@@ -7,6 +7,7 @@ All requests go to the existing local Galaxy bridge on a fixed loopback port.
 from __future__ import annotations
 import ipaddress
 import json
+import re
 import struct
 import sys
 import urllib.error
@@ -41,6 +42,8 @@ def public_url(value):
         address = None
     if address is not None and not address.is_global:
         raise ValueError("不支持非公开 IP 地址")
+    if address is None and (re.fullmatch(r"[0-9.]+", host) or re.fullmatch(r"(?:0x[0-9a-f]+\.?)+", host, re.I) or host.lower().rstrip(".").endswith((".localhost", ".local", ".internal"))):
+        raise ValueError("不支持非公开或非标准地址")
     return value
 
 

@@ -267,7 +267,16 @@ jobs:
           }
           Write-Host "Bundled yt-dlp version: $externalVersion"
 
+          $nativeRegistration = Join-Path $testInstall 'register-native-host.ps1'
+          & $nativeRegistration -Browser Chrome -ExtensionId ('a' * 32)
+          $nativeKey = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\com.galaxy_downloader.local_engine'
+          $nativeManifestPath = (Get-Item $nativeKey).GetValue('')
+          $nativeManifest = Get-Content -Raw -LiteralPath $nativeManifestPath | ConvertFrom-Json
+          if ($nativeManifest.allowed_origins[0] -ne ('chrome-extension://' + ('a' * 32) + '/')) { throw 'Native host allowlist mismatch' }
+          if (-not (Test-Path -LiteralPath $nativeManifest.path)) { throw 'Native host executable missing' }
+
           & 'dist/package/uninstall.ps1' -InstallDir $testInstall
+          if (Test-Path $nativeKey) { throw 'Native connector registration remained after uninstall' }
           if (Test-Path 'HKCU:\Software\Classes\galaxy-downloader') {
             throw 'galaxy-downloader protocol registration remained after uninstall'
           }

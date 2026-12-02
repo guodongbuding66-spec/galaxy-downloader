@@ -64,6 +64,7 @@ def validate_manifests(chrome: dict[str, Any], firefox: dict[str, Any]) -> None:
         "version",
         "description",
         "permissions",
+        "optional_permissions",
         "host_permissions",
         "content_scripts",
         "action",
