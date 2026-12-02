@@ -18,7 +18,7 @@ export function parseCollectionLinks(input: string): string[] {
   return [...urls]
 }
 export function imageSources(data: ContentData): string[] {
-  const raw = [...(data.images || []).map(x => typeof x === 'string' ? x : x.url || x.downloadUrl), data.cover]
+  const raw = [...(data.images || []).map(x => typeof x === 'string' ? x : x.downloadUrl || x.url), data.cover]
   return [...new Set(raw.filter((x): x is string => typeof x === 'string' && /^https?:\/\//i.test(x)))]
 }
 export function collectionText(data: ContentData): string {

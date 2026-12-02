@@ -198,6 +198,18 @@ export function resolveResultDisplayImages({
     return normalizedImages.filter((imageUrl) => imageUrl !== normalizedCoverUrl)
 }
 
+/** Keep preview order but prefer an explicit download source for saving. */
+export function resolveResultDownloadImages(displayImages: string[], images?: Array<string | UnifiedParseResultImage> | null): string[] {
+    const preferred = new Map<string,string>()
+    for (const entry of images || []) {
+        if (typeof entry === 'string' || !entry) continue
+        const display = extractResultImageUrl(entry)
+        const source = entry.downloadUrl?.trim()
+        if (display && source && (/^https?:\/\//i.test(source) || /^\/api\//.test(source)) && !preferred.has(display)) preferred.set(display,source)
+    }
+    return displayImages.map(url => preferred.get(url) || url)
+}
+
 function isLoopbackImageProxy(parsed: URL): boolean {
     if (parsed.pathname !== '/api/image-proxy') return false
     const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')

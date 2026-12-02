@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
     getResultMediaActions,
     resolveResultDisplayImages,
+    resolveResultDownloadImages,
     shouldHideSingleImagePreview,
     shouldUseFrontendImageProxy,
     shouldShowVideoDownloadButton,
@@ -235,3 +236,5 @@ it('treats a placeholder video url as no video at all', () => {
     })
 })
 })
+
+it('prefers explicit download URL while keeping aligned preview order',()=>{expect(resolveResultDownloadImages(['https://img.example.com/p.jpg'],[{url:'https://img.example.com/p.jpg',downloadUrl:'https://img.example.com/original.jpg'}])).toEqual(['https://img.example.com/original.jpg'])})

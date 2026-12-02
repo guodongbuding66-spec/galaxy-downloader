@@ -27,7 +27,7 @@ import {
 import { MultiPartList } from './MultiPartList';
 import { ResultCardHeader } from './ResultCardHeader';
 import { replaceTemplate, resolveCoverSrc } from './result-card-utils';
-import { resolveResultDisplayImages } from './result-card-visibility';
+import { resolveResultDisplayImages, resolveResultDownloadImages } from './result-card-visibility';
 import { SinglePartButtons } from './SinglePartButtons';
 
 type ResultData = NonNullable<UnifiedParseResult['data']>;
@@ -140,6 +140,7 @@ export function VideoResultPanel({
         coverUrl: result.cover,
     });
     const isMultiPart = hasMultiplePages;
+    const downloadImages = resolveResultDownloadImages(displayImages,result.images);
     const isImageNote = result.noteType === 'image' && displayImages.length > 0;
     const hasEmbeddedVideos = !!result.videos?.length;
     const hasSeasonAlternative = (result.videos?.length || 0) > 1;
@@ -377,7 +378,7 @@ export function VideoResultPanel({
                 <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                 <SubtitleExportPanel key={effectiveResult.url + String(previewItem || "")} tracks={effectiveResult.subtitles} title={effectiveResult.title} />
                 {isImageNote ? (
-                    <ImageNoteGrid images={displayImages} title={displayTitle} />
+                    <ImageNoteGrid images={displayImages} downloadImages={downloadImages} title={displayTitle} />
                 ) : (
                     <div className={hasPrimaryVisual
                         ? 'grid min-w-0 gap-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(340px,400px)] lg:items-start'
@@ -400,8 +401,8 @@ export function VideoResultPanel({
                 {hasSupplementalImages ? (
                     <section className="mt-2.5 space-y-2 border-t pt-2.5">
                         <ImageSourceNotice />
-                        <ImageArchiveActions images={displayImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} platform={result.platform} />
-                        <ImageNoteGrid images={displayImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
+                        <ImageArchiveActions images={downloadImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} platform={result.platform} />
+                        <ImageNoteGrid images={displayImages} downloadImages={downloadImages} title={result.title} description={result.textContent || result.desc} markdownContent={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                     </section>
                 ) : null}
             </div>
