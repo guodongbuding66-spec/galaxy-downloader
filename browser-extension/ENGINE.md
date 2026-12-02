@@ -23,3 +23,5 @@ Batch content collection supports XLSX OpenXML workbooks as well as CSV, with in
 
 ## Clear stream browser download
 The enhanced extension now includes explicit HLS/DASH mode. It supports finished clear HLS with muxed TS or single-map fMP4, and static single-period DASH MP4 with explicit SegmentList (separate audio/video tracks are remuxed). It rejects protected/live/complex streams and caps aggregate bytes at 128 MiB and segments at 800 (plus initialization). No credentials, key fetching, remote code or DRM bypass. Highest compatible bandwidth is selected; actual codecs and browser FFmpeg compatibility must be tested. DASH SegmentTemplate, byte-range and advanced HLS are not supported yet.
+
+DASH now also supports finite SegmentTemplate with inherited attributes, Number/Time/RepresentationID/Bandwidth expansion, fixed segment duration or SegmentTimeline with bounded repeat counts, including bounded r=-1. SegmentBase and mixed descriptors remain unsupported. The previous SegmentTemplate limitation is superseded by this paragraph.

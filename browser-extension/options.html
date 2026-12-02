@@ -31,7 +31,7 @@
         <label for="media-format">输出格式</label><div class="input-row"><select id="media-format"><option value="mp3">MP3 · 提取音频</option><option value="wav">WAV · 无压缩音频</option><option value="mp4">MP4 · H.264 / AAC</option><option value="png">PNG · 视频指定时间截帧</option><option value="stream">HLS / DASH · 无损封装 MP4</option></select><button id="media-run" class="primary" type="submit" disabled>开始处理</button><button id="media-cancel" class="secondary" type="button" disabled>取消</button></div>
         <label id="frame-time-label" for="frame-time" hidden>截帧时间（秒）<input id="frame-time" type="number" min="0" max="86400" step="0.001" value="0" disabled></label>
         <p class="help">截帧保留视频原有像素和水印；图文原图请优先通过网页或当前页面媒体候选列表保存。</p>
-      </form><progress id="media-progress" max="1" value="0" hidden></progress><p id="media-status" role="status" aria-live="polite" class="help">单任务输入上限 128 MiB。流媒体支持未加密 HLS 点播（TS / 单初始化 fMP4）和单 Period、显式 SegmentList 的 DASH MP4；自动选择最高兼容码率。复杂分段、直播、加密流、需登录资源请使用本地引擎，不绕过访问控制。请保持此页打开。</p>
+      </form><progress id="media-progress" max="1" value="0" hidden></progress><p id="media-status" role="status" aria-live="polite" class="help">单任务输入上限 128 MiB。流媒体支持未加密 HLS 点播（TS / 单初始化 fMP4）和单 Period、SegmentList / 有限 SegmentTemplate 的 DASH MP4；自动选择最高兼容码率。复杂分段、直播、加密流、需登录资源请使用本地引擎，不绕过访问控制。请保持此页打开。</p>
     </section>
     <section class="settings-card" id="scene-tools">
       <div class="section-heading"><div><h2>智能截帧与画面文字</h2><p>对本地视频均匀采样，按画面差异筛选关键帧；相似画面自动合并。不会去除嵌入视频的水印。</p></div></div>

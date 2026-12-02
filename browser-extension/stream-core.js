@@ -59,6 +59,72 @@ function nestedBase(node,base){
   if(items.length>1)fail("不支持多 CDN BaseURL");
   return items.length?source(items[0].textContent.trim(),base):base;
 }
+function dashInt(value,label,min=0){
+  if(!/^\d+$/.test(String(value??"")))fail("无效 DASH "+label);
+  const n=Number(value);
+  if(!Number.isSafeInteger(n)||n<min)fail("无效 DASH "+label);
+  return n;
+}
+function isoSeconds(value){
+  const m=String(value||"").match(/^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/);
+  return m?Number(m[1]||0)*86400+Number(m[2]||0)*3600+Number(m[3]||0)*60+Number(m[4]||0):NaN;
+}
+function dashUrl(template,rep,number,time,base){
+  const rendered=template.replace(/\$\$|\$(RepresentationID|Bandwidth|Number|Time)(?:%0(\d{1,2})d)?\$/g,(token,key,width)=>{
+    if(token==="$")return "\u0000";
+    const value=key==="RepresentationID"?rep.getAttribute("id"):key==="Bandwidth"?rep.getAttribute("bandwidth"):key==="Number"?number:time;
+    if(value==null||String(value)===""||(width&&(!/^\d+$/.test(String(value))||Number(width)>20)))fail("无法展开 DASH 模板");
+    return width?String(value).padStart(Number(width),"0"):String(value);
+  });
+  if(rendered.includes("$"))fail("不支持 DASH 模板变量");
+  return source(rendered.replaceAll("\u0000","$"),base);
+}
+function templateUrls(nodes,rep,base,duration){
+  const templates=nodes.map(n=>child(n,"SegmentTemplate")).filter(Boolean);
+  if(!templates.length)return null;
+  const attr=(name,fallback)=>{for(const node of [...templates].reverse()){if(node.hasAttribute(name))return node.getAttribute(name);}return fallback;};
+  const init=attr("initialization",""),media=attr("media","");
+  if(!init||!media)fail("DASH 模板缺少初始化或媒体地址");
+  const timescale=dashInt(attr("timescale","1"),"timescale",1);
+  let number=dashInt(attr("startNumber","1"),"startNumber");
+  const offset=dashInt(attr("presentationTimeOffset","0"),"presentationTimeOffset");
+  const timeline=[...templates].reverse().map(n=>child(n,"SegmentTimeline")).find(Boolean);
+  const urls=[dashUrl(init,rep,number,offset,base)];
+  const push=(time)=>{
+    if(urls.length>MAX_SEGMENTS||!Number.isSafeInteger(time)||!Number.isSafeInteger(number))fail("DASH 模板分段数量或时间超限");
+    urls.push(dashUrl(media,rep,number++,time,base));
+  };
+  if(timeline){
+    const entries=children(timeline,"S");
+    if(!entries.length)fail("DASH 时间轴为空");
+    let time=0;
+    for(let i=0;i<entries.length;i++){
+      const entry=entries[i];
+      if(entry.hasAttribute("t"))time=dashInt(entry.getAttribute("t"),"t");
+      const d=dashInt(entry.getAttribute("d"),"d",1);
+      const raw=entry.getAttribute("r")??"0";
+      if(!/^-?\d+$/.test(raw))fail("无效 DASH 重复次数");
+      let repeat=Number(raw);
+      if(!Number.isSafeInteger(repeat)||repeat < -1)fail("无效 DASH 重复次数");
+      if(repeat===-1){
+        const next=entries[i+1];
+        if(next&&!next.hasAttribute("t"))fail("无法确定 DASH 重复分段边界");
+        const end=next?dashInt(next.getAttribute("t"),"t"):offset+duration*timescale;
+        if(!Number.isFinite(end)||end<=time)fail("DASH 无限时间轴");
+        repeat=Math.ceil((end-time)/d)-1;
+      }
+      if(repeat+1>MAX_SEGMENTS+1-urls.length)fail("DASH 分段数量超出限制");
+      for(let j=0;j<=repeat;j++){push(time);time+=d;}
+    }
+  }else{
+    const d=dashInt(attr("duration",null),"duration",1);
+    const count=Math.ceil(duration*timescale/d);
+    if(!Number.isFinite(count)||count<1||count>MAX_SEGMENTS)fail("无法确定 DASH 模板分段数量");
+    for(let i=0;i<count;i++)push(i*d+offset);
+  }
+  if(urls.length<2)fail("DASH 无媒体分段");
+  return urls;
+}
 export function parseDash(text,base){
   if(/<!DOCTYPE|<!ENTITY/i.test(text))fail("不支持外部 XML 实体");
   const doc=new DOMParser().parseFromString(text,"application/xml");
@@ -85,8 +151,17 @@ export function parseDash(text,base){
     choices.sort((a,b)=>b.bandwidth-a.bandwidth);
     if(!choices.length)continue;
     const {rep,group,base:repBase}=choices[0];
-    const list=child(rep,"SegmentList")||child(group,"SegmentList");
-    if(!list||child(rep,"SegmentTemplate")||child(group,"SegmentTemplate")||child(rep,"SegmentBase")||child(group,"SegmentBase"))fail("当前 DASH 仅支持显式 SegmentList");
+    const nodes=[period,group,rep];
+    if(nodes.some(n=>child(n,"SegmentBase")))fail("不支持 DASH SegmentBase");
+    const list=child(rep,"SegmentList")||child(group,"SegmentList")||child(period,"SegmentList");
+    const hasTemplate=nodes.some(n=>child(n,"SegmentTemplate"));
+    if(list&&hasTemplate)fail("不支持混合 DASH 分段描述");
+    if(hasTemplate){
+      const duration=isoSeconds(period.getAttribute("duration")||root.getAttribute("mediaPresentationDuration"));
+      tracks.push({kind:type,extension:"mp4",urls:templateUrls(nodes,rep,repBase,duration)});
+      continue;
+    }
+    if(!list)fail("DASH 分段描述缺失");
     const init=child(list,"Initialization"),urls=[];
     if(!init?.getAttribute("sourceURL")||init.hasAttribute("range"))fail("DASH 初始化分段缺失或使用范围");
     urls.push(source(init.getAttribute("sourceURL"),repBase));
