@@ -126,7 +126,7 @@ def _scroll_surface(parent, *, bg, padding=12):
     outer = tk.Frame(parent, bg=bg)
     outer.grid_columnconfigure(0, weight=1)
     outer.grid_rowconfigure(0, weight=1)
-    canvas = tk.Canvas(outer, bg=bg, bd=0, highlightthickness=0, takefocus=True)
+    canvas = tk.Canvas(outer, bg=bg, bd=0, highlightthickness=0, takefocus=True, width=1, height=1)
     bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
     canvas.configure(yscrollcommand=bar.set)
     canvas.grid(row=0, column=0, sticky="nsew")
@@ -140,6 +140,20 @@ def _scroll_surface(parent, *, bg, padding=12):
     canvas.bind("<Prior>", lambda _event: canvas.yview_scroll(-1, "pages"), add="+")
     canvas.bind("<Next>", lambda _event: canvas.yview_scroll(1, "pages"), add="+")
     canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"), add="+")
+    def wheel(event):
+        widget = event.widget
+        if isinstance(widget, (tk.Text, tk.Listbox, ttk.Combobox, ttk.Treeview)):
+            return
+        while widget is not None:
+            if widget is inner:
+                delta = -1 if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0 else 1
+                if canvas.yview() != (0.0, 1.0):
+                    canvas.yview_scroll(delta, "units")
+                    return "break"
+                return
+            widget = getattr(widget, "master", None)
+    for event_name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        parent.winfo_toplevel().bind(event_name, wheel, add="+")
     return outer, inner
 
 
@@ -314,6 +328,9 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         kind="primary",
     )
     window._quick_download_button.pack(side="right")
+    window._quick_caption_button = ui.ActionButton(footer, text="作品文案", command=lambda: quick._show_quick_caption(window), kind="secondary", compact=True)
+    window._quick_caption_button.pack(side="left")
+    window._quick_caption_button.state(["disabled"])
     window._quick_download_button.state(["disabled"])
 
     window._quick_preview = None
@@ -403,6 +420,24 @@ def install_native_desktop_v17(engine_module, ui_module):
         main_outer.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
         rail_outer, rail = _scroll_surface(body, bg=ui.PANEL, padding=12)
         rail_outer.grid(row=0, column=2, sticky="nsew")
+        current_layout = None
+
+        def reflow(event=None):
+            nonlocal current_layout
+            width = body.winfo_width()
+            if width <= 1:
+                return
+            compact = width < 1140
+            if compact == current_layout:
+                return
+            current_layout = compact
+            body.grid_columnconfigure(2, minsize=0 if compact else 280)
+            body.grid_rowconfigure(0, weight=3 if compact else 1)
+            body.grid_rowconfigure(1, weight=1 if compact else 0, minsize=145 if compact else 0)
+            nav_outer.grid_configure(rowspan=2 if compact else 1)
+            rail_outer.grid_configure(row=1 if compact else 0, column=1 if compact else 2, pady=(8, 0) if compact else 0, padx=(0, 10) if compact else 0)
+
+        body.bind("<Configure>", reflow, add="+")
 
         section_head = tk.Frame(main, bg=ui.PANEL)
         section_head.pack(fill="x")

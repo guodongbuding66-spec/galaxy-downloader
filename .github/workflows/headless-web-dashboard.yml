@@ -59,6 +59,7 @@ jobs:
 
       - name: Validate Dashboard JavaScript syntax
         run: |
+          node --check local-engine/web-dashboard/workbench-v18.js
           node --check local-engine/web-dashboard/app.js
           node --check local-engine/web-dashboard/ai-subscriptions.js
           node --check local-engine/web-dashboard/plugins.js
@@ -71,6 +72,7 @@ jobs:
 
       - name: Run Dashboard static HTTP contract
         run: |
+          python local-engine/test_workbench_v18_contract.py
           python local-engine/test_headless_web_dashboard.py
           python local-engine/test_headless_gallery_dl_dashboard.py
           python local-engine/test_headless_gallery_dl_rate_ui.py

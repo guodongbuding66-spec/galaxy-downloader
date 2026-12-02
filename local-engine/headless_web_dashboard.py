@@ -93,8 +93,10 @@ def _with_learning_assets(body: bytes, file_name: str) -> bytes:
         if script_tag not in html:
             html = html.replace("</body>", f"  {script_tag}\n</body>", 1)
     # Workbench overrides must follow all optional feature styles.
-    html = html.replace("</head>", '  <link rel="stylesheet" href="/dashboard/workbench-v18.css">\n</head>', 1)
-    html = html.replace("</body>", '  <script src="/dashboard/workbench-v18.js" defer></script>\n</body>', 1)
+    if "/dashboard/workbench-v18.css" not in html:
+        html = html.replace("</head>", '  <link rel="stylesheet" href="/dashboard/workbench-v18.css">\n</head>', 1)
+    if "/dashboard/workbench-v18.js" not in html:
+        html = html.replace("</body>", '  <script src="/dashboard/workbench-v18.js" defer></script>\n</body>', 1)
     return html.encode("utf-8")
 
 

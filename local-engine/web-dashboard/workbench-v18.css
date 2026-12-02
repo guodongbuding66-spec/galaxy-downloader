@@ -84,3 +84,5 @@ body input:focus-visible,body button:focus-visible,body select:focus-visible,bod
  body .toolbar{max-width:100%!important}
 }
 @media(prefers-reduced-motion:reduce){body *,body *::before,body *::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+@media(min-width:781px) and (max-width:900px){body .brand-copy,body .nav-text,body .nav-label{display:block!important}body .brand{justify-content:flex-start!important}body .sidebar-meta span:not(.status-dot){display:inline!important}body .sidebar-footnote{display:block!important}body .nav-item{padding:0 10px!important}}
