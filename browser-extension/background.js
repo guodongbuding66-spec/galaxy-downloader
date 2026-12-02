@@ -215,6 +215,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === "galaxy:open-download-center") {
+    chrome.runtime.openOptionsPage().then(() => sendResponse({ok:true})).catch(() => sendResponse({ok:false,error:"Cannot open download center."}));
+    return true;
+  }
+
   const tabId = sender.tab?.id;
   if (!Number.isInteger(tabId)) {
     sendResponse({ ok: false, error: "A tab context is required." });
@@ -298,7 +303,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
 chrome.action.onClicked.addListener((tab) => {
   if (!Number.isInteger(tab?.id)) return;
-  chrome.tabs.sendMessage(tab.id, { type: "galaxy:toggle-candidate-browser" }).catch(() => {});
+  chrome.tabs.sendMessage(tab.id, { type: "galaxy:toggle-candidate-browser" }).catch(() => chrome.runtime.openOptionsPage().catch(() => {}));
 });
 
 chrome.webRequest.onHeadersReceived.addListener(

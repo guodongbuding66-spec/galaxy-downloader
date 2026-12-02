@@ -472,19 +472,20 @@ export function UnifiedDownloader({
                 autoExtractTask={audioToolTask}
             />
 
-            <main id="main-content" className="flex-1 px-3 py-3 sm:px-4 md:px-5">
-                <div className="mx-auto w-full max-w-[1380px] space-y-3">
-                    <section className="border-b pb-3 sm:pb-4">
-                        <div className="flex min-w-0 flex-col gap-1 lg:flex-row lg:items-center lg:gap-4">
-                            <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-3">
-                                <h1 className="shrink-0 text-lg font-semibold tracking-[-0.02em] sm:text-xl">
+            <main id="main-content" className="flex-1 px-3 py-4 sm:px-6 lg:px-8">
+                <div className="mx-auto grid w-full max-w-[1440px] min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
+                    <div className="min-w-0 space-y-4">
+                    <section className="rounded-xl border bg-card p-3 sm:p-5">
+                        <div className="flex min-w-0 flex-col gap-3">
+                            <div className="flex min-w-0 flex-col gap-1">
+                                <h1 className="break-words text-xl font-semibold tracking-tight sm:text-2xl">
                                     {dict.unified.pageTitle}
                                 </h1>
                                 <p className="min-w-0 max-w-4xl text-xs leading-5 text-muted-foreground sm:text-sm">
                                     {workbenchCopy.pageDescription}
                                 </p>
                             </div>
-                            <LocalEngineSetupHint className="lg:ms-auto lg:max-w-[560px] lg:justify-end" />
+                            <LocalEngineSetupHint className="border-t pt-3" />
                         </div>
 
                         <form onSubmit={handleSubmit} className="mt-3">
@@ -525,12 +526,12 @@ export function UnifiedDownloader({
                                         <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
                                     </Button>
                                 </div>
-                                <div className="grid grid-cols-[104px_minmax(148px,1fr)] gap-2 lg:grid-cols-[104px_148px]">
+                                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:grid-cols-[auto_auto]">
                                     <Button
                                         type="button"
                                         size="lg"
                                         variant="outline"
-                                        className="h-[52px] gap-1.5 rounded-lg px-3"
+                                        className="h-[52px] min-w-0 gap-1.5 whitespace-normal rounded-lg px-2"
                                         disabled={!url.length}
                                         onClick={() => {
                                             setUrl('');
@@ -544,7 +545,7 @@ export function UnifiedDownloader({
                                     <Button
                                         type="submit"
                                         size="lg"
-                                        className="h-[52px] gap-2 rounded-lg"
+                                        className="h-[52px] min-w-0 gap-2 whitespace-normal rounded-lg px-3"
                                         disabled={loading || isCoolingDown || !url.trim()}
                                     >
                                         {loading ? (
@@ -570,14 +571,13 @@ export function UnifiedDownloader({
                                     )}
                                 </div>
                                 {heroMeta ? (
-                                    <div className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+                                    <div className="min-w-0 text-xs leading-4 text-muted-foreground">
                                         {heroMeta}
                                     </div>
                                 ) : null}
                             </div>
                         </form>
 
-                        <BatchWorkbench />
                     </section>
 
                     <UnifiedDownloaderLowerSections
@@ -587,6 +587,7 @@ export function UnifiedDownloader({
                         onRequestPreview={openResultPreview}
                         onClearPreview={() => setActivePreview(null)}
                         activePreview={activePreview}
+                        batchWorkbench={<BatchWorkbench />}
                         mobileAd={mobileAd}
                         downloadHistory={downloadHistory}
                         clearHistory={clearDownloadHistory}
@@ -595,18 +596,19 @@ export function UnifiedDownloader({
                         historyHydrated={historyHydrated}
                     />
 
+                    </div>
                     {(leftRail || rightRail) && (
-                        <details className="group border-t pt-1">
+                        <details className="group min-w-0 rounded-xl border bg-card p-3 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-6rem)] xl:overflow-auto">
                             <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md px-1 py-2 text-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
                                 <div className="min-w-0">
                                     <span className="font-medium">{workbenchCopy.helperTitle}</span>
-                                    <span className="ms-2 hidden text-xs font-normal text-muted-foreground md:inline">
+                                    <span className="mt-1 block text-xs font-normal text-muted-foreground">
                                         {workbenchCopy.helperDescription}
                                     </span>
                                 </div>
                                 <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180" aria-hidden="true" />
                             </summary>
-                            <div className="grid gap-3 pb-2 pt-2 md:grid-cols-2 xl:grid-cols-3 [&>*]:min-w-0">
+                            <div className="grid gap-3 pt-3 [&>*]:min-w-0">
                                 {leftRail}
                                 {rightRail}
                             </div>

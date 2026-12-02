@@ -291,7 +291,7 @@
       .shell{width:min(920px,100%);max-height:min(760px,calc(100vh - 64px));display:flex;flex-direction:column;overflow:hidden;background:#0b1220;border:1px solid #263348;border-radius:16px;box-shadow:0 28px 100px rgba(0,0,0,.48)}
       .header{display:flex;align-items:center;gap:12px;padding:15px 17px;border-bottom:1px solid #202c3d}.header strong{font-size:15px}.header span{color:#8fa1b7;flex:1}.header button{border:0;background:transparent;color:#94a3b8;font-size:24px;cursor:pointer}
       .tabs{display:flex;gap:6px;padding:10px 14px;border-bottom:1px solid #202c3d;overflow:auto}.tabs button,.toolbar button,.actions button{border:1px solid #34445c;background:#172238;color:#dce8f6;border-radius:8px;padding:7px 9px;font:600 12px/1 system-ui;cursor:pointer;white-space:nowrap}.tabs button.active{background:#e2e8f0;color:#0f172a;border-color:#e2e8f0}
-      .toolbar{display:flex;align-items:center;gap:7px;padding:10px 14px;background:#0e1728;border-bottom:1px solid #202c3d}.toolbar .summary{flex:1;color:#8fa1b7}.toolbar button.primary,.actions button.primary{background:#0ea5e9;border-color:#0ea5e9;color:white}.toolbar button:disabled,.actions button:disabled{opacity:.45;cursor:default}
+      .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:10px 14px;background:#0e1728;border-bottom:1px solid #202c3d}.toolbar .summary{flex:1;color:#8fa1b7}.toolbar button.primary,.actions button.primary{background:#0ea5e9;border-color:#0ea5e9;color:white}.toolbar button:disabled,.actions button:disabled{opacity:.45;cursor:default}
       .list{min-height:180px;max-height:520px;overflow:auto;padding:7px}.row{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px;border-radius:11px}.row:hover{background:#121d30}.select{display:flex;align-items:center;justify-content:center}.select input{width:15px;height:15px;accent-color:#0ea5e9}
       .info{min-width:0}.title{display:flex;align-items:center;gap:8px}.title strong{font-size:13px;color:#f8fafc}.type{display:inline-flex;padding:2px 6px;border-radius:999px;background:#1e293b;color:#cbd5e1;font-size:10px;font-weight:700}.type.video{color:#bae6fd}.type.audio{color:#ddd6fe}.type.image{color:#bbf7d0}.type.hls,.type.dash{color:#fde68a}
       .meta{display:flex;gap:10px;color:#7f93aa;font-size:11px;margin-top:3px}.label{color:#9badc1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:580px;margin-top:2px}.actions{display:flex;gap:6px}.empty{padding:36px 18px;text-align:center;color:#8fa1b7}
@@ -316,6 +316,7 @@
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "×";
+    close.setAttribute("aria-label", "关闭媒体候选浏览器");
     close.addEventListener("click", closeBrowser);
     header.append(heading, subtitle, close);
 
@@ -338,7 +339,14 @@
     batchButton.className = "primary";
     batchButton.textContent = "批量下载";
     batchButton.addEventListener("click", () => void batchDownload());
-    toolbar.append(summaryNode, selectButton, refresh, batchButton);
+    const center = document.createElement("button");
+    center.type = "button";
+    center.textContent = "下载中心";
+    center.addEventListener("click", async () => {
+      try { const result = await chrome.runtime.sendMessage({type:"galaxy:open-download-center"}); if (!result?.ok) throw new Error(result?.error || "无法打开下载中心"); }
+      catch (error) { setStatus(String(error?.message || error), "error"); }
+    });
+    toolbar.append(summaryNode, selectButton, refresh, batchButton, center);
 
     listNode = document.createElement("div");
     listNode.className = "list";

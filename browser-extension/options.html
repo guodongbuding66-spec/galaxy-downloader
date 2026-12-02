@@ -3,19 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Galaxy Media Capture 设置</title>
+  <title>Galaxy · 下载工作台</title>
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <main class="page-shell">
+  <div class="workspace"><aside class="navigation"><div class="brand-mark">G</div><strong>Galaxy</strong><span>Media Capture</span><nav aria-label="工作台"><a href="#download-center">下载中心</a><a href="#media-tools">媒体处理</a><a href="#discovery-title">发现设置</a><a href="#domains-title">忽略域名</a><a href="#handoff-title">桌面引擎</a></nav><a class="web-link" href="https://galaxy-downloader.guodongbuding66.workers.dev/zh" target="_blank" rel="noopener noreferrer">打开网页工作台 ↗</a></aside><main class="page-shell">
     <header class="page-header">
       <div>
         <p class="eyebrow">GALAXY MEDIA CAPTURE</p>
-        <h1>扩展设置</h1>
-        <p class="subtitle">控制媒体发现过滤、忽略域名和桌面自动交接。设置仅保存在当前浏览器扩展本地。</p>
+        <h1>下载工作台</h1>
+        <p class="subtitle">直接保存媒体、处理本地或在线文件，以及管理媒体捕获规则。</p>
       </div>
-      <span class="version">v0.4.0</span>
+      <span class="version">v0.5.0</span>
     </header>
+    <section class="settings-card" id="download-center" aria-labelledby="download-title">
+      <div class="section-heading"><div><h2 id="download-title">直接下载</h2><p>适用于可直接访问的 HTTP(S) 视频、音频、图片和文件链接。网页链接请使用网页解析或桌面引擎。</p></div></div>
+      <form id="direct-form" class="download-form"><label for="direct-url">文件链接</label><div class="input-row"><input id="direct-url" type="url" required placeholder="https://example.com/video.mp4"><button class="primary" type="submit">保存文件</button></div></form>
+      <p id="download-status" role="status" aria-live="polite" class="help">下载由浏览器管理，关闭此页不会中断直接下载。</p>
+      <button id="history-refresh" class="secondary" type="button">刷新浏览器下载记录</button><ul id="download-list" class="download-list" aria-label="最近的 Galaxy 下载"></ul>
+    </section>
+    <section class="settings-card" id="media-tools" aria-labelledby="tools-title">
+      <div class="section-heading"><div><h2 id="tools-title">FFmpeg 媒体处理</h2><p>内置 WASM 版本（增强构建）。在浏览器中转换本地文件或直接媒体链接，无需桌面程序。</p></div><span id="engine-state" class="counter">检测中</span></div>
+      <form id="media-form" class="download-form">
+        <label for="media-file">本地文件（与在线链接二选一）</label><input id="media-file" type="file" accept="video/*,audio/*">
+        <label for="media-url">在线媒体链接</label><input id="media-url" type="url" placeholder="https://example.com/video.mp4">
+        <label for="media-format">输出格式</label><div class="input-row"><select id="media-format"><option value="mp3">MP3 · 提取音频</option><option value="wav">WAV · 无压缩音频</option><option value="mp4">MP4 · H.264 / AAC</option></select><button id="media-run" class="primary" type="submit" disabled>开始处理</button><button id="media-cancel" class="secondary" type="button" disabled>取消</button></div>
+      </form><progress id="media-progress" max="1" value="0" hidden></progress><p id="media-status" role="status" aria-live="polite" class="help">单任务输入上限 128 MiB。请保持此页打开；不支持 DRM 或需登录的流媒体。</p>
+    </section>
     <section class="settings-card" aria-labelledby="discovery-title">
       <div class="section-heading"><div><h2 id="discovery-title">媒体发现</h2><p>过滤页面中尺寸过小的图片和视频，减少图标、头像和预览碎片。</p></div></div>
       <div class="size-grid">
@@ -33,7 +47,8 @@
       <div class="toggle-row"><div><h2 id="handoff-title">自动交给 Galaxy</h2><p>发现必须由 Local Engine 解析的 HLS / DASH 流媒体时，自动请求打开 Galaxy 桌面应用。普通 MP4、音频和图片仍使用浏览器直接下载。</p></div><label class="switch"><input id="auto-handoff" type="checkbox"><span aria-hidden="true"></span><strong>启用</strong></label></div>
     </section>
     <footer class="action-bar"><div id="status" class="status" role="status" aria-live="polite">正在读取设置…</div><button id="reset" class="secondary" type="button">恢复默认</button><button id="save" class="primary" type="button">保存设置</button></footer>
-  </main>
+  </main></div>
+  <script type="module" src="download-center.js"></script>
   <script type="module" src="options.js"></script>
 </body>
 </html>
