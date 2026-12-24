@@ -5,6 +5,7 @@ export interface ResultDict {
     videoList: string;
     videoCount: string;
     downloadVideo: string;
+    directFileFullOnly: string;
     browserDownloadVideo: string;
 
     mergeDownloadVideo: string;

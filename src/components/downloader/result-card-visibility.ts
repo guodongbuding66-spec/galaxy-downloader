@@ -1,3 +1,4 @@
+import { repairSharedImageEntry, isMislabelledSharedImageDownload } from '@/lib/image-download-source'
 import type { MediaActions, UnifiedParseResultImage } from '@/lib/types'
 import { isHlsPlaylistUrl } from '@/lib/hls-playback'
 
@@ -147,6 +148,7 @@ interface ResultDisplayImagesInput {
 }
 
 function extractResultImageUrl(value: string | UnifiedParseResultImage | null | undefined): string {
+    value = repairSharedImageEntry(value)
     if (typeof value === 'string') {
         return value.trim()
     }
@@ -201,13 +203,14 @@ export function resolveResultDisplayImages({
 /** Keep preview order but prefer an explicit download source for saving. */
 export function resolveResultDownloadImages(displayImages: string[], images?: Array<string | UnifiedParseResultImage> | null): string[] {
     const preferred = new Map<string,string>()
-    for (const entry of images || []) {
+    for (const raw of images || []) {
+        const entry = repairSharedImageEntry(raw)
         if (typeof entry === 'string' || !entry) continue
         const display = extractResultImageUrl(entry)
         const source = entry.downloadUrl?.trim()
         if (display && source && (/^https?:\/\//i.test(source) || /^\/api\//.test(source)) && !preferred.has(display)) preferred.set(display,source)
     }
-    return displayImages.map(url => preferred.get(url) || url)
+    return displayImages.map(url => preferred.get(url) || (isMislabelledSharedImageDownload(url) ? '' : url))
 }
 
 function isLoopbackImageProxy(parsed: URL): boolean {

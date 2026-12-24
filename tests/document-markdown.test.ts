@@ -49,3 +49,19 @@ describe('document Markdown extraction', () => {
         expect(extractDocumentMarkdown('https://example.com', '<article>Hello</article>', 'generic')).toBe('')
     })
 })
+
+it('renders only the complete marked Project Gutenberg ebook fragment as Markdown', () => {
+    const source = 'https://www.gutenberg.org/cache/epub/42/pg42-images.html'
+    const html = `<header class="pg-boilerplate" id="pg-header">*** START OF THE PROJECT GUTENBERG EBOOK EXAMPLE ***
+      <img src="header.png"></header><h1>Chapter 1</h1><p>Beginning of text.</p><p>Last line.</p>
+      <img src="illustration.png"><footer id="pg-footer">*** END OF THE PROJECT GUTENBERG EBOOK EXAMPLE ***
+      <p>Exclude this license footer</p><img src="footer.png"></footer>`
+    const markdown = extractDocumentMarkdown(source, html, 'generic')
+    expect(markdown).toContain('# Chapter 1')
+    expect(markdown).toContain('Beginning of text.')
+    expect(markdown).toContain('Last line.')
+    expect(markdown).toContain('illustration.png')
+    expect(markdown).not.toContain('header.png')
+    expect(markdown).not.toContain('footer.png')
+    expect(markdown).not.toContain('Exclude this license footer')
+})

@@ -1,4 +1,7 @@
 import type { EmbeddedVideoInfo, UnifiedParseResultImage } from '@/lib/types'
+import { extractGutenbergBookFragment, isGutenbergBookSource } from '@/lib/document-markdown'
+import { extractPinterestPin, isPinterestSource } from '@/lib/pinterest-pin'
+import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
 
 export type WebDocumentType = 'post' | 'article' | 'product' | 'gallery' | 'webpage'
 
@@ -286,7 +289,7 @@ function classifyPlatform(base: URL, html: string): { platform: string; document
     if (hostMatches(host, 'twitter.com') || hostMatches(host, 'x.com')) return { platform: 'x', documentType: 'post' }
     if (hostMatches(host, 'reddit.com') || hostMatches(host, 'redd.it')) return { platform: 'reddit', documentType: 'post' }
     if (hostMatches(host, 'pinterest.com') || hostMatches(host, 'pin.it')) return { platform: 'pinterest', documentType: 'post' }
-    if (hostMatches(host, 'threads.net')) return { platform: 'threads', documentType: 'post' }
+    if (hostMatches(host, 'threads.net') || hostMatches(host, 'threads.com')) return { platform: 'threads', documentType: 'post' }
     if (hostMatches(host, 'tumblr.com')) return { platform: 'tumblr', documentType: 'post' }
     if (hostMatches(host, 'weibo.com') || hostMatches(host, 'weibo.cn')) return { platform: 'weibo', documentType: 'post' }
     if (hostMatches(host, 't.me') || hostMatches(host, 'telegram.me')) return { platform: 'telegram', documentType: 'post' }
@@ -307,6 +310,329 @@ function pageDeclaresVideo(html: string, usefulVideos: string[]): boolean {
     return /(?:"is_video"\s*:\s*true|"media_type"\s*:\s*2|"product_type"\s*:\s*"video"|"__typename"\s*:\s*"(?:GraphVideo|Video)")/i.test(html)
 }
 
+/** Commons File: pages describe one named asset, not a page-wide gallery.
+ * Match only an actual link to its raster original on the upload host. Never
+ * turn the HTML description URL, license icons, other filenames or srcset
+ * thumbnails into downloadable items. Missing/unsupported originals fail
+ * closed here instead of falling through to a noisy generic image scan. */
+function commonsRasterFileName(base: URL): string | null {
+    if (base.hostname.toLowerCase() !== 'commons.wikimedia.org') return null
+    try {
+        const path = decodeURIComponent(base.pathname)
+        const title = path.startsWith('/wiki/') ? path.slice('/wiki/'.length)
+            : path === '/w/index.php' ? base.searchParams.get('title') || '' : ''
+        const match = title.match(/^File:(.+\.(?:avif|bmp|gif|jpe?g|png|webp))$/i)
+        return match?.[1]?.replace(/ /g, '_') || null
+    } catch {
+        return null
+    }
+}
+
+function extractCommonsRasterFile(base: URL, html: string, filename: string): ParsedWebDocument | null {
+    let original: string | undefined
+    for (const tag of html.matchAll(/<a\b[^>]*>/gi)) {
+        const { href } = attrMap(tag[0])
+        if (!href) continue
+        // Unlike the generic srcset decoder, an original filename may contain
+        // literal commas. Resolve the actual anchor without splitting it.
+        try {
+            const url = new URL(href, base)
+            if (url.protocol !== 'https:' || url.hostname !== 'upload.wikimedia.org'
+                || url.port || url.username || url.password) continue
+            const path = url.pathname.match(/^\/wikipedia\/commons\/([a-f0-9])\/([a-f0-9]{2})\/([^/]+)$/i)
+            if (!path || path[2]![0] !== path[1]) continue
+            if (decodeURIComponent(path[3]!).replace(/ /g, '_') !== filename) continue
+            // The named original is a public original file path. Exclude the
+            // page's tracking parameters and thumbnail variations.
+            url.search = ''
+            url.hash = ''
+            original = url.toString()
+            break
+        } catch {
+            // Ignore malformed or unrelated anchors.
+        }
+    }
+    if (!original) return null
+    const description = firstMeta(html, ['og:description', 'twitter:description', 'description'])
+    return {
+        title: pageTitle(html) || filename.replace(/_/g, ' '),
+        description,
+        textContent: description,
+        author: firstMeta(html, ['author', 'article:author']) || undefined,
+        publishedAt: firstMeta(html, ['article:published_time', 'date', 'pubdate']) || undefined,
+        siteName: firstMeta(html, ['og:site_name', 'application-name']) || 'Wikimedia Commons',
+        platform: 'generic',
+        documentType: 'gallery',
+        images: [{ index: 1, url: original, downloadUrl: original }],
+        videos: [],
+    }
+}
+
+function pexelsPhotoId(base: URL): string | null {
+    if (!['pexels.com', 'www.pexels.com'].includes(base.hostname.toLowerCase())) return null
+    const match = base.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?photo\/(?:[^/]*-)?(\d+)\/?$/i)
+    return match?.[1] || null
+}
+
+/** A Pexels photo page contains recommendations for many other photos.
+ * Retain only explicitly exposed assets in the requested photo's CDN folder.
+ * Prefer the unmodified original URL if present; otherwise keep the first
+ * proven rendition instead of inventing an unadvertised source URL. */
+export function selectPexelsPhotoSource(sourceUrl: string, candidates: string[]): string | null {
+    let base: URL
+    try { base = new URL(sourceUrl) } catch { return null }
+    const id = pexelsPhotoId(base)
+    if (!id) return null
+    let rendition: string | null = null
+    for (const candidate of candidates) {
+        try {
+            const image = new URL(candidate)
+            if (image.protocol !== 'https:' || image.hostname !== 'images.pexels.com'
+                || image.port || image.username || image.password) continue
+            const path = image.pathname.match(/^\/photos\/(\d+)\/([^/]+\.(?:avif|bmp|gif|jpe?g|png|webp))$/i)
+            if (!path || path[1] !== id || /[/\\]/.test(decodeURIComponent(path[2]!))) continue
+            image.hash = ''
+            if (!image.search) return image.toString()
+            rendition ||= image.toString()
+        } catch {
+            // Ignore unrelated and malformed candidate URLs.
+        }
+    }
+    return rendition
+}
+
+function extractGutenbergBook(base: URL, html: string): ParsedWebDocument | null {
+    const fragment = extractGutenbergBookFragment(base.toString(), html)
+    if (!fragment) return null
+    const textContent = cleanText(fragment.replace(/<(?:script|style|noscript)\b[^>]*>[\s\S]*?<\/(?:script|style|noscript)>/gi, ''))
+    if (textContent.length < 20) return null
+    const images: string[] = []
+    extractElementMedia(fragment, base, images, new Set(), [], new Set())
+    return {
+        title: pageTitle(html) || firstMeta(html, ['dc.title']) || base.hostname,
+        description: firstMeta(html, ['og:description', 'description']) || textContent.slice(0, 1200),
+        textContent,
+        author: firstMeta(html, ['dc.creator', 'author']) || undefined,
+        siteName: firstMeta(html, ['og:site_name']) || 'Project Gutenberg',
+        platform: 'generic',
+        documentType: 'article',
+        images: images.map((url, index) => ({ index: index + 1, url, downloadUrl: url })),
+        videos: [],
+    }
+}
+
+function imgurGalleryId(base: URL): string | null {
+    if (!['imgur.com', 'www.imgur.com'].includes(base.hostname.toLowerCase())) return null
+    const match = base.pathname.match(/^\/(?:gallery|a)\/(?:[^/]+-)?([a-zA-Z0-9]{5,15})\/?$/)
+    return match?.[1] || null
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown> : null
+}
+
+function stringValue(value: unknown): string {
+    return typeof value === 'string' ? cleanText(value) : ''
+}
+
+/** Imgur gallery/album markup contains page-wide covers and recommended posts.
+ * The public page's primary postDataJSON is the authoritative ordered gallery.
+ * Parse the escaped JSON string strictly (never evaluate code), require its
+ * current post ID, and expose only declared raster originals from the exact
+ * Imgur CDN. Video records cannot masquerade as images: a mixed or
+ * unverified gallery declines this image-only path so the normal media parser
+ * can handle it instead of silently dropping entries. */
+function extractImgurGallery(html: string, id: string): ParsedWebDocument | null {
+    const rasterMime: Record<string, RegExp> = {
+        'image/jpeg': /^jpe?g$/i, 'image/png': /^png$/i, 'image/gif': /^gif$/i,
+        'image/webp': /^webp$/i, 'image/avif': /^avif$/i, 'image/bmp': /^bmp$/i,
+    }
+    for (const script of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+        const raw = (script[1] || '').trim()
+        if (!raw || raw.length > 2_500_000) continue
+        const assignment = raw.match(/^window\.postDataJSON\s*=\s*("(?:\\.|[^"\\])*")\s*;?\s*$/)
+        if (!assignment) continue
+        let post: Record<string, unknown> | null
+        try { post = recordValue(JSON.parse(JSON.parse(assignment[1]!))) } catch { continue }
+        if (!post || post.id !== id || !Array.isArray(post.media) || post.privacy === 'private') continue
+        if (!post.media.length || post.media.length > MAX_IMAGES) return null
+        const images: UnifiedParseResultImage[] = []
+        const seen = new Set<string>()
+        const captions: string[] = []
+        for (const entry of post.media) {
+            const media = recordValue(entry)
+            if (!media || media.type !== 'image' || typeof media.id !== 'string' || typeof media.url !== 'string'
+                || !/^[a-zA-Z0-9]{5,15}$/.test(media.id)) return null
+            const mime = typeof media.mime_type === 'string' ? media.mime_type.toLowerCase() : ''
+            const extension = Object.prototype.hasOwnProperty.call(rasterMime, mime) ? rasterMime[mime] : undefined
+            if (!extension) return null
+            try {
+                const url = new URL(media.url)
+                const path = url.pathname.match(/^\/([a-zA-Z0-9]{5,15})\.([a-zA-Z0-9]{2,5})$/)
+                if (url.protocol !== 'https:' || url.hostname !== 'i.imgur.com' || url.port || url.username || url.password
+                    || !path || path[1] !== media.id || !extension.test(path[2]!)) return null
+                if (typeof media.ext === 'string' && !extension.test(media.ext.replace(/^\./, ''))) return null
+                if (seen.has(media.id)) continue
+                url.hash = ''
+                seen.add(media.id)
+                const source = url.toString()
+                images.push({ index: images.length + 1, url: source, downloadUrl: source })
+                const description = stringValue(recordValue(media.metadata)?.description)
+                if (description && !captions.includes(description)) captions.push(description)
+            } catch {
+                // Do not silently omit a malformed primary media entry.
+                return null
+            }
+        }
+        if (!images.length) return null
+        const description = stringValue(post.description)
+        const textContent = [...new Set([description, ...captions].filter(Boolean))].join('\n\n')
+        return {
+            title: stringValue(post.title) || pageTitle(html) || id,
+            description: description || captions[0] || '',
+            textContent,
+            author: stringValue(recordValue(post.account)?.username) || undefined,
+            publishedAt: stringValue(post.created_at) || undefined,
+            siteName: 'Imgur',
+            platform: 'generic',
+            documentType: 'gallery',
+            images,
+            videos: [],
+        }
+    }
+    return null
+}
+
+function threadsPostIdentity(url: URL): string | null {
+    const host = url.hostname.toLowerCase()
+    if (!['threads.com', 'www.threads.com', 'threads.net', 'www.threads.net'].includes(host)) return null
+    const match = url.pathname.match(/^\/@([^/]+)\/post\/([a-zA-Z0-9_-]+)\/?$/)
+    return match ? `${match[1]!.toLowerCase()}:${match[2]!}` : null
+}
+
+function isThreadsUiAsset(raw: string): boolean {
+    try {
+        const url = new URL(raw)
+        const host = url.hostname.toLowerCase()
+        return (host.startsWith('static.') && (hostMatches(host, 'cdninstagram.com') || hostMatches(host, 'fbcdn.net')))
+            || /(?:^|\/)rsrc\.php(?:\/|$)/i.test(url.pathname)
+            || url.pathname === '/' || /\.(?:css|js|mjs)(?:$|\/)/i.test(url.pathname)
+            || Boolean(threadsPostIdentity(url))
+            || TRACKING_ASSET_RE.test(raw)
+    } catch {
+        return true
+    }
+}
+
+/** A login/error/marketing shell is not the requested social post. Require
+ * explicit identity from canonical metadata or a matching post record, then
+ * collect only that post's caption and media. In particular, never scan
+ * page-wide UI assets or recommendations to manufacture a successful result. */
+function extractThreadsPost(base: URL, html: string, identity: string): ParsedWebDocument | null {
+    const samePost = (raw: unknown): boolean => {
+        if (typeof raw !== 'string') return false
+        try { return threadsPostIdentity(new URL(raw, base)) === identity } catch { return false }
+    }
+    const metadataIdentity = [...metaValues(html, 'og:url'), ...metaValues(html, 'twitter:url')].some(samePost)
+        || [...html.matchAll(/<link\b[^>]*>/gi)].some(tag => {
+            const attrs = attrMap(tag[0])
+            return attrs.rel?.toLowerCase() === 'canonical' && samePost(attrs.href)
+        })
+    const shortcode = identity.slice(identity.indexOf(':') + 1)
+    const images: string[] = []
+    const videos: string[] = []
+    const imageSeen = new Set<string>()
+    const videoSeen = new Set<string>()
+    let title = ''
+    let description = ''
+    let author = ''
+    let publishedAt = ''
+    let found = false
+    const queue: unknown[] = scriptJsonValues(html)
+    let visited = 0
+    while (queue.length && visited++ < MAX_JSON_NODES) {
+        const value = queue.pop()
+        if (Array.isArray(value)) {
+            for (const child of value) queue.push(child)
+            continue
+        }
+        const post = recordValue(value)
+        if (!post) continue
+        const username = stringValue(recordValue(post.user)?.username)
+        const requestedUser = identity.slice(0, identity.indexOf(':'))
+        const directId = (post.shortcode === shortcode || post.code === shortcode)
+            && (!username || username.toLowerCase() === requestedUser)
+        const targetRecord = directId || [post.permalink, post.url].some(samePost)
+        if (targetRecord) {
+            found = true
+            // A target object can itself include replies, related/recommended
+            // posts and profile avatars. Read only explicit primary media
+            // fields; never descend through the complete target record.
+            collectJsonData({
+                images: [post.image, post.images, post.image_versions2, post.display_url, post.thumbnail_url],
+                videos: [post.video, post.videos, post.video_url, post.video_versions],
+                media: [post.media, post.carousel_media],
+            }, base, images, imageSeen, videos, videoSeen)
+            const caption = recordValue(post.caption)
+            title ||= stringValue(post.title)
+            description ||= stringValue(caption?.text) || stringValue(post.text) || stringValue(post.description)
+            author ||= username
+            publishedAt ||= stringValue(post.created_at) || stringValue(post.published_at)
+            continue
+        }
+        for (const child of Object.values(post)) queue.push(child)
+    }
+    if (!metadataIdentity && !found) return null
+    if (metadataIdentity) {
+        // These OG URLs refer to the verified current post, unlike page-wide
+        // scripts, CSS, avatars and suggested posts in a discovery shell.
+        for (const key of ['og:image', 'twitter:image', 'twitter:image:src']) {
+            for (const raw of metaValues(html, key)) {
+                const url = absoluteHttpUrl(raw, base)
+                if (url && looksLikeImage(url, 'image')) uniquePush(images, imageSeen, url, MAX_IMAGES)
+            }
+        }
+        for (const key of ['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream']) {
+            for (const raw of metaValues(html, key)) {
+                const url = absoluteHttpUrl(raw, base)
+                if (url && looksLikeVideo(url, key)) uniquePush(videos, videoSeen, url, MAX_VIDEOS)
+            }
+        }
+        title ||= pageTitle(html)
+        description ||= firstMeta(html, ['og:description', 'twitter:description', 'description'])
+        author ||= firstMeta(html, ['author', 'article:author'])
+        publishedAt ||= firstMeta(html, ['article:published_time'])
+    }
+    const validImages = images.filter(url => !isThreadsUiAsset(url))
+    const validVideos = videos.filter(url => !isThreadsUiAsset(url) && VIDEO_EXT_RE.test(url))
+    const placeholder = /^(?:threads(?: by instagram)?|instagram|log in|sign in|sign up|join threads|登录|登入|请登录|無標題|无标题)$/i
+    if ((!found && placeholder.test(description.trim()))
+        || (!found && !validImages.length && !validVideos.length
+            && /^(?:say more with threads|join (?:the conversation on )?threads|welcome to threads|threads is (?:a|an) (?:app|platform|place)|log in (?:or sign up )?(?:to|for) threads|sign (?:in|up) (?:to|for) threads|create an account on threads)\b/i.test(description.trim()))) description = ''
+    if (!validImages.length && !validVideos.length && !description.trim()) return null
+    if (!title || placeholder.test(title.trim())) title = description.slice(0, 120) || 'Threads post'
+    return {
+        title,
+        description,
+        textContent: description,
+        author: author || undefined,
+        publishedAt: publishedAt || undefined,
+        siteName: 'Threads',
+        platform: 'threads',
+        documentType: 'post',
+        images: validImages.map((url, index) => ({ index: index + 1, url, downloadUrl: url })),
+        videos: validVideos.map((url, index) => ({
+            id: `threads-video-${index + 1}`,
+            title: `${title} · ${index + 1}`,
+            downloadVideoUrl: url, originDownloadVideoUrl: url,
+            downloadAudioUrl: null, originDownloadAudioUrl: null,
+            videoAudioMode: 'muxed',
+            mediaActions: { video: 'direct-download', audio: 'extract-audio' },
+        })),
+    }
+}
+
 export function extractWebDocumentFromHtml(sourceUrl: string, html: string): ParsedWebDocument | null {
     let base: URL
     try {
@@ -314,6 +640,19 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
     } catch {
         return null
     }
+
+    if (isPinterestSource(base)) return extractPinterestPin(base, html)
+    const threadsIdentity = threadsPostIdentity(base)
+    if (threadsIdentity) return extractThreadsPost(base, html, threadsIdentity)
+    if (['threads.com', 'www.threads.com', 'threads.net', 'www.threads.net'].includes(base.hostname.toLowerCase())) return null
+
+    const imgurId = imgurGalleryId(base)
+    if (imgurId) return extractImgurGallery(html, imgurId)
+
+    if (isGutenbergBookSource(sourceUrl)) return extractGutenbergBook(base, html)
+
+    const commonsFile = commonsRasterFileName(base)
+    if (commonsFile) return extractCommonsRasterFile(base, html, commonsFile)
 
     const images: string[] = []
     const videos: string[] = []
@@ -354,8 +693,23 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
     const articleText = classification.platform === 'wechat' ? wechatArticleText(html) : ''
     const textContent = articleText || description
 
+    if (pexelsPhotoId(base)) {
+        const photo = selectPexelsPhotoSource(base.toString(), images)
+        if (!photo) return null
+        return {
+            title, description, textContent, author, publishedAt,
+            siteName: siteName || 'Pexels',
+            platform: 'generic',
+            documentType: 'gallery',
+            images: [{ index: 1, url: photo, downloadUrl: photo }],
+            videos: [],
+        }
+    }
+
     const usefulImages = images.filter((url, index) => index === 0 || !TRACKING_ASSET_RE.test(url)).slice(0, MAX_IMAGES)
     const usefulVideos = videos.filter((url) => VIDEO_EXT_RE.test(url) || /(?:video|vod|media)/i.test(url)).slice(0, MAX_VIDEOS)
+
+    if (isTikTokPhotoPlaceholder(base.toString(), { title, desc: description, textContent, images: usefulImages })) return null
 
     // A post URL can contain either a gallery or a normal video. If the page
     // explicitly declares video and exposes no meaningful gallery, hand it back

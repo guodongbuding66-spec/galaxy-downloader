@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import type { PodcastEpisodeInfo, UnifiedParseResult, VideoQualityOption } from '@/lib/types';
+import { applePodcastSource, fetchAppleEpisodePage, fetchApplePodcastLookup, isOfficialAppleEpisode, type AppleLookupItem, type ApplePodcastSource } from '@/lib/apple-podcast';
 
 const USER_AGENT =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
@@ -56,31 +57,6 @@ type DailymotionMetadata = {
     duration?: number;
     posters?: Record<string, string>;
     qualities?: Record<string, DailymotionSource[]>;
-};
-
-type AppleLookupItem = {
-    wrapperType?: string;
-    kind?: string;
-    trackId?: number;
-    collectionId?: number;
-    trackName?: string;
-    collectionName?: string;
-    artistName?: string;
-    episodeUrl?: string;
-    trackTimeMillis?: number;
-    releaseDate?: string;
-    artworkUrl600?: string;
-    artworkUrl100?: string;
-};
-
-type AppleLookupPayload = {
-    results?: AppleLookupItem[];
-};
-
-type ApplePageEpisode = {
-    streamUrl: string;
-    title?: string;
-    cover?: string;
 };
 
 function noStoreJson(payload: UnifiedParseResult, status = 200) {
@@ -147,13 +123,6 @@ function extractDailymotionId(url: URL): string | null {
     if (hostname === 'dai.ly') return url.pathname.split('/').filter(Boolean)[0] || null;
     if (!hostname.endsWith('dailymotion.com')) return null;
     return url.pathname.match(/(?:video|embed\/video)\/([a-zA-Z0-9]+)/)?.[1] || null;
-}
-
-function extractApplePodcastIds(url: URL): { showId: string; episodeId: string | null } | null {
-    if (!/(^|\.)podcasts\.apple\.com$/i.test(url.hostname)) return null;
-    const match = url.pathname.match(/id(\d{5,})/i);
-    if (!match) return null;
-    return { showId: match[1], episodeId: url.searchParams.get('i') };
 }
 
 function decodeHtml(value: string): string {
@@ -396,14 +365,8 @@ async function parseDailymotion(sourceUrl: string, id: string): Promise<UnifiedP
     };
 }
 
-function isPodcastEpisode(item: AppleLookupItem): boolean {
-    return item.kind === 'podcast-episode'
-        || item.wrapperType === 'podcastEpisode'
-        || typeof item.episodeUrl === 'string';
-}
-
 function toPodcastEpisode(showId: string, item: AppleLookupItem): PodcastEpisodeInfo | null {
-    if (!isPodcastEpisode(item) || !item.trackId || !item.episodeUrl) return null;
+    if (!isOfficialAppleEpisode(item, showId) || !item.trackId) return null;
     const localAudio = localMediaUrl({ platform: 'apple_podcasts', showId, episodeId: item.trackId });
     return {
         id: String(item.trackId),
@@ -416,82 +379,14 @@ function toPodcastEpisode(showId: string, item: AppleLookupItem): PodcastEpisode
     };
 }
 
-function findFirstStringForKey(value: unknown, key: string): string | null {
-    if (!value || typeof value !== 'object') return null;
-    if (Array.isArray(value)) {
-        for (const item of value) {
-            const found = findFirstStringForKey(item, key);
-            if (found) return found;
-        }
-        return null;
-    }
-    const record = value as Record<string, unknown>;
-    const direct = record[key];
-    if (typeof direct === 'string' && direct.startsWith('http')) return direct;
-    for (const child of Object.values(record)) {
-        const found = findFirstStringForKey(child, key);
-        if (found) return found;
-    }
-    return null;
-}
-
-function metaContent(html: string, property: string): string | undefined {
-    const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const first = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'))?.[1];
-    const second = html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, 'i'))?.[1];
-    const value = first || second;
-    return value ? decodeHtml(value) : undefined;
-}
-
-async function fetchAppleEpisodeFromPage(sourceUrl: string): Promise<ApplePageEpisode | null> {
-    const response = await fetch(sourceUrl, { headers: HTML_HEADERS, redirect: 'follow', cache: 'no-store' });
-    if (!response.ok) return null;
-    const html = await response.text();
-    const scriptMatch = html.match(/<script[^>]+id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i);
-    if (scriptMatch?.[1]) {
-        try {
-            const payload = JSON.parse(scriptMatch[1]);
-            const streamUrl = findFirstStringForKey(payload, 'streamUrl');
-            if (streamUrl) {
-                return {
-                    streamUrl: decodeHtml(streamUrl),
-                    title: metaContent(html, 'og:title'),
-                    cover: metaContent(html, 'og:image'),
-                };
-            }
-        } catch {
-            // Apple changes the embedded payload periodically; regex fallback remains useful.
-        }
-    }
-    const rawStream = html.match(/["']streamUrl["']\s*:\s*["']([^"']+)["']/i)?.[1]
-        || html.match(/\\"streamUrl\\"\s*:\s*\\"([^"\\]+)\\"/i)?.[1];
-    if (!rawStream) return null;
-    return {
-        streamUrl: decodeHtml(rawStream),
-        title: metaContent(html, 'og:title'),
-        cover: metaContent(html, 'og:image'),
-    };
-}
-
-async function fetchAppleLookup(showId: string): Promise<AppleLookupPayload> {
-    const lookup = new URL('https://itunes.apple.com/lookup');
-    lookup.searchParams.set('id', showId);
-    lookup.searchParams.set('entity', 'podcastEpisode');
-    lookup.searchParams.set('limit', '200');
-    return fetchJson<AppleLookupPayload>(lookup.toString(), {
-        Accept: 'application/json,*/*',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'User-Agent': 'iTunes/12.13.2 (Windows; Microsoft Windows 10 x64) AppleWebKit/7606.3.2.30005.1',
-    });
-}
-
 async function parseApplePodcasts(
     sourceUrl: string,
-    showId: string,
-    requestedEpisodeId: string | null,
+    source: ApplePodcastSource,
+    signal: AbortSignal,
 ): Promise<UnifiedParseResult> {
+    const { showId, episodeId: requestedEpisodeId } = source;
     if (requestedEpisodeId) {
-        const pageEpisode = await fetchAppleEpisodeFromPage(sourceUrl);
+        const pageEpisode = await fetchAppleEpisodePage(source, { headers: HTML_HEADERS, signal });
         if (pageEpisode?.streamUrl) {
             const localAudio = localMediaUrl({
                 platform: 'apple_podcasts',
@@ -502,6 +397,7 @@ async function parseApplePodcasts(
                 success: true,
                 data: {
                     title: pageEpisode.title || `Apple Podcasts ${requestedEpisodeId}`,
+                    duration: pageEpisode.duration,
                     cover: pageEpisode.cover || null,
                     platform: 'apple_podcasts',
                     downloadAudioUrl: localAudio,
@@ -519,9 +415,13 @@ async function parseApplePodcasts(
         }
     }
 
-    const lookup = await fetchAppleLookup(showId);
+    const lookup = await fetchApplePodcastLookup(showId, { headers: {
+        Accept: 'application/json,*/*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'User-Agent': 'iTunes/12.13.2 (Windows; Microsoft Windows 10 x64) AppleWebKit/7606.3.2.30005.1',
+    }, signal });
     const items = Array.isArray(lookup.results) ? lookup.results : [];
-    const show = items.find((item) => !isPodcastEpisode(item));
+    const show = items.find((item) => item && !isOfficialAppleEpisode(item, showId) && (String(item.collectionId || item.trackId || '') === showId));
     const episodes = items
         .map((item) => toPodcastEpisode(showId, item))
         .filter((item): item is PodcastEpisodeInfo => Boolean(item));
@@ -552,6 +452,7 @@ async function parseApplePodcasts(
         };
     }
 
+    if (requestedEpisodeId) throw new Error('Requested Apple podcast episode not found');
     return {
         success: true,
         data: {
@@ -585,12 +486,12 @@ export async function GET(request: NextRequest) {
 
     const vimeoId = extractVimeoId(parsed);
     const dailymotionId = extractDailymotionId(parsed);
-    const appleIds = extractApplePodcastIds(parsed);
+    const appleIds = applePodcastSource(parsed);
 
     try {
         if (vimeoId) return noStoreJson(await parseVimeo(sourceUrl, vimeoId));
         if (dailymotionId) return noStoreJson(await parseDailymotion(sourceUrl, dailymotionId));
-        if (appleIds) return noStoreJson(await parseApplePodcasts(sourceUrl, appleIds.showId, appleIds.episodeId));
+        if (appleIds) return noStoreJson(await parseApplePodcasts(sourceUrl, appleIds, request.signal));
         return unsupported(sourceUrl);
     } catch (error) {
         const platform = vimeoId ? 'vimeo' : dailymotionId ? 'dailymotion' : appleIds ? 'apple_podcasts' : 'unknown';

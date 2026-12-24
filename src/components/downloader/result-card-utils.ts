@@ -1,3 +1,4 @@
+import { isMislabelledSharedImageDownload } from '@/lib/image-download-source';
 import { preferredRasterFormat } from '@/lib/image-source';
 import { downloadFile } from '@/lib/utils';
 
@@ -58,6 +59,7 @@ function buildImageProxyUrl(
 }
 
 export function resolveCoverSrc(coverUrl: string, sourceUrl?: string | null): string {
+    if (isMislabelledSharedImageDownload(coverUrl)) return '';
     if (shouldUseFrontendImageProxy(coverUrl)) {
         return buildImageProxyUrl(coverUrl, sourceUrl, 'preview');
     }
@@ -65,6 +67,7 @@ export function resolveCoverSrc(coverUrl: string, sourceUrl?: string | null): st
 }
 
 export function resolveImageSrc(imageUrl: string, sourceUrl?: string | null): string {
+    if (isMislabelledSharedImageDownload(imageUrl)) return '';
     if (shouldUseFrontendImageProxy(imageUrl)) {
         return buildImageProxyUrl(imageUrl, sourceUrl, 'preview');
     }
@@ -72,6 +75,7 @@ export function resolveImageSrc(imageUrl: string, sourceUrl?: string | null): st
 }
 
 export function resolveImageDownloadSrc(imageUrl: string, sourceUrl?: string | null): string {
+    if (isMislabelledSharedImageDownload(imageUrl)) return '';
     if (shouldUseFrontendImageProxy(imageUrl)) {
         return buildImageProxyUrl(imageUrl, sourceUrl, 'download');
     }
@@ -151,6 +155,7 @@ export async function fetchImageBlobCandidates(candidates: string[]): Promise<Re
     let lastError: unknown = null;
 
     for (const candidate of dedupeUrls(candidates)) {
+        if (isMislabelledSharedImageDownload(candidate)) continue;
         let response: Response;
         try {
             response = await fetch(candidate, { cache: 'no-store' });

@@ -1,4 +1,5 @@
 import type { SubtitleTrack, VideoQualityOption } from '@/lib/types';
+import { repairSharedImageEntry } from '@/lib/image-download-source';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -191,8 +192,12 @@ export function normalizeParserCapabilities<T extends UnknownRecord>(data: T): T
     const autoCaptions = normalizeSubtitleMap(data.automatic_captions ?? data.automaticCaptions, true);
     const subtitles = dedupeSubtitles([...existingSubtitles, ...captions, ...autoCaptions]);
 
+    const images = Array.isArray(data.images)
+        ? data.images.map(repairSharedImageEntry).filter((entry) => entry != null)
+        : undefined
     return {
         ...data,
+        ...(images ? { images } : {}),
         ...(qualityOptions?.length ? { qualityOptions } : {}),
         ...(subtitles.length ? { subtitles } : {}),
     };

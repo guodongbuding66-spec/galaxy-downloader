@@ -1,3 +1,4 @@
+import { repairSharedImageEntry, isMislabelledSharedImageDownload } from '@/lib/image-download-source'
 import type { UnifiedParseResult } from '@/lib/types'
 export type ContentData = NonNullable<UnifiedParseResult['data']>
 export type CollectionRow = { url: string; data?: ContentData; error?: string }
@@ -37,9 +38,9 @@ export function collectionAssetUrl(value: unknown): string | null {
   } catch { return null }
 }
 export function imageSources(data: ContentData): string[] {
-  const images = (data.images || []).map(x => typeof x === 'string' ? collectionAssetUrl(x) : collectionAssetUrl(x.downloadUrl) || collectionAssetUrl(x.url)).filter((x): x is string => Boolean(x))
+  const images = (data.images || []).map(repairSharedImageEntry).map(x => !x ? null : typeof x === 'string' ? collectionAssetUrl(x) : collectionAssetUrl(x.downloadUrl) || collectionAssetUrl(x.url)).filter((x): x is string => Boolean(x))
   // The cover may be a resized copy of the first gallery image.
-  const cover = collectionAssetUrl(data.cover)
+  const cover = isMislabelledSharedImageDownload(data.cover) ? null : collectionAssetUrl(data.cover)
   return [...new Set(images.length ? images : cover ? [cover] : [])]
 }
 export function collectionText(data: ContentData): string {

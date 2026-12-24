@@ -836,6 +836,7 @@
     "result": {
         "title": "解析結果",
         "downloadVideo": "動画をダウンロード",
+        "directFileFullOnly": "この元ファイルは全体のダウンロードのみ対応し、プレビューや再開には対応していません。",
         "browserDownloadVideo": "ブラウザ HLS ダウンロード",
         "mergeDownloadVideo": "完全な動画をダウンロード",
         "mergeDownloadVideoHint": "ダウンロード前に音声と動画を結合します。",

@@ -842,6 +842,7 @@
     "result": {
         "title": "Результат анализа",
         "downloadVideo": "Скачать видео",
+        "directFileFullOnly": "Исходный файл доступен только для полной загрузки, без предпросмотра и возобновления.",
         "browserDownloadVideo": "HLS в браузере",
         "mergeDownloadVideo": "Скачать полное видео",
         "mergeDownloadVideoHint": "Аудио и видео будут объединены перед началом загрузки.",
