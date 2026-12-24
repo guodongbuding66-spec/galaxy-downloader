@@ -10,7 +10,7 @@ type LayoutCopy = {
 
 export const IMAGE_LAYOUT_COPY: Record<Locale, LayoutCopy> = {
     en: {
-        dropHint:'Drop local image files here to add them. Choosing files replaces the list. Links and folders are not imported.',
+        dropHint:'Drop local image files here to add them. By default, choosing files replaces the list. Links and folders are not imported.',
         dropFilesOnly:'Drop local image files, not links or folders.',
         dropLimit:'The added files would exceed the 8-file or 48 MiB batch limit. Your existing list is unchanged.',
         queueTitle:'Files in conversion order', moveUp:'Move up', moveDown:'Move down', remove:'Remove',
@@ -24,7 +24,7 @@ export const IMAGE_LAYOUT_COPY: Record<Locale, LayoutCopy> = {
         coverTooSmall:'Too small to fill without enlargement. Choose fit entire image or allow enlargement.',
     },
     zh: {
-        dropHint:'将本地图片文件拖到这里追加；使用文件选择器会替换列表。不导入链接或文件夹。',
+        dropHint:'将本地图片文件拖到这里追加；文件选择器默认替换列表。不导入链接或文件夹。',
         dropFilesOnly:'请拖入本地图片文件，而非链接或文件夹。',
         dropLimit:'追加文件将超过每批 8 张或 48 MiB 上限，已选列表保持不变。',
         queueTitle:'转换顺序', moveUp:'上移', moveDown:'下移', remove:'移除', orderChanged:'已更新文件顺序。',
@@ -37,7 +37,7 @@ export const IMAGE_LAYOUT_COPY: Record<Locale, LayoutCopy> = {
         coverTooSmall:'原图过小，无法在不放大的情况下填满。请选择完整适配或允许放大。',
     },
     'zh-tw': {
-        dropHint:'將本機圖片檔案拖到這裡即可新增；使用檔案選擇器會取代清單。不匯入連結或資料夾。',
+        dropHint:'將本機圖片檔案拖到這裡即可新增；檔案選擇器預設取代清單。不匯入連結或資料夾。',
         dropFilesOnly:'請拖入本機圖片檔案，而非連結或資料夾。',
         dropLimit:'新增檔案將超過每批 8 張或 48 MiB 上限，已選清單維持不變。',
         queueTitle:'轉換順序', moveUp:'上移', moveDown:'下移', remove:'移除', orderChanged:'已更新檔案順序。',
@@ -50,7 +50,7 @@ export const IMAGE_LAYOUT_COPY: Record<Locale, LayoutCopy> = {
         coverTooSmall:'原圖過小，無法在不放大的情況下填滿。請選擇完整適配或允許放大。',
     },
     ja: {
-        dropHint:'ローカル画像ファイルをここにドロップして追加できます。ファイル選択では一覧が置き換わります。リンクやフォルダーは取り込みません。',
+        dropHint:'ローカル画像ファイルをここにドロップして追加できます。初期設定ではファイルを選択すると一覧が置き換わります。リンクやフォルダーは取り込みません。',
         dropFilesOnly:'リンクやフォルダーではなく、ローカル画像ファイルをドロップしてください。',
         dropLimit:'追加すると8ファイルまたは48 MiBの上限を超えます。既存の一覧は変更されていません。',
         queueTitle:'変換順序', moveUp:'上へ', moveDown:'下へ', remove:'削除', orderChanged:'ファイルの順序を更新しました。',
@@ -63,7 +63,7 @@ export const IMAGE_LAYOUT_COPY: Record<Locale, LayoutCopy> = {
         coverTooSmall:'拡大せずに埋めるには元画像が小さすぎます。全体を収めるか、拡大を許可してください。',
     },
     es: {
-        dropHint:'Suelta aquí archivos de imagen locales para añadirlos. Elegir archivos reemplaza la lista. No se importan vínculos ni carpetas.',
+        dropHint:'Suelta aquí archivos de imagen locales para añadirlos. De forma predeterminada, elegir archivos reemplaza la lista. No se importan vínculos ni carpetas.',
         dropFilesOnly:'Suelta archivos de imagen locales, no vínculos ni carpetas.',
         dropLimit:'Los archivos nuevos superarían el límite de 8 archivos o 48 MiB por lote. La lista actual no ha cambiado.',
         queueTitle:'Archivos en orden de conversión', moveUp:'Subir', moveDown:'Bajar', remove:'Quitar', orderChanged:'Orden de archivos actualizado.',
@@ -76,7 +76,7 @@ export const IMAGE_LAYOUT_COPY: Record<Locale, LayoutCopy> = {
         coverTooSmall:'La imagen es demasiado pequeña para llenar sin ampliación. Ajusta la imagen entera o permite ampliar.',
     },
     ru: {
-        dropHint:'Перетащите сюда локальные файлы изображений, чтобы добавить их. Выбор файлов заменяет список. Ссылки и папки не импортируются.',
+        dropHint:'Перетащите сюда локальные файлы изображений, чтобы добавить их. По умолчанию выбор файлов заменяет список. Ссылки и папки не импортируются.',
         dropFilesOnly:'Перетащите локальные файлы изображений, а не ссылки или папки.',
         dropLimit:'Добавление превысит предел 8 файлов или 48 МиБ. Текущий список не изменён.',
         queueTitle:'Файлы в порядке преобразования', moveUp:'Выше', moveDown:'Ниже', remove:'Удалить', orderChanged:'Порядок файлов обновлён.',

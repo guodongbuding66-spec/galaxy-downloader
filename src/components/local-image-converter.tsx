@@ -1,10 +1,13 @@
 'use client'
-import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent } from 'react'
 import { useAppLocale } from '@/i18n/client'
 import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
 import { IMAGE_TARGET_COPY } from '@/lib/image-target-copy'
-import { checkBatch, convertLocalImage, DEFAULT_IMAGE_QUALITY, DEFAULT_MINIMUM_TARGET_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, parseSizeTargetKiB, parseTargetMinimumQuality, type Failure, type ImageFormat, type ImageConversionOptions } from '@/lib/local-image-converter'
+import { IMAGE_QUEUE_COPY } from '@/lib/image-queue-copy'
+import { packImageOutputs, type ImageOutput } from '@/lib/local-image-zip'
+import { admitImages } from '@/lib/local-image-queue'
+import { convertLocalImage, DEFAULT_IMAGE_QUALITY, DEFAULT_MINIMUM_TARGET_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, parseSizeTargetKiB, parseTargetMinimumQuality, type Failure, type ImageFormat, type ImageConversionOptions } from '@/lib/local-image-converter'
 
 const subscribeReady = () => () => {}
 const clientReady = () => true
@@ -21,11 +24,29 @@ export function LocalImageConverter() {
     const c = IMAGE_COPY[locale]
     const l = IMAGE_LAYOUT_COPY[locale]
     const t = IMAGE_TARGET_COPY[locale]
+    const q = IMAGE_QUEUE_COPY[locale]
     const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady)
     const [files, setFiles] = useState<QueuedFile[]>([])
     const queue = useRef<QueuedFile[]>([])
     const nextId = useRef(0)
     const [queueMessage, setQueueMessage] = useState<''|'dropFilesOnly'|'dropLimit'|'orderChanged'>('')
+    const [appendPicker, setAppendPicker] = useState(false)
+    const [dragActive,setDragActive] = useState(false)
+    const [removedName,setRemovedName] = useState('')
+    const surface=useRef<HTMLElement>(null)
+    const inputRef=useRef<HTMLInputElement>(null)
+    const listRef=useRef<HTMLOListElement>(null)
+    const pendingFocus=useRef<{id:number;action:'up'|'down'|'remove'}|'picker'|null>(null)
+    useLayoutEffect(()=>{
+        const wanted=pendingFocus.current
+        if(!wanted)return
+        pendingFocus.current=null
+        if(wanted==='picker'){inputRef.current?.focus();return}
+        const row=listRef.current?.querySelector<HTMLElement>(`[data-queue-id="${wanted.id}"]`)
+        const preferred=row?.querySelector<HTMLButtonElement>(`[data-action="${wanted.action}"]:enabled`)
+        const target=preferred??row?.querySelector<HTMLButtonElement>('button:enabled')??inputRef.current
+        target?.focus()
+    },[files])
     const [format, setFormat] = useState<ImageFormat>('image/png')
     const [maximum, setMaximum] = useState('')
     const [quality, setQuality] = useState(DEFAULT_IMAGE_QUALITY)
@@ -45,8 +66,10 @@ export function LocalImageConverter() {
     const validTargetQuality = minimumQuality !== undefined && minimumQuality <= quality
     const validTarget = targetBytes === null || (targetBytes !== undefined && validTargetQuality)
     const [rows, setRows] = useState<Row[]>([])
-    const [status, setStatus] = useState<''|'working'|'ready'|'cancelled'|'batch'|'zipError'>('')
+    const [status, setStatus] = useState<''|'working'|'ready'|'cancelled'|'zipStopped'|'zipError'>('')
     const [zip, setZip] = useState('')
+    const [zipProgress,setZipProgress]=useState<number|null>(null)
+    const retryEntries=useRef<ImageOutput[]|null>(null)
     const [savePaused, setSavePaused] = useState(false)
     const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const task = useRef<AbortController | null>(null)
@@ -55,11 +78,27 @@ export function LocalImageConverter() {
     const clearOutputs = () => {
         for (const url of urls.current) URL.revokeObjectURL(url)
         urls.current.clear()
+        retryEntries.current=null;setZipProgress(null)
         setRows([]); setZip(''); setStatus('')
     }
     useEffect(() => {
         const held = urls.current
+        // Dropping a file on the surrounding page chrome can otherwise navigate
+        // away from an unsaved batch. Do not import files outside the workbench
+        // or interfere with ordinary text drags in other controls.
+        const outside=(event:globalThis.DragEvent)=>{
+            if(event.target instanceof Node&&surface.current?.contains(event.target))return
+            const transfer=event.dataTransfer
+            if(!transfer||!transfer.types.some(type=>type==='Files'||type==='text/uri-list'))return
+            event.preventDefault()
+            transfer.dropEffect='none'
+            setDragActive(false)
+        }
+        document.addEventListener('dragover',outside)
+        document.addEventListener('drop',outside)
         return () => {
+            document.removeEventListener('dragover',outside)
+            document.removeEventListener('drop',outside)
             task.current?.abort(); task.current = null
             if (saveTimer.current !== null) clearTimeout(saveTimer.current)
             saveTimer.current = null
@@ -85,31 +124,35 @@ export function LocalImageConverter() {
         clearOutputs()
         queue.current = next
         setFiles(next)
-        setQueueMessage('')
+        setQueueMessage('');setRemovedName('')
     }
-    const select = (next: File[]) => {
-        if (task.current) return
-        try { if (next.length) checkBatch(next); replaceQueue(next.map(file => ({id:nextId.current++,file}))) }
-        catch { replaceQueue([]); setStatus('batch') }
+    const select=(incoming:ArrayLike<File>,append:boolean)=>{
+        if(task.current)return
+        const decision=admitImages(queue.current.map(item=>item.file),incoming,append)
+        if(decision.state==='empty')return
+        if(decision.state!=='accepted'){setRemovedName('');setQueueMessage('dropLimit');return}
+        const added=decision.added.map(file=>({id:nextId.current++,file}))
+        replaceQueue(append?[...queue.current,...added]:added)
     }
     const dragOver = (event: DragEvent) => {
         // Prevent the browser navigating away on a dropped file or link.
         // Never dereference URL, text, HTML or other drag payloads.
         event.preventDefault()
-        event.dataTransfer.dropEffect = ready && !task.current && event.dataTransfer.types.includes('Files') ? 'copy' : 'none'
+        const active=ready && !task.current && event.dataTransfer.types.includes('Files')
+        event.dataTransfer.dropEffect=active?'copy':'none'
+        setDragActive(active)
     }
     const drop = (event: DragEvent) => {
-        event.preventDefault()
+        event.preventDefault();setDragActive(false)
         if (!ready || task.current) return
-        const dropped = Array.from(event.dataTransfer.files)
+        const dropped=event.dataTransfer.files
+        if(dropped.length + queue.current.length > IMAGE_LIMITS.files){setRemovedName('');setQueueMessage('dropLimit');return}
         // No directory recursion. Browser support for directory identification
         // varies; unidentified/non-raster files still fail static validation.
         const hasDirectory = Array.from(event.dataTransfer.items).some(item =>
             item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory)
-        if (!dropped.length || hasDirectory) { setQueueMessage('dropFilesOnly'); return }
-        try { checkBatch([...queue.current.map(item=>item.file), ...dropped]) }
-        catch { setQueueMessage('dropLimit'); return }
-        replaceQueue([...queue.current, ...dropped.map(file => ({id:nextId.current++,file}))])
+        if (!dropped.length || hasDirectory) { setRemovedName('');setQueueMessage('dropFilesOnly'); return }
+        select(dropped,true)
     }
     const move = (id: number, offset: -1|1) => {
         if (task.current) return
@@ -118,12 +161,34 @@ export function LocalImageConverter() {
         if (index < 0 || index+offset < 0 || index+offset >= next.length) return
         const removed = next.splice(index,1)
         next.splice(index+offset,0,removed[0]!)
+        pendingFocus.current={id,action:offset<0?'up':'down'}
         replaceQueue(next)
         setQueueMessage('orderChanged')
     }
     const remove = (id: number) => {
         if (task.current) return
-        replaceQueue(queue.current.filter(item=>item.id!==id))
+        const index=queue.current.findIndex(item=>item.id===id)
+        if(index<0)return
+        const name=queue.current[index]!.file.name
+        const next=queue.current.filter(item=>item.id!==id)
+        const nearest=next[Math.min(index,next.length-1)]
+        pendingFocus.current=nearest?{id:nearest.id,action:'remove'}:'picker'
+        replaceQueue(next);setRemovedName(name)
+    }
+    const buildZip=async(entries:ImageOutput[],signal:AbortSignal)=>{
+        retryEntries.current=entries
+        setZipProgress(0)
+        const blob=await packImageOutputs(entries,signal,setZipProgress)
+        signal.throwIfAborted();setZip(keep(blob));retryEntries.current=null
+    }
+    const retryZip=async()=>{
+        const entries=retryEntries.current
+        if(task.current||!entries)return
+        const controller=new AbortController()
+        task.current=controller;setStatus('working')
+        try{await buildZip(entries,controller.signal);setStatus('ready')}
+        catch{if(task.current===controller)setStatus(controller.signal.aborted?'zipStopped':'zipError')}
+        finally{if(task.current===controller){task.current=null;setZipProgress(null)}}
     }
     const start = async () => {
         if (task.current || !queue.current.length || !validSize || !validTarget) return
@@ -170,44 +235,45 @@ export function LocalImageConverter() {
             }
             if (entries.length > 1) {
                 zipped = true
-                const {default: JSZip} = await import('jszip')
-                signal.throwIfAborted()
-                const archive = new JSZip()
-                for (const e of entries) { signal.throwIfAborted(); archive.file(e.name, await e.blob.arrayBuffer()) }
-                const blob = await archive.generateAsync({type:'blob', compression:'STORE'})
-                signal.throwIfAborted()
-                setZip(keep(blob))
+                await buildZip(entries,signal)
             }
             setStatus('ready')
         } catch {
             // A stop invalidates all subsequent results; completed files remain downloadable.
-            if (task.current === controller) setStatus(signal.aborted ? 'cancelled' : zipped ? 'zipError' : 'cancelled')
+            if (task.current === controller) setStatus(signal.aborted ? (zipped?'zipStopped':'cancelled') : zipped?'zipError':'cancelled')
         } finally {
-            if (task.current === controller) task.current = null
+            if (task.current === controller) { task.current = null;setZipProgress(null) }
         }
     }
     const cls = 'rounded-md border px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
-    return <main id="main-content" className="mx-auto w-full max-w-2xl space-y-5 px-4 py-8" onDragOver={dragOver} onDrop={drop}>
+    return <main ref={surface} id="main-content" className="mx-auto w-full max-w-2xl space-y-5 px-4 py-8" onDragOver={dragOver} onDrop={drop}
+        onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setDragActive(false)}} onDragEnd={()=>setDragActive(false)}>
         <h1 className="text-2xl font-semibold">{c.title}</h1>
         <p className="text-sm text-muted-foreground">{c.intro}</p>
         <p className="text-xs text-muted-foreground">{c.limits}</p>
         <div className="grid min-w-0 gap-4 rounded-lg border bg-card p-4">
-            <div data-image-file-drop className="min-w-0 space-y-2 rounded-md border-2 border-dashed border-border p-3">
+            <div data-image-file-drop data-active={dragActive||undefined}
+                className={'min-w-0 space-y-2 rounded-md border-2 border-dashed p-3 '+(dragActive?'border-primary bg-muted':'border-border')}>
                 <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                    <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
+                    <input ref={inputRef} className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
                 </label>
-                <p id="image-file-drop-hint" className="break-words text-xs text-muted-foreground">{l.dropHint}</p>
+                <p id="image-file-drop-hint" className="break-words text-xs text-muted-foreground">{dragActive?q.active:l.dropHint}</p>
+                <label className="flex min-h-11 items-center gap-2 text-sm">
+                    <input data-image-append-picker type="checkbox" checked={appendPicker} disabled={!ready||busy} onChange={e=>setAppendPicker(e.target.checked)}/>
+                    {q.append}
+                </label>
             </div>
             {queueMessage && <p role={queueMessage === 'orderChanged' ? 'status' : 'alert'} className="text-xs text-muted-foreground">{l[queueMessage]}</p>}
+            {removedName&&<p role="status" className="break-all text-xs text-muted-foreground">{q.removed}: {removedName}</p>}
             {files.length > 0 && <section aria-label={l.queueTitle} className="min-w-0 space-y-1">
                 <p className="text-xs font-medium">{l.queueTitle} · {files.length}/{IMAGE_LIMITS.files}</p>
-                <ol data-image-file-queue className="min-w-0 divide-y rounded-md border px-2">
-                    {files.map(({id,file},index)=><li className="min-w-0 space-y-1 py-2 text-xs" key={id} data-image-queue-row>
+                <ol ref={listRef} data-image-file-queue className="min-w-0 divide-y rounded-md border px-2">
+                    {files.map(({id,file},index)=><li className="min-w-0 space-y-1 py-2 text-xs" key={id} data-image-queue-row data-queue-id={id}>
                         <div className="flex min-w-0 gap-2"><span className="shrink-0 tabular-nums">{index+1}.</span><span className="min-w-0 break-all" data-image-queue-name>{file.name}</span></div>
                         <div className="flex flex-wrap gap-1">
-                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" aria-label={l.moveUp+' · '+(index+1)+'. '+file.name} disabled={busy||index===0} onClick={()=>move(id,-1)}>{l.moveUp}</button>
-                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" aria-label={l.moveDown+' · '+(index+1)+'. '+file.name} disabled={busy||index===files.length-1} onClick={()=>move(id,1)}>{l.moveDown}</button>
-                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" aria-label={l.remove+' · '+(index+1)+'. '+file.name} disabled={busy} onClick={()=>remove(id)}>{l.remove}</button>
+                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" data-action="up" aria-label={l.moveUp+' · '+(index+1)+'. '+file.name} disabled={busy||index===0} onClick={()=>move(id,-1)}>{l.moveUp}</button>
+                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" data-action="down" aria-label={l.moveDown+' · '+(index+1)+'. '+file.name} disabled={busy||index===files.length-1} onClick={()=>move(id,1)}>{l.moveDown}</button>
+                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" data-action="remove" aria-label={l.remove+' · '+(index+1)+'. '+file.name} disabled={busy} onClick={()=>remove(id)}>{l.remove}</button>
                         </div>
                     </li>)}
                 </ol>
@@ -278,7 +344,12 @@ export function LocalImageConverter() {
             <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize || !validTarget} onClick={()=>void start()}>{c.start}</button>
             {busy && <button type="button" className={cls} onClick={()=>task.current?.abort()}>{c.stop}</button>}
         </div>
-        <p role="status" aria-live="polite" className="text-sm">{status && c[status]} {files.length > 0 && status && (status==='working'||status==='ready'||status==='cancelled') && rows.length + ' / ' + files.length}{rows.length > 0 && ' · '+c.ok+': '+rows.filter(r=>r.url).length+' · '+c.failed+': '+rows.filter(r=>r.error).length}</p>
+        <p role="status" aria-live="polite" className="text-sm">{zipProgress!==null?q.packing:(status==='zipStopped'?c.cancelled:status&&c[status])} {files.length > 0 && status && (status==='working'||status==='ready'||status==='cancelled'||status==='zipStopped') && rows.length + ' / ' + files.length}{rows.length > 0 && ' · '+c.ok+': '+rows.filter(r=>r.url).length+' · '+c.failed+': '+rows.filter(r=>r.error).length}</p>
+        {zipProgress!==null&&<div className="flex items-center gap-2 text-sm">
+            <progress data-image-zip-progress aria-label={q.packing} className="min-w-0 flex-1 accent-primary" max={100} value={zipProgress}/>
+            <span aria-hidden="true" className="tabular-nums">{zipProgress}%</span>
+        </div>}
+        {(status==='zipStopped'||status==='zipError')&&<button type="button" data-image-zip-retry className={cls} onClick={()=>void retryZip()}>{q.retry}</button>}
         {rows.length > 0 && <ul className="divide-y rounded-md border px-3">{rows.map((r,i)=><li key={i} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
             <span className="min-w-0 break-all">{r.source}{r.error ?
                 ' · '+(r.error==='coverTooSmall'?l.coverTooSmall:r.error==='targetUnmet'?t.targetUnmet:c[r.error])+(r.detail?' · '+r.detail:'')

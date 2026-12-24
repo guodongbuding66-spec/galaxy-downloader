@@ -31,11 +31,13 @@ import {
 } from '@/lib/local-engine-batch-options'
 import {
   getLocalEngineBridgeStatus,
+  LocalEngineBridgeSubmissionError,
   submitLocalEngineBatchInput,
   type LocalEngineBatchSubmissionResult,
   type LocalEngineBridgeStatus,
 } from '@/lib/local-engine-bridge'
 
+import { batchReceiptCopy } from './batch-receipt-copy'
 import { BatchDownloadPlanControls } from './BatchDownloadPlanControls'
 import { LocalEngineAdvancedControls } from './LocalEngineAdvancedControls'
 import { BatchWorkbenchResultPanel } from './BatchWorkbenchResultPanel'
@@ -169,6 +171,7 @@ function submitCopyFor(pathname: string | null): SubmitCopy {
 export function BatchWorkbench() {
   const pathname = usePathname()
   const copy = copyFor(pathname)
+  const receiptCopy = batchReceiptCopy(pathname)
   const submitCopy = submitCopyFor(pathname)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [open, setOpen] = useState(false)
@@ -179,6 +182,11 @@ export function BatchWorkbench() {
   const [checkingBridge, setCheckingBridge] = useState(false)
   const [inputError, setInputError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const inFlight = useRef(false)
+  const inputEdit = useRef(0)
+  const [guardedInput, setGuardedInput] = useState<string | null>(null)
+  const [repeatConfirmed, setRepeatConfirmed] = useState(false)
+  const repeatGuard = guardedInput !== null && guardedInput === input
   const [submissionError, setSubmissionError] = useState('')
   const [submissionResult, setSubmissionResult] = useState<LocalEngineBatchSubmissionResult | null>(null)
   const [planOptions, setPlanOptions] = useState(() => createDefaultLocalEngineBatchPlanOptions())
@@ -213,26 +221,35 @@ export function BatchWorkbench() {
   }, [open])
 
   const handlePaste = async () => {
+    if (inFlight.current) return
+    const edit = ++inputEdit.current
     try {
       const text = await navigator.clipboard.readText()
+      if (edit !== inputEdit.current) return
+      setRepeatConfirmed(false)
       setInput(text)
       setFileName('')
       setInputError('')
       setSubmissionResult(null)
       setSubmissionError('')
     } catch (error) {
+      if (edit !== inputEdit.current) return
       toast.error(copy.paste, { description: error instanceof Error ? error.message : String(error) })
     }
   }
 
   const handleFile = async (file: File | undefined) => {
-    if (!file) return
+    if (!file || inFlight.current) return
+    const edit = ++inputEdit.current
+    if (fileInputRef.current) fileInputRef.current.value = ''
     if (file.size > BATCH_WORKBENCH_MAX_FILE_BYTES) {
       setInputError(copy.fileTooLarge)
       return
     }
     try {
       const text = await file.text()
+      if (edit !== inputEdit.current) return
+      setRepeatConfirmed(false)
       if (text.length > BATCH_WORKBENCH_MAX_INPUT_CHARS) {
         setInputError(copy.tooManyChars)
         return
@@ -244,14 +261,15 @@ export function BatchWorkbench() {
       setSubmissionError('')
       toast.success(copy.imported.replace('{name}', file.name))
     } catch {
-      setInputError(copy.fileReadFailed)
-    } finally {
-      if (fileInputRef.current) fileInputRef.current.value = ''
+      if (edit === inputEdit.current) setInputError(copy.fileReadFailed)
     }
   }
 
   const handleSubmitBatch = async () => {
-    if (!canContinue || !bridge?.batchDownloadReady || queueFull || submitting) return
+    if (!canContinue || !bridge?.batchDownloadReady || queueFull || inputError || inFlight.current || (repeatGuard && !repeatConfirmed)) return
+    inFlight.current = true
+    ++inputEdit.current
+    setRepeatConfirmed(false)
     setSubmitting(true)
     setSubmissionError('')
     setSubmissionResult(null)
@@ -266,16 +284,27 @@ export function BatchWorkbench() {
         ),
       })
       setSubmissionResult(result)
+      if (result.stoppedCode === 'ENGINE_HANDOFF_TIMEOUT' || result.stoppedCode === 'INTERNAL_ERROR') {
+        setGuardedInput(input)
+        setSubmissionError(receiptCopy.uncertain)
+      }
       if (result.acceptedCount > 0) {
+        setGuardedInput(input)
         toast.success(submitCopy.sent, { description: `${result.acceptedCount}/${result.inputCount}` })
       } else {
         toast.error(submitCopy.noneAccepted, { description: result.code })
       }
       await refreshBridge()
     } catch (error) {
-      setSubmissionError(error instanceof Error ? error.message : String(error))
+      if (error instanceof LocalEngineBridgeSubmissionError && error.code === 'BATCH_RECEIPT_UNKNOWN') {
+        setGuardedInput(input)
+        setSubmissionError(receiptCopy.uncertain)
+      } else {
+        setSubmissionError(error instanceof Error ? error.message : String(error))
+      }
       await refreshBridge()
     } finally {
+      inFlight.current = false
       setSubmitting(false)
     }
   }
@@ -338,7 +367,10 @@ export function BatchWorkbench() {
             <Textarea
               id="batch-workbench-input"
               value={input}
+              disabled={submitting}
               onChange={(event) => {
+                ++inputEdit.current
+                setRepeatConfirmed(false)
                 setInput(event.target.value)
                 setFileName('')
                 setInputError('')
@@ -355,7 +387,9 @@ export function BatchWorkbench() {
               <span>{copy.format}</span>
               <Select
                 value={format}
+                disabled={submitting}
                 onValueChange={(value) => {
+                  setRepeatConfirmed(false)
                   setFormat(value as BatchWorkbenchFormat)
                   setSubmissionResult(null)
                   setSubmissionError('')
@@ -373,6 +407,7 @@ export function BatchWorkbench() {
             </label>
 
             <input
+              disabled={submitting}
               ref={fileInputRef}
               type="file"
               accept=".txt,.csv,text/plain,text/csv"
@@ -380,11 +415,11 @@ export function BatchWorkbench() {
               onChange={(event) => void handleFile(event.target.files?.[0])}
             />
             <div className="grid grid-cols-2 gap-1.5">
-              <Button type="button" variant="outline" size="sm" onClick={() => void handlePaste()}>
+              <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => void handlePaste()}>
                 <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
                 {copy.paste}
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}>
+              <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => fileInputRef.current?.click()}>
                 <FileUp className="h-4 w-4" aria-hidden="true" />
                 {copy.importFile}
               </Button>
@@ -394,8 +429,10 @@ export function BatchWorkbench() {
               variant="ghost"
               size="sm"
               className="w-full text-muted-foreground"
-              disabled={!input && !fileName}
+              disabled={submitting || (!input && !fileName)}
               onClick={() => {
+                ++inputEdit.current
+                setRepeatConfirmed(false)
                 setInput('')
                 setFileName('')
                 setInputError('')
@@ -447,6 +484,7 @@ export function BatchWorkbench() {
           value={planOptions}
           disabled={submitting}
           onChange={(next) => {
+            setRepeatConfirmed(false)
             setPlanOptions(next)
             setSubmissionResult(null)
             setSubmissionError('')
@@ -458,19 +496,26 @@ export function BatchWorkbench() {
           aria2Ready={Boolean(bridge?.aria2Ready)}
           disabled={submitting}
           onChange={(next) => {
+            setRepeatConfirmed(false)
             setAdvancedOptions(next)
             setSubmissionResult(null)
             setSubmissionError('')
           }}
         />
 
+        {repeatGuard && !submitting ? (
+          <label className="mt-3 flex items-start gap-2 text-xs">
+            <input type="checkbox" className="mt-0.5" checked={repeatConfirmed} onChange={e => setRepeatConfirmed(e.target.checked)} />
+            <span>{receiptCopy.repeat}</span>
+          </label>
+        ) : null}
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <p className="min-w-0 text-[10px] leading-4 text-muted-foreground">{submitCopy.hint}</p>
           <Button
             type="button"
             size="sm"
             className="shrink-0 sm:min-w-56"
-            disabled={!canContinue || !bridge?.batchDownloadReady || queueFull || submitting || Boolean(inputError || limitError)}
+            disabled={!canContinue || !bridge?.batchDownloadReady || queueFull || submitting || (repeatGuard && !repeatConfirmed) || Boolean(inputError || limitError)}
             onClick={() => void handleSubmitBatch()}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}

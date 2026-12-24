@@ -163,11 +163,12 @@ export class LocalEngineBridgeSubmissionError extends Error {
   }
 }
 
-type SubmissionMessageCode = 'QUEUE_FULL' | 'ENGINE_BUSY' | 'ENGINE_SHUTTING_DOWN' | 'ENGINE_HANDOFF_TIMEOUT' | 'NO_PAUSABLE_JOB' | 'RESUME_JOB_NOT_FOUND' | 'RESUME_JOB_ACTIVE' | 'RESUME_CONTROL_UNAVAILABLE' | 'BATCH_CONTROL_UNAVAILABLE'
+type SubmissionMessageCode = 'CONTROL_RECEIPT_UNKNOWN' | 'QUEUE_FULL' | 'ENGINE_BUSY' | 'ENGINE_SHUTTING_DOWN' | 'ENGINE_HANDOFF_TIMEOUT' | 'NO_PAUSABLE_JOB' | 'RESUME_JOB_NOT_FOUND' | 'RESUME_JOB_ACTIVE' | 'RESUME_CONTROL_UNAVAILABLE' | 'BATCH_CONTROL_UNAVAILABLE'
 type SubmissionMessages = Partial<Record<SubmissionMessageCode, string>>
 
 const SUBMISSION_MESSAGES: Record<string, SubmissionMessages> = {
   zh: {
+    CONTROL_RECEIPT_UNKNOWN: '未收到可靠回执。操作可能已生效，请先核对本地引擎状态，不要直接再次执行。',
     QUEUE_FULL: '本地下载队列已满，请等待前面的任务完成后再试。',
     ENGINE_BUSY: '本地引擎正在处理另一个任务，请稍后重试或升级到支持下载队列的版本。',
     ENGINE_SHUTTING_DOWN: 'Galaxy Local Engine 正在退出，请重新启动本地引擎后再提交任务。',
@@ -179,6 +180,7 @@ const SUBMISSION_MESSAGES: Record<string, SubmissionMessages> = {
     BATCH_CONTROL_UNAVAILABLE: '当前本地引擎不支持批量下载，请升级 Galaxy Local Engine 后重试。',
   },
   'zh-tw': {
+    CONTROL_RECEIPT_UNKNOWN: '未收到可靠回執。操作可能已生效，請先確認本機引擎狀態，不要直接再次執行。',
     QUEUE_FULL: '本機下載佇列已滿，請等待前面的工作完成後再試。',
     ENGINE_BUSY: '本機引擎正在處理另一個工作，請稍後重試或升級至支援下載佇列的版本。',
     ENGINE_SHUTTING_DOWN: 'Galaxy Local Engine 正在結束，請重新啟動本機引擎後再提交工作。',
@@ -190,6 +192,7 @@ const SUBMISSION_MESSAGES: Record<string, SubmissionMessages> = {
     BATCH_CONTROL_UNAVAILABLE: '目前的本機引擎不支援批次下載，請更新版本。',
   },
   ja: {
+    CONTROL_RECEIPT_UNKNOWN: '操作結果を確認できません。すでに処理された可能性があるため、再実行前にローカルエンジンの状態を確認してください。',
     QUEUE_FULL: 'ローカルのダウンロード待ちが上限です。前の処理が完了してから再試行してください。',
     ENGINE_BUSY: 'ローカルエンジンは別の処理を実行中です。後で再試行するか、キュー対応版へ更新してください。',
     ENGINE_SHUTTING_DOWN: 'Galaxy Local Engine は終了中です。再起動してからもう一度送信してください。',
@@ -201,6 +204,7 @@ const SUBMISSION_MESSAGES: Record<string, SubmissionMessages> = {
     BATCH_CONTROL_UNAVAILABLE: 'このローカルエンジンは一括ダウンロードに対応していません。アップデートしてください。',
   },
   es: {
+    CONTROL_RECEIPT_UNKNOWN: 'No se confirmó el resultado. La acción puede haberse aplicado. Comprueba el motor local antes de repetirla.',
     QUEUE_FULL: 'La cola de descargas local está llena. Espera a que termine una tarea e inténtalo de nuevo.',
     ENGINE_BUSY: 'El motor local está procesando otra tarea. Inténtalo más tarde o actualiza a una versión con cola.',
     ENGINE_SHUTTING_DOWN: 'Galaxy Local Engine se está cerrando. Reinícialo antes de enviar otra tarea.',
@@ -212,6 +216,7 @@ const SUBMISSION_MESSAGES: Record<string, SubmissionMessages> = {
     BATCH_CONTROL_UNAVAILABLE: 'Esta versión del motor local no admite descargas por lotes. Actualízala.',
   },
   ru: {
+    CONTROL_RECEIPT_UNKNOWN: 'Подтверждение не получено. Действие могло выполниться. Проверьте состояние локального движка, прежде чем повторять его.',
     QUEUE_FULL: 'Локальная очередь загрузок заполнена. Дождитесь завершения одной из задач и повторите попытку.',
     ENGINE_BUSY: 'Локальный движок занят другой задачей. Повторите позже или обновите версию с поддержкой очереди.',
     ENGINE_SHUTTING_DOWN: 'Galaxy Local Engine завершает работу. Перезапустите его и отправьте задачу снова.',
@@ -223,6 +228,7 @@ const SUBMISSION_MESSAGES: Record<string, SubmissionMessages> = {
     BATCH_CONTROL_UNAVAILABLE: 'Эта версия локального движка не поддерживает пакетные загрузки. Обновите её.',
   },
   en: {
+    CONTROL_RECEIPT_UNKNOWN: 'No reliable confirmation. The action may already have taken effect. Check the local engine before repeating it.',
     QUEUE_FULL: 'The local download queue is full. Wait for a queued job to finish and try again.',
     ENGINE_BUSY: 'The local engine is processing another job. Retry later or upgrade to a queue-capable version.',
     ENGINE_SHUTTING_DOWN: 'Galaxy Local Engine is shutting down. Restart it before submitting another job.',
@@ -320,11 +326,13 @@ async function bridgeFetch(
   path: string,
   init?: RequestInit,
   timeoutMs = LOCAL_ENGINE_REQUEST_TIMEOUT_MS,
+  allowAddressFallback = true,
 ): Promise<Response> {
   let lastError: unknown = null
   const callerSignal = init?.signal
 
-  for (const baseUrl of candidateBaseUrls()) {
+  const addresses = candidateBaseUrls()
+  for (const baseUrl of allowAddressFallback ? addresses : addresses.slice(0, 1)) {
     callerSignal?.throwIfAborted()
     const controller = new AbortController()
     const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs)
@@ -428,11 +436,7 @@ function compactBatchText(value: unknown): string {
 }
 
 function batchCount(value: unknown, maximum: number): number | null {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return null
-  const rounded = Math.floor(numeric)
-  if (rounded < 0 || rounded > maximum) return null
-  return rounded
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : null
 }
 
 export function normalizeLocalEngineBatchSubmissionResult(
@@ -460,8 +464,8 @@ export function normalizeLocalEngineBatchSubmissionResult(
   }
 
   const issues: LocalEngineBatchIssue[] = []
-  if (!Array.isArray(payload.issues)) return null
-  for (const raw of payload.issues.slice(0, MAX_VISIBLE_BATCH_ISSUES)) {
+  if (!Array.isArray(payload.issues) || payload.issues.length !== inputIssueCount) return null
+  for (const raw of payload.issues) {
     if (!raw || typeof raw !== 'object') return null
     const issue = raw as Record<string, unknown>
     const row = batchCount(issue.row, MAX_VISIBLE_BATCH_ISSUES + 1)
@@ -472,14 +476,17 @@ export function normalizeLocalEngineBatchSubmissionResult(
   }
 
   const outcomes: LocalEngineBatchOutcome[] = []
-  if (!Array.isArray(payload.outcomes)) return null
-  for (const raw of payload.outcomes.slice(0, MAX_VISIBLE_BATCH_OUTCOMES)) {
+  const attemptedRows = new Set<number>()
+  if (!Array.isArray(payload.outcomes) || payload.outcomes.length !== attemptedCount) return null
+  for (const raw of payload.outcomes) {
     if (!raw || typeof raw !== 'object') return null
     const outcome = raw as Record<string, unknown>
     const row = batchCount(outcome.row, MAX_VISIBLE_BATCH_ISSUES + 1)
     const status = batchCount(outcome.status, 599)
     const outcomeCode = compactBatchText(outcome.code)
     if (row === null || row <= 0 || status === null || status < 100 || !outcomeCode || typeof outcome.accepted !== 'boolean') return null
+    if (attemptedRows.has(row) || (outcome.accepted ? status < 200 || status >= 300 : status < 400)) return null
+    attemptedRows.add(row)
     outcomes.push({ row, accepted: outcome.accepted, status, code: outcomeCode })
   }
 
@@ -498,10 +505,24 @@ export function normalizeLocalEngineBatchSubmissionResult(
     || typedRejectedCount !== outcomes.filter((item) => !item.accepted).length
     || typedAcceptedCount + typedRejectedCount !== typedAttemptedCount
     || typedAttemptedCount + typedRemainingCount !== typedInputCount
-    || typedStartedCount + typedQueuedCount > typedAcceptedCount
+    || typedStartedCount !== outcomes.filter(item => item.accepted && item.code === 'ACCEPTED').length
+    || typedQueuedCount !== outcomes.filter(item => item.accepted && item.code === 'QUEUED').length
   ) return null
 
   const stoppedText = compactBatchText(payload.stoppedCode)
+  const last = outcomes.at(-1)
+  if ((stoppedText && (!last || last.accepted || last.code !== stoppedText)) || (typedRemainingCount && !stoppedText)) return null
+
+  // Match the existing Python bridge contract. Conflicting counters, HTTP
+  // status and outcomes cannot establish whether a user may safely resubmit.
+  if (typedAcceptedCount > 0) {
+    const partial = typedInputIssueCount > 0 || typedRejectedCount > 0 || typedRemainingCount > 0 || Boolean(stoppedText)
+    if (!payload.ok || httpStatus !== 202 || code !== (partial ? 'BATCH_PARTIAL' : 'BATCH_ACCEPTED')) return null
+  } else {
+    const expectedCode = stoppedText ? 'BATCH_STOPPED' : typedInputCount ? 'BATCH_REJECTED' : typedInputIssueCount ? 'BATCH_INVALID_INPUT' : 'BATCH_EMPTY'
+    const expectedStatus = stoppedText ? last?.status : 400
+    if (payload.ok || code !== expectedCode || httpStatus !== expectedStatus) return null
+  }
   return {
     ok: payload.ok,
     httpStatus,
@@ -729,11 +750,22 @@ export async function parseWithLocalEngine(sourceUrl: string, signal?: AbortSign
 }
 
 async function postBridgeAction(path: string, body?: unknown, timeoutMs = 2500): Promise<Response> {
-  return bridgeFetch(path, {
-    method: 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }, timeoutMs)
+  // An address change must be negotiated by a read, never by sending
+  // another state-changing request whose first result may have been lost.
+  if (!preferredBridgeBaseUrl && !await getLocalEngineBridgeStatus()) {
+    throw new Error(lastBridgeDiagnostic || 'Local Engine is unavailable')
+  }
+  try {
+    return await bridgeFetch(path, {
+      method: 'POST',
+      redirect: 'error',
+      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }, timeoutMs, false)
+  } catch {
+    const code = 'CONTROL_RECEIPT_UNKNOWN'
+    throw new LocalEngineBridgeSubmissionError(localizeLocalEngineSubmissionMessage(code, SUBMISSION_MESSAGES.en[code]!), code, 0)
+  }
 }
 
 async function parseStructuredActionResponse(
@@ -777,15 +809,21 @@ export async function submitLocalEngineBatchInput(
     )
   }
 
-  const response = await postBridgeAction(
-    '/batch/download',
-    {
-      input: request.input,
-      format,
-      options: request.options || {},
-    },
-    LOCAL_ENGINE_BATCH_REQUEST_TIMEOUT_MS,
+  // Status negotiation above may try both names of the same loopback service.
+  // This POST cannot: even after a lost reply the first request may have
+  // admitted jobs. Redirects must not silently replay it either.
+  const unknownReceipt = () => new LocalEngineBridgeSubmissionError(
+    'No reliable batch receipt. Check the local queue before submitting again.',
+    'BATCH_RECEIPT_UNKNOWN', 0,
   )
+  let response: Response
+  try {
+    response = await postBridgeAction('/batch/download', {
+      input: request.input, format, options: request.options || {},
+    }, LOCAL_ENGINE_BATCH_REQUEST_TIMEOUT_MS)
+  } catch {
+    throw unknownReceipt()
+  }
 
   let rawPayload: unknown = null
   try {
@@ -795,6 +833,9 @@ export async function submitLocalEngineBatchInput(
   }
   const normalized = normalizeLocalEngineBatchSubmissionResult(rawPayload, response.status)
   if (normalized) return normalized
+  const receiptShaped = rawPayload !== null && typeof rawPayload === 'object' &&
+    ('outcomes' in rawPayload || 'acceptedCount' in rawPayload || 'attemptedCount' in rawPayload)
+  if (receiptShaped || response.ok || (response.status >= 500 && response.status !== 501)) throw unknownReceipt()
 
   let code: LocalEngineSubmissionCode = response.status === 404
     ? 'BATCH_CONTROL_UNAVAILABLE'

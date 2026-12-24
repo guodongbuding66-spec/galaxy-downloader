@@ -28,9 +28,9 @@ const NAV_COPY: Record<string, { skip: string; tools: string; engine: string }> 
     zh: { skip: '跳到主要内容', tools: '工具', engine: '本地引擎' },
     'zh-tw': { skip: '跳到主要內容', tools: '工具', engine: '本機引擎' },
     en: { skip: 'Skip to main content', tools: 'Tools', engine: 'Local Engine' },
-    ja: { skip: 'メインコンテンツへ移動', tools: 'ツール', engine: 'Local Engine' },
-    es: { skip: 'Saltar al contenido principal', tools: 'Herramientas', engine: 'Local Engine' },
-    ru: { skip: 'Перейти к основному содержимому', tools: 'Инструменты', engine: 'Local Engine' },
+    ja: { skip: 'メインコンテンツへ移動', tools: 'ツール', engine: 'ローカルエンジン' },
+    es: { skip: 'Saltar al contenido principal', tools: 'Herramientas', engine: 'Motor local' },
+    ru: { skip: 'Перейти к основному содержимому', tools: 'Инструменты', engine: 'Локальный движок' },
 }
 
 export function AppTopBar({
