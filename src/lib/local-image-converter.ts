@@ -4,9 +4,9 @@ import { decodeStaticGif, paintStaticGif, GifDecodeError, GIF_DECODE_BUDGET_MS }
 export const FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'] as const
 export type ImageFormat = (typeof FORMATS)[number]
 export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
-export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings' | 'complex' | 'coverTooSmall' | 'targetUnmet'
+export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings' | 'complex' | 'coverTooSmall'
 export class ImageConversionError extends Error {
-    constructor(readonly reason: Failure, readonly smallestTestedBytes?: number) { super(reason) }
+    constructor(readonly reason: Failure) { super(reason) }
 }
 function fail(reason: Failure): never { throw new ImageConversionError(reason) }
 export function checkBatch(files: readonly Pick<File, 'size'>[]) {
@@ -28,80 +28,13 @@ export function parseMaximumSide(input: string): number | null | undefined {
     return Number.isSafeInteger(value) && value >= 1 && value <= IMAGE_LIMITS.side ? value : undefined
 }
 export const DEFAULT_IMAGE_QUALITY = 92
-export const DEFAULT_MINIMUM_TARGET_QUALITY = 60
-export const MAX_TARGET_ENCODINGS = 9
 export type ExactImageLayout = {
     width: number
     height: number
     mode: 'contain' | 'cover'
     allowUpscale: boolean
 }
-export type ImageSizeTarget = { maximumBytes: number; minimumQuality: number }
-export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout; target?: ImageSizeTarget }
-
-/** A blank size target preserves single-encode behavior. KiB is binary (1024 bytes). */
-export function parseSizeTargetKiB(input: string): number | null | undefined {
-    const text = input.trim()
-    if (!text) return null
-    if (!/^[0-9]+$/.test(text)) return undefined
-    const value = Number(text)
-    return Number.isSafeInteger(value) && value >= 1 && value <= IMAGE_LIMITS.batchBytes / 1024 ? value * 1024 : undefined
-}
-export function parseTargetMinimumQuality(input: string): number | undefined {
-    const text = input.trim()
-    if (!/^[0-9]+$/.test(text)) return undefined
-    const value = Number(text)
-    return Number.isSafeInteger(value) && value >= 1 && value <= 100 ? value : undefined
-}
-function validateSizeTarget(target: ImageSizeTarget, quality: number) {
-    if (!Number.isSafeInteger(quality) || quality < 1 || quality > 100 ||
-        !Number.isSafeInteger(target.minimumQuality) || target.minimumQuality < 1 || target.minimumQuality > quality ||
-        !Number.isSafeInteger(target.maximumBytes) || target.maximumBytes < 1 || target.maximumBytes > IMAGE_LIMITS.batchBytes) fail('settings')
-}
-
-/**
- * Encode at the requested maximum quality first. If it is too large, try the
- * quality floor and refine a verified passing candidate using bounded binary
- * search. Encoder byte counts are not guaranteed monotonic: report the best
- * passing candidate actually tested, not a proof of optimality or impossibility.
- * Keep only the passing candidate and current trial, never an array of blobs.
- */
-export async function fitLossyImageSize(
-    encode: (quality: number) => Promise<Blob>,
-    maximumQuality: number,
-    target: ImageSizeTarget,
-    signal: AbortSignal,
-): Promise<{blob: Blob; quality: number; attempts: number}> {
-    validateSizeTarget(target, maximumQuality)
-    let attempts = 0, smallest = Infinity
-    const trial = async (quality: number) => {
-        signal.throwIfAborted()
-        const blob = await encode(quality)
-        signal.throwIfAborted()
-        if (!blob.size) fail('output')
-        ++attempts
-        smallest = Math.min(smallest, blob.size)
-        return {blob,quality}
-    }
-    {
-        const upper = await trial(maximumQuality)
-        if (upper.blob.size <= target.maximumBytes) return {...upper,attempts}
-    }
-    if (target.minimumQuality === maximumQuality) throw new ImageConversionError('targetUnmet',smallest)
-    let best = await trial(target.minimumQuality)
-    if (best.blob.size > target.maximumBytes) throw new ImageConversionError('targetUnmet',smallest)
-    let lo = target.minimumQuality + 1, hi = maximumQuality - 1
-    while (lo <= hi && attempts < MAX_TARGET_ENCODINGS) {
-        const quality = Math.floor((lo + hi) / 2)
-        const candidate = await trial(quality)
-        if (candidate.blob.size <= target.maximumBytes) {
-            best = candidate
-            lo = quality + 1
-        } else hi = quality - 1
-    }
-    signal.throwIfAborted()
-    return {...best,attempts}
-}
+export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout }
 
 /** Both dimensions are required and output allocation has the same pixel cap as input. */
 export function parseExactImageSize(width: string, height: string) {
@@ -361,10 +294,6 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     options: ImageConversionOptions = {maximumSide: null, quality: DEFAULT_IMAGE_QUALITY}) {
     signal.throwIfAborted()
     if (!FORMATS.includes(format) || !Number.isSafeInteger(options.quality) || options.quality < 1 || options.quality > 100) fail('settings')
-    if (options.target) {
-        if (format !== 'image/jpeg' && format !== 'image/webp') fail('settings')
-        validateSizeTarget(options.target,options.quality)
-    }
     // Reject invalid/conflicting size options before touching the source file.
     if (options.exact) {
         if (options.maximumSide !== null) fail('settings')
@@ -417,25 +346,15 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         } else ctx.drawImage(source, 0, 0, size.width, size.height)
         // The validated GIF source is no longer needed during output encoding.
         if (gifCanvas) gifCanvas.width=gifCanvas.height=0
-        const encodeAt = async (quality: number) => {
-            signal.throwIfAborted()
-            const blob = await new Promise<Blob | null>(resolve =>
-                canvas.toBlob(resolve, format, format === 'image/png' ? undefined : quality / 100))
-            signal.throwIfAborted()
-            // A browser may substitute PNG for an unsupported encoder. Do
-            // not treat its byte size as an eligible JPEG or WebP trial.
-            if (!blob || !blob.size || blob.type !== format) fail('output')
-            return blob
-        }
-        const fitted = options.target ? await fitLossyImageSize(encodeAt,options.quality,options.target,signal) : undefined
-        const blob = fitted?.blob ?? (format === 'image/bmp' ? await encodeBmp24(ctx, size.width, size.height, signal) : await encodeAt(options.quality))
+        const blob = format === 'image/bmp' ? await encodeBmp24(ctx, size.width, size.height, signal) :
+            await new Promise<Blob | null>(resolve =>
+                canvas.toBlob(resolve, format, format === 'image/png' ? undefined : options.quality / 100))
         signal.throwIfAborted()
         // Unsupported encoders can silently substitute PNG. Never mislabel that file.
         if (!blob || !blob.size || blob.type !== format || blob.size > IMAGE_LIMITS.batchBytes) fail('output')
-        if (options.target && blob.size > options.target.maximumBytes) throw new ImageConversionError('targetUnmet',blob.size)
         if (sniffRasterType(new Uint8Array(await blob.slice(0, 64).arrayBuffer())) !== format) fail('output')
         signal.throwIfAborted()
-        return { blob, ...size, ...(fitted ? {qualityUsed:fitted.quality} : {}) }
+        return { blob, ...size }
     } catch(error) {
         if (error instanceof GifDecodeError) fail(error.reason)
         throw error

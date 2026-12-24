@@ -1,8 +1,7 @@
 import { decodeDocumentEntities, documentHttpUrl, documentSrcset, escapeDocumentMarkdownLiteral } from './document-source-url'
-import { layoutDocumentTable, type TableCellInput, type TableRowGroup } from './document-table-layout'
 
 export type PublicDocumentBody={text:string;markdown:string;images:string[]}
-type BodyNode={tag:string;attributes:Record<string,string>;children:(BodyNode|string)[];start:number;end?:number;tableUncertain?:boolean}
+type BodyNode={tag:string;attributes:Record<string,string>;children:(BodyNode|string)[];start:number;end?:number}
 type Frame={tag:string;hidden:boolean;gateHidden:boolean;node?:BodyNode;closedDetails?:boolean;summarySeen?:boolean}
 type StaticMetadata={summary:string;title:string;author?:string;publishedAt?:string;siteName?:string;images:string[];mediaDeclared:boolean;videoUrls:string[];typedVideoUrls:string[];productVideoUrls:string[]}
 type StaticScan=StaticMetadata&{root:BodyNode|null}
@@ -11,7 +10,7 @@ const VOID=new Set(['area','base','br','col','embed','hr','img','input','link','
 const RAW=new Set(['script','style','textarea','title','iframe','xmp','noembed','noframes','noscript'])
 const EXCLUDED=new Set(['head','script','style','noscript','template','nav','aside','footer','form','dialog','iframe','object','embed','audio','video','svg','canvas','button','input','select','textarea','option','map'])
 const HIDDEN_CLASS=new Set(['hidden','d-none','sr-only','visually-hidden','screen-reader-only','screen-reader-text','is-hidden','u-hidden','invisible'])
-const BLOCK=new Set(['main','article','section','div','p','header','figure','figcaption','address','details','summary','dl','dt','dd','caption','tr','td','th','thead','tbody','tfoot'])
+const BLOCK=new Set(['main','article','section','div','p','header','figure','figcaption','address','details','summary','dl','dt','dd','tr','td','th','thead','tbody','tfoot'])
 const MAX_NODES=24000
 const MAX_TEXT=250000
 const MAX_TOKEN_COUNT=250000
@@ -158,13 +157,6 @@ function semanticRoot(html:string,base:URL):StaticScan|'restricted'|null{
                 p=close.lastIndex;continue
             }
             const invisible=Boolean(parent?.hidden||collapsed||hidden(tag.name,tag.attributes))
-            // A hidden structural cell/row may still affect table coordinates
-            // (e.g. visibility:hidden or a span crossing a concealed row).
-            // Keep only visible text in such tables, not an invented grid.
-            if(invisible&&['td','th','tr','thead','tbody','tfoot','colgroup','col'].includes(tag.name)){
-                const table=stack.findLast(frame=>frame.tag==='table')?.node
-                if(table)table.tableUncertain=true
-            }
             // Only genuine meta tags outside inert/hidden subtrees can be
             // used as a summary or announced cover; JSON and script strings
             // are not static public text or evidence of a visible image.
@@ -247,18 +239,7 @@ function prefixMarkdown(value:string,prefix:string):string{
     const lines=value.trim().split('\n')
     // An image must remain a standalone line even in a heading/list/quote.
     // This is the exact format recognized by the offline archive rebinder.
-    // Generated table HTML also has to remain a block: a list/heading
-    // prefix on its first tag would break Markdown's raw-table parsing.
-    let table=false
-    const first=lines.findIndex(line=>{
-        const value=line.trim()
-        if(value==='<table>'){table=true;return false}
-        if(value==='</table>'){table=false;return false}
-        // Generated GFM rows are also stand-alone blocks. Source literal
-        // pipe chars are escaped, so these are not arbitrary source text.
-        const gfmRow=value.startsWith('| ')&&value.endsWith(' |')
-        return !table&&!gfmRow&&Boolean(value)&&!value.startsWith('![')
-    })
+    const first=lines.findIndex(line=>line.trim()&&!line.trim().startsWith('!['))
     if(first>=0&&prefix)lines[first]=prefix+lines[first]
     return lines.join('\n')
 }
@@ -272,49 +253,7 @@ function renderBody(root:BodyNode,base:URL):PublicDocumentBody|'restricted'|null
         return {text,md}
     }
     const nested=(node:BodyNode,tag:string):boolean=>node.children.some(child=>typeof child!=='string'&&(child.tag===tag||nested(child,tag)))
-    const tableModel=(node:BodyNode):Render|null=>{
-        // Unlike optional cell/row endings, a table closing boundary is
-        // required. An implicitly popped/unfinished table cannot establish
-        // a trustworthy grid. Preserve visible text instead.
-        if(node.tableUncertain||node.end===undefined)return null
-        const groups:TableRowGroup[]=[]
-        let caption='',hasCaption=false
-        const directElements=(parent:BodyNode,allowed:string[]):BodyNode[]|null=>{
-            if(parent.children.some(child=>typeof child==='string'?Boolean(child.trim()):!allowed.includes(child.tag)))return null
-            return parent.children.filter((child):child is BodyNode=>typeof child!=='string')
-        }
-        const rowInput=(row:BodyNode):TableCellInput[]|null=>{
-            const cells=directElements(row,['td','th'])
-            // Unclosed/implied source cell endings can create nested cells in
-            // this conservative scanner. Do not misread them as one column.
-            if(!cells||cells.some(cell=>['td','th','tr','thead','tbody','tfoot'].some(tag=>nested(cell,tag))))return null
-            return cells.map(cell=>({text:clean(join(cell.children).text),header:cell.tag==='th',
-                rowspan:cell.attributes.rowspan,colspan:cell.attributes.colspan,scope:cell.attributes.scope?.trim().toLowerCase()}))
-        }
-        const children=directElements(node,['caption','colgroup','col','tr','thead','tbody','tfoot'])
-        if(!children)return null
-        for(const child of children){
-            if(child.tag==='caption'){
-                if(hasCaption||['td','th','tr'].some(tag=>nested(child,tag)))return null
-                hasCaption=true;caption=clean(join(child.children).text);continue
-            }
-            if(child.tag==='col'||child.tag==='colgroup'){
-                if(child.tag==='colgroup'&&!directElements(child,['col']))return null
-                continue
-            }
-            if(child.tag==='tr'){
-                const row=rowInput(child);if(!row)return null
-                const previous=groups.at(-1)
-                if(previous?.tag==='direct')previous.rows.push(row)
-                else groups.push({tag:'direct',rows:[row]})
-                continue
-            }
-            const rows=directElements(child,['tr']);if(!rows)return null
-            const parsed=rows.map(rowInput);if(parsed.some(row=>!row))return null
-            groups.push({tag:child.tag as 'thead'|'tbody'|'tfoot',rows:parsed as TableCellInput[][]})
-        }
-        return layoutDocumentTable(groups,caption)
-    }
+    const tableRows=(node:BodyNode):BodyNode[]=>node.children.flatMap(child=>typeof child==='string'?[]:child.tag==='tr'?[child]:child.tag==='table'?[]:tableRows(child))
     function render(node:BodyNode|string,list=''):Render{
         if(typeof node==='string'){
             const text=decodeDocumentEntities(node).replace(/\s+/gu,' ')
@@ -335,8 +274,14 @@ function renderBody(root:BodyNode,base:URL):PublicDocumentBody|'restricted'|null
             return {text:'\n',md:'\n\n!['+alt+'](<'+url+'>)\n\n'}
         }
         if(node.tag==='table'&&!nested(node,'img')&&!nested(node,'table')){
-            const table=tableModel(node)
-            if(table){meaningfulBlocks++;return blank(table)}
+            const rows=tableRows(node).map(row=>row.children.filter((c):c is BodyNode=>typeof c!=='string'&&['td','th'].includes(c.tag)))
+            if(rows.length&&rows.every(row=>row.length&&row.length<=32&&row.every(c=>(!c.attributes.colspan||c.attributes.colspan==='1')&&(!c.attributes.rowspan||c.attributes.rowspan==='1')))){
+                const cells=rows.map(row=>row.map(cell=>clean(join(cell.children).text).replace(/\n/g,' ')))
+                const width=Math.max(...cells.map(row=>row.length))
+                const mdRows=cells.map(row=>'| '+[...row,...Array(width-row.length).fill('')].map(literal).join(' | ')+' |')
+                meaningfulBlocks++
+                return blank({text:cells.map(row=>row.join(' | ')).join('\n'),md:[mdRows[0],'| '+Array(width).fill('---').join(' | ')+' |',...mdRows.slice(1)].join('\n')})
+            }
         }
         const children=join(node.children,node.tag==='ol'?'ol':node.tag==='ul'?'ul':list)
         const text=clean(children.text)
@@ -349,8 +294,8 @@ function renderBody(root:BodyNode,base:URL):PublicDocumentBody|'restricted'|null
             const prefix=node.tag==='blockquote'?'> ':node.tag==='li'?(list==='ol'?'1. ':'- '):''
             return blank({text:text?prefix+text:'',md:prefixMarkdown(children.md,prefix)})
         }
-        if((node.tag==='strong'||node.tag==='b')&&!nested(node,'img')&&!nested(node,'table'))return {text:children.text,md:'**'+children.md+'**'}
-        if((node.tag==='em'||node.tag==='i')&&!nested(node,'img')&&!nested(node,'table'))return {text:children.text,md:'*'+children.md+'*'}
+        if((node.tag==='strong'||node.tag==='b')&&!nested(node,'img'))return {text:children.text,md:'**'+children.md+'**'}
+        if((node.tag==='em'||node.tag==='i')&&!nested(node,'img'))return {text:children.text,md:'*'+children.md+'*'}
         if(node.tag==='table'||node.tag==='ul'||node.tag==='ol'||BLOCK.has(node.tag))return blank(children)
         // Non-allowlisted tags never survive; only their visible text/children.
         return children
