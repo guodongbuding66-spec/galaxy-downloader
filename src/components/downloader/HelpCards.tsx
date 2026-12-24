@@ -3,13 +3,16 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PlayCircle, Globe, Link } from 'lucide-react';
 import type { Dictionary } from '@/lib/i18n/types';
-import { PlatformSupportGrid } from './PlatformSupportGrid';
+import { PlatformDirectory } from './PlatformDirectory';
+import { useAppLocale } from '@/i18n/client';
+import { getPlatformDirectoryCopy } from '@/lib/platform-directory-copy';
 
 interface HelpCardsProps {
     dict: Dictionary;
 }
 
 export function HelpCards({ dict }: HelpCardsProps) {
+    const locale = useAppLocale();
     return (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 lg:flex lg:flex-col lg:space-y-4">
             {/* 快速入门指南 */}
@@ -40,11 +43,11 @@ export function HelpCards({ dict }: HelpCardsProps) {
                 <CardHeader className="p-4">
                     <CardTitle className="flex items-center gap-2 text-base">
                         <Globe className="h-4 w-4 text-primary" />
-                        {dict.guide.platformSupport.title}
+                        {getPlatformDirectoryCopy(locale).title}
                     </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3 p-4">
-                    <PlatformSupportGrid dict={dict} />
+                    <PlatformDirectory />
 
                     {/* 音频提取说明 */}
                     {dict.guide.platformSupport.audioTip && (

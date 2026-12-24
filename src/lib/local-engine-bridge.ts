@@ -1,3 +1,4 @@
+import { isTerminalParseCode } from '@/lib/parse-access-policy'
 import {
   LOCAL_ENGINE_REQUIRED_VERSION,
   type LocalEngineAdvancedOptions,
@@ -628,6 +629,7 @@ function browserCookieDatabaseFailure(detail: string): boolean {
 }
 
 export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedParseResult | null> {
+  let authorizationRequired = false
   try {
     const status = await getLocalEngineBridgeStatus()
     if (!status) return null
@@ -650,9 +652,10 @@ export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedPa
     const publicDetail = parseFailureDetail(publicAttempt.payload, publicAttempt.response)
     if (publicCode !== 'AUTH_REQUIRED') {
       lastBridgeDiagnostic = publicDetail
-      return null
+      return isTerminalParseCode(publicCode) ? publicAttempt.payload : null
     }
 
+    authorizationRequired = true
     const browsers = parseBrowserCandidates()
     let lastAuthDetail = publicDetail
     let cookieFailureSeen = false
@@ -675,15 +678,29 @@ export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedPa
       if (code === 'AUTH_REQUIRED') continue
 
       lastBridgeDiagnostic = detail
-      return null
+      if (isTerminalParseCode(code) && payload) return payload
+      // The anonymous request had explicitly required authorization. A
+      // subsequent ordinary local failure does not grant access elsewhere.
+      return { success: false, code: 'AUTH_REQUIRED', status: 401, error: detail }
     }
 
     lastBridgeDiagnostic = cookieFailureSeen
       ? '该内容需要登录状态，但当前可用浏览器的登录 Cookie 无法安全读取。请在一个浏览器中登录目标平台；如该浏览器正在占用 Cookie 数据库，可完全退出后重试。'
       : lastAuthDetail
-    return null
+    // Existing local authorization attempts have finished. Preserve their
+    // final structured denial so the website cannot retry an unrelated
+    // remote backend as an access-control workaround.
+    return {
+      success: false,
+      code: cookieFailureSeen ? 'BROWSER_COOKIE_UNAVAILABLE' : 'AUTH_REQUIRED',
+      status: cookieFailureSeen ? 409 : 401,
+      error: lastBridgeDiagnostic,
+    }
   } catch (error) {
     lastBridgeDiagnostic = localNetworkHelp(errorText(error))
+    if (authorizationRequired) {
+      return { success: false, code: 'AUTH_REQUIRED', status: 401, error: lastBridgeDiagnostic }
+    }
     return null
   }
 }

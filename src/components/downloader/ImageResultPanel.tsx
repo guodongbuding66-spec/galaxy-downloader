@@ -1,5 +1,6 @@
 import type { AudioExtractTask } from '@/components/audio-tool/types';
 import type { UnifiedParseResult } from '@/lib/types';
+import { declaredRasterType } from '@/lib/raster-image-file';
 
 import { DocumentTextActions } from './DocumentTextActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
@@ -34,6 +35,9 @@ export function ImageResultPanel({
         coverUrl: result.cover,
     });
     const downloadImages = resolveResultDownloadImages(displayImages,result.images);
+    const exactRasterType = result.directFile && displayImages.length === 1
+        && displayImages[0] === result.url && downloadImages[0] === result.url
+        ? declaredRasterType(result.directFile.contentType) : null;
     const documentText = result.textContent || result.desc || '';
     const embeddedVideos = result.videos || [];
 
@@ -96,6 +100,7 @@ export function ImageResultPanel({
                                 author={result.author}
                                 publishedAt={result.publishedAt}
                                 sourceUrl={result.url}
+                                exactRasterType={exactRasterType}
                             />
                         ) : null}
                         {embeddedVideos.length > 0 ? (

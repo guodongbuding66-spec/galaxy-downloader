@@ -33,7 +33,7 @@ export default async function HomePage({
                 }
                 rightRail={
                     <div className="min-w-0 space-y-3">
-                        <PlatformGuideCard dict={dict} />
+                        <PlatformGuideCard locale={locale} />
                         <div className="grid gap-3">
                             <ViewportSideRailAd slot="1341604736" showOn="desktop" minHeight={90} />
                             <ViewportSideRailAd slot="6380909506" showOn="desktop" minHeight={90} />

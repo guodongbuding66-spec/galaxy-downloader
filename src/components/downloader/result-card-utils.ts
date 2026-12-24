@@ -1,5 +1,6 @@
 import { isMislabelledSharedImageDownload } from '@/lib/image-download-source';
 import { preferredRasterFormat } from '@/lib/image-source';
+import { declaredRasterType, MAX_RASTER_BYTES, RASTER_SNIFF_BYTES, rasterExtension, sniffRasterType } from '@/lib/raster-image-file';
 import { downloadFile } from '@/lib/utils';
 
 import { shouldUseFrontendImageProxy } from './result-card-visibility';
@@ -31,6 +32,16 @@ export class ImageRelayLimitError extends Error {
     }
 }
 
+export function exactRasterLimitMessage(locale: string): string {
+    const language = locale.toLowerCase();
+    if (language.startsWith('zh-tw') || language.startsWith('zh-hant')) return '原始檔案超過 32 MiB 線上中繼上限；未轉換檔案格式。';
+    if (language.startsWith('zh')) return '原始文件超过 32 MiB 在线中转上限；未转换文件格式。';
+    if (language.startsWith('ja')) return '元ファイルがオンライン中継の上限（32 MiB）を超えています。形式は変換していません。';
+    if (language.startsWith('es')) return 'El archivo original supera el límite de 32 MiB de la transferencia en línea. No se ha convertido el formato.';
+    if (language.startsWith('ru')) return 'Исходный файл превышает лимит онлайн-прокси 32 МиБ. Преобразование формата не выполнялось.';
+    return 'The original file exceeds the 32 MiB online relay limit. No format conversion was performed.';
+}
+
 export function replaceTemplate(template: string, token: string, value: string): string {
     return template.replace(token, value);
 }
@@ -53,6 +64,9 @@ function buildImageProxyUrl(
 ): string {
     const params = new URLSearchParams({ url: imageUrl });
     if (mode === 'download') params.set('mode', 'download');
+    // When the user pasted the image file itself, relay that exact URL rather
+    // than applying a photo-gallery CDN resolution rewrite.
+    if (sourceUrl && imageUrl === sourceUrl) params.set('exact', '1');
     const referer = sourceOrigin(sourceUrl);
     if (referer) params.set('source', referer);
     return `/api/proxy-image?${params.toString()}`;
@@ -60,7 +74,7 @@ function buildImageProxyUrl(
 
 export function resolveCoverSrc(coverUrl: string, sourceUrl?: string | null): string {
     if (isMislabelledSharedImageDownload(coverUrl)) return '';
-    if (shouldUseFrontendImageProxy(coverUrl)) {
+    if ((sourceUrl && coverUrl === sourceUrl) || shouldUseFrontendImageProxy(coverUrl)) {
         return buildImageProxyUrl(coverUrl, sourceUrl, 'preview');
     }
     return coverUrl;
@@ -68,7 +82,7 @@ export function resolveCoverSrc(coverUrl: string, sourceUrl?: string | null): st
 
 export function resolveImageSrc(imageUrl: string, sourceUrl?: string | null): string {
     if (isMislabelledSharedImageDownload(imageUrl)) return '';
-    if (shouldUseFrontendImageProxy(imageUrl)) {
+    if ((sourceUrl && imageUrl === sourceUrl) || shouldUseFrontendImageProxy(imageUrl)) {
         return buildImageProxyUrl(imageUrl, sourceUrl, 'preview');
     }
     return imageUrl;
@@ -76,7 +90,7 @@ export function resolveImageSrc(imageUrl: string, sourceUrl?: string | null): st
 
 export function resolveImageDownloadSrc(imageUrl: string, sourceUrl?: string | null): string {
     if (isMislabelledSharedImageDownload(imageUrl)) return '';
-    if (shouldUseFrontendImageProxy(imageUrl)) {
+    if ((sourceUrl && imageUrl === sourceUrl) || shouldUseFrontendImageProxy(imageUrl)) {
         return buildImageProxyUrl(imageUrl, sourceUrl, 'download');
     }
     return imageUrl;
@@ -251,8 +265,21 @@ function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number)
  * WebP/AVIF are converted only as a final compatibility fallback after the
  * download proxy has first asked the CDN for the original/JPEG/PNG response.
  */
-export async function prepareImageDownloadBlob(blob: Blob, originalUrl: string): Promise<PreparedImageDownload> {
+export async function prepareImageDownloadBlob(blob: Blob, originalUrl: string, exactContentType?: string | null): Promise<PreparedImageDownload> {
     const contentType = blob.type.split(';')[0]?.trim().toLowerCase() || '';
+    if (exactContentType) {
+        if (blob.size > MAX_RASTER_BYTES) throw new ImageRelayLimitError();
+        const expected = declaredRasterType(exactContentType);
+        const actual = declaredRasterType(contentType);
+        const extension = actual && rasterExtension(actual);
+        if (!expected || !actual || actual !== expected || !extension
+            || sniffRasterType(new Uint8Array(await blob.slice(0, RASTER_SNIFF_BYTES).arrayBuffer())) !== actual) {
+            throw new Error('Direct image no longer matches the verified original file type');
+        }
+        // Direct files are not gallery compatibility exports. Never decode
+        // into a canvas, flatten animation, strip metadata or change bytes.
+        return { blob, extension, converted: false };
+    }
     if (contentType !== 'image/webp' && contentType !== 'image/avif') {
         return {
             blob,

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+import { isSafePublicHttpUrl } from '@/lib/public-url';
 import type { PodcastEpisodeInfo, UnifiedParseResult, VideoQualityOption } from '@/lib/types';
 import { applePodcastSource, fetchAppleEpisodePage, fetchApplePodcastLookup, isOfficialAppleEpisode, type AppleLookupItem, type ApplePodcastSource } from '@/lib/apple-podcast';
 
@@ -92,7 +93,7 @@ function upstreamFailure(sourceUrl: string, platform: string, error: unknown) {
 function parseUrl(raw: string): URL | null {
     try {
         const url = new URL(raw);
-        return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+        return isSafePublicHttpUrl(url) ? url : null;
     } catch {
         return null;
     }
@@ -121,7 +122,7 @@ function extractVimeoId(url: URL): string | null {
 function extractDailymotionId(url: URL): string | null {
     const hostname = url.hostname.toLowerCase();
     if (hostname === 'dai.ly') return url.pathname.split('/').filter(Boolean)[0] || null;
-    if (!hostname.endsWith('dailymotion.com')) return null;
+    if (hostname !== 'dailymotion.com' && !hostname.endsWith('.dailymotion.com')) return null;
     return url.pathname.match(/(?:video|embed\/video)\/([a-zA-Z0-9]+)/)?.[1] || null;
 }
 

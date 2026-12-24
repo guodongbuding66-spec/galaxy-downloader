@@ -5,6 +5,7 @@ import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { declaredDirectMediaType, hasKnownMediaPath, MAX_MEDIA_BYTES, normalizedContentType, type DirectMediaType } from '@/lib/direct-media-file'
 import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
+import { declaredRasterType, hasKnownRasterPath, MAX_RASTER_BYTES, RASTER_ACCEPT, RASTER_PROBE_LIMITS, RASTER_SNIFF_BYTES, rasterExtension, rasterTypeFromPath, sniffRasterType } from '@/lib/raster-image-file'
 import { declaredContentLength, limitReadableStream, sniffPrefixAndLimitStream } from '@/lib/stream-byte-limit'
 import { pinterestPinId, isPinterestSource } from '@/lib/pinterest-pin'
 import type { EmbeddedVideoInfo, UnifiedParseResult } from '@/lib/types'
@@ -61,7 +62,10 @@ function isVideoFirstHost(url: URL): boolean {
 type ParsedResource =
     | { kind: 'document'; html: string; finalUrl: URL }
     | { kind: 'media'; media: DirectMediaType; size: number | null; finalUrl: URL; rangeSupported?: false }
+    | { kind: 'image'; contentType: string; size: number | null; finalUrl: URL }
     | { kind: 'unhandled' }
+
+class UnsafeSourceUrlError extends Error {}
 
 function discardBody(response: Response) {
     void response.body?.cancel().catch(() => undefined)
@@ -72,7 +76,7 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
     const pinterestPage = isPinterestSource(startUrl)
     let boundPinterestPin = pinterestPinId(startUrl)
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
-        if (!isSafePublicHttpUrl(current)) throw new Error('URL is not allowed')
+        if (!isSafePublicHttpUrl(current)) throw new UnsafeSourceUrlError('URL or redirect destination is not allowed')
         if (pinterestPage) {
             const currentPin = pinterestPinId(current)
             // A short link may resolve to a public Pin. Once known, keep that
@@ -87,7 +91,7 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
             cache: 'no-store',
             signal,
             headers: {
-                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,video/*;q=0.8,audio/*;q=0.8,application/ogg;q=0.7,*/*;q=0.5',
+                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,video/*;q=0.8,audio/*;q=0.8,application/ogg;q=0.7,' + RASTER_ACCEPT + ',*/*;q=0.5',
                 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7',
                 'Accept-Encoding': 'identity',
                 'User-Agent': USER_AGENT,
@@ -109,6 +113,38 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
         const media = declaredDirectMediaType(contentType)
         const size = declaredContentLength(response.headers)
         const genericOgg = normalizedContentType(contentType) === 'application/ogg'
+        const declaredRaster = declaredRasterType(contentType)
+        const genericBinary = ['application/octet-stream', 'binary/octet-stream', 'application/binary', ''].includes(normalizedContentType(contentType))
+        // Generic binary is only eligible when a known raster path and its
+        // actual magic agree. A suffix alone never classifies this resource.
+        const raster = declaredRaster || (genericBinary ? rasterTypeFromPath(current) : null)
+        if (raster) {
+            // A social Pin URL must still identify a public image-only post,
+            // never bypass exact Pin identity by accepting a redirect body.
+            if (pinterestPage) {
+                discardBody(response)
+                return { kind: 'unhandled' }
+            }
+            if (response.status !== 200 || !response.body || size === 0
+                || (size !== null && size > MAX_RASTER_BYTES)) {
+                discardBody(response)
+                throw new Error('Direct image is empty, incomplete, or exceeds the image limit')
+            }
+            const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
+            if (encoding && encoding !== 'identity') {
+                discardBody(response)
+                throw new Error('Cannot verify an encoded raster image')
+            }
+            // Metadata-only probe: verify the declared inert format against
+            // bounded bytes and cancel. Actual relay still enforces its own
+            // byte limit, MIME/magic validation and every public redirect.
+            const { prefix, stream, complete } = await sniffPrefixAndLimitStream(
+                response.body, MAX_RASTER_BYTES, RASTER_SNIFF_BYTES, RASTER_PROBE_LIMITS)
+            void stream.cancel().catch(() => undefined)
+            const lengthMatches = size === null || (complete ? size === prefix.byteLength : size >= prefix.byteLength)
+            if (!lengthMatches || sniffRasterType(prefix) !== raster) throw new Error('Direct image type is unverified')
+            return { kind: 'image', contentType: raster, size, finalUrl: current }
+        }
         if (media || genericOgg) {
             if (pinterestPage) {
                 discardBody(response)
@@ -164,7 +200,7 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
     throw new Error('Too many redirects')
 }
 
-function directFilename(url: URL, media: DirectMediaType): string {
+function directFilename(url: URL, media: { extension: string }): string {
     let name = url.pathname.split('/').pop() || ''
     try { name = decodeURIComponent(name) } catch { /* Keep malformed encoding literal. */ }
     name = Array.from(name.replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '-').trim()).slice(0, 120).join('')
@@ -199,6 +235,32 @@ function directMediaResult(sourceUrl: string, resource: Extract<ParsedResource, 
                 contentType: media.type, extension: media.extension, sizeBytes: size,
                 ...(resource.rangeSupported === false ? { rangeSupported: false } : {}),
             },
+        },
+    }
+}
+
+function directImageResult(sourceUrl: string, resource: Extract<ParsedResource, { kind: 'image' }>): UnifiedParseResult {
+    const extension = rasterExtension(resource.contentType)!
+    return {
+        success: true,
+        data: {
+            title: directFilename(resource.finalUrl, { extension }),
+            platform: 'generic',
+            cover: sourceUrl,
+            url: sourceUrl,
+            kind: 'image',
+            noteType: 'image',
+            videoAudioMode: 'not_applicable',
+            mediaActions: { video: 'hide', audio: 'hide' },
+            downloadVideoUrl: null,
+            downloadAudioUrl: null,
+            originDownloadVideoUrl: null,
+            originDownloadAudioUrl: null,
+            // Keep the exact original link (including any signed query) for
+            // the existing first-party image relay and local-image handoff.
+            images: [{ index: 1, url: sourceUrl, downloadUrl: sourceUrl }],
+            videos: [],
+            directFile: { contentType: resource.contentType, extension, sizeBytes: resource.size },
         },
     }
 }
@@ -247,13 +309,14 @@ export async function GET(request: NextRequest) {
     }
     const socialFallback = request.nextUrl.searchParams.get('postFallback') === '1' && (hostMatches(parsed.hostname,'xiaohongshu.com') || parsed.hostname === 'xhslink.com' || hostMatches(parsed.hostname,'douyin.com'))
     const directOnly = isVideoFirstHost(parsed) && !socialFallback
-    if (directOnly && !hasKnownMediaPath(parsed)) {
+    if (directOnly && !hasKnownMediaPath(parsed) && !hasKnownRasterPath(parsed)) {
         return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'Prefer the media parser for this platform', url: sourceUrl }, 422)
     }
 
     try {
         const resource = await fetchResource(parsed, request.signal, !directOnly)
         if (resource.kind === 'media') return noStoreJson(directMediaResult(sourceUrl, resource))
+        if (resource.kind === 'image') return noStoreJson(directImageResult(sourceUrl, resource))
         if (resource.kind === 'unhandled') {
             return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'Prefer the media parser for this platform', url: sourceUrl }, 422)
         }
@@ -325,6 +388,9 @@ export async function GET(request: NextRequest) {
             },
         })
     } catch (error) {
+        if (error instanceof UnsafeSourceUrlError) {
+            return noStoreJson({ success: false, code: 'BAD_REQUEST', status: 400, error: error.message, url: sourceUrl }, 400)
+        }
         const message = error instanceof Error ? error.message : String(error)
         return noStoreJson({
             success: false,

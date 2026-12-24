@@ -27,6 +27,14 @@ export type CanonicalPlatform =
     | 'instagram'
     | 'x'
     | 'apple_podcasts'
+    | 'zhihu'
+    | 'bluesky'
+    | 'rumble'
+    | 'snapchat'
+    | 'coub'
+    | 'imgur'
+    | 'odysee'
+    | 'rutube'
     | 'generic'
     | 'unknown'
 
@@ -63,6 +71,17 @@ const PLATFORM_ALIASES: Record<string, CanonicalPlatform> = {
     generic: 'generic',
     unknown: 'unknown',
     apple_podcasts: 'apple_podcasts',
+    applepodcasts: 'apple_podcasts',
+    applepodcast: 'apple_podcasts',
+    zhihu: 'zhihu',
+    bluesky: 'bluesky',
+    rumble: 'rumble',
+    snapchat: 'snapchat',
+    coub: 'coub',
+    imgur: 'imgur',
+    odysee: 'odysee',
+    lbry: 'odysee',
+    rutube: 'rutube',
 }
 
 const AUDIO_EXTRACTION_PLATFORMS = new Set<CanonicalPlatform>([
@@ -86,9 +105,10 @@ export function normalizePlatform(platform?: string | null): CanonicalPlatform {
 
 export function getPlatformLabel(
     platform: string | null | undefined,
-    dict: Pick<Dictionary, 'history'>
+    dict: Pick<Dictionary, 'history' | 'guide'>
 ): string {
-    switch (normalizePlatform(platform)) {
+    const canonical = normalizePlatform(platform)
+    switch (canonical) {
         case 'bilibili':
             return dict.history.platforms.bilibili
         case 'bilibili_tv':
@@ -140,7 +160,16 @@ export function getPlatformLabel(
         case 'x':
             return dict.history.platforms.x
         case 'apple_podcasts':
-            return 'Apple Podcasts'
+            return dict.guide.platformSupport.applePodcasts.name
+        case 'zhihu':
+        case 'bluesky':
+        case 'rumble':
+        case 'snapchat':
+        case 'coub':
+        case 'imgur':
+        case 'odysee':
+        case 'rutube':
+            return dict.guide.platformSupport[canonical].name
         case 'generic':
             return dict.history.platforms.generic
         default:
@@ -150,7 +179,7 @@ export function getPlatformLabel(
 
 export function getPlatformBadge(
     platform: string | null | undefined,
-    dict: Pick<Dictionary, 'history'>
+    dict: Pick<Dictionary, 'history' | 'guide'>
 ) {
     return {
         text: getPlatformLabel(platform, dict),

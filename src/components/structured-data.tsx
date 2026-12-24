@@ -7,53 +7,18 @@ import {
     resolveSiteAlternateName,
     resolvePublicMetadataDescription,
     sanitizeStructuredDataTextList,
+    resolvePublicFeatureList,
 } from '@/lib/seo'
-import { getPlatformSupportItems } from '@/components/downloader/platform-support'
 
 interface StructuredDataProps {
     locale: Locale
     dict: Dictionary
 }
 
-type PlatformSupportEntry = {
-    name: string
-    summary: string
-}
-
-const HIDDEN_PLATFORM_TERMS = [
-    'bilibili',
-    'douyin',
-    'wechat',
-    'weibo',
-    'xiaohongshu',
-    '哔哩哔哩',
-    '嗶哩嗶哩',
-    '抖音',
-    '微信公众号',
-    '微信公眾號',
-    '微博',
-    '小红书',
-    '小紅書',
-]
-
-function buildPlatformSupportFeatureList(dict: Dictionary): string[] {
-    return getPlatformSupportItems(dict).map(({ key, name }) => {
-        const entry = dict.guide.platformSupport[key] as PlatformSupportEntry
-        return `${name}: ${entry.summary}`
-    })
-}
-
 export function StructuredData({ locale, dict }: StructuredDataProps) {
     const localeUrl = buildLocaleUrl(locale)
-    const seoLocale: keyof Dictionary['seo']['features'] = locale
     const publicDescription = resolvePublicMetadataDescription(locale)
-    const featureList = sanitizeStructuredDataTextList([
-        ...dict.seo.features[seoLocale],
-        ...buildPlatformSupportFeatureList(dict),
-    ]).filter((value) => {
-        const normalized = value.toLowerCase()
-        return !HIDDEN_PLATFORM_TERMS.some((term) => normalized.includes(term.toLowerCase()))
-    })
+    const featureList = sanitizeStructuredDataTextList(resolvePublicFeatureList(locale))
 
     const websiteSchema = {
         "@context": "https://schema.org",
@@ -97,7 +62,7 @@ export function StructuredData({ locale, dict }: StructuredDataProps) {
         "url": SITE_URL,
         "logo": `${SITE_URL}/icons/icon-512x512.png`,
         "sameAs": [
-            "https://github.com/lxw15337674/galaxy-downloader",
+            "https://github.com/guodongbuding66-spec/galaxy-downloader",
         ],
         "contactPoint": [
             {

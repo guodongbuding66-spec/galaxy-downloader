@@ -3,10 +3,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { originalImageCandidates } from '@/lib/image-source';
 import { isSafePublicHttpUrl } from '@/lib/public-url';
 import { setXRobotsTag } from '@/lib/seo';
+import { declaredRasterType, MAX_RASTER_BYTES as MAX_IMAGE_BYTES, RASTER_ACCEPT, RASTER_PROBE_LIMITS, RASTER_SNIFF_BYTES, SAFE_RASTER_CONTENT_TYPES, sniffRasterType } from '@/lib/raster-image-file';
 import {
     ByteLimitExceededError,
     declaredContentLength,
-    limitReadableStream,
     sniffPrefixAndLimitStream,
 } from '@/lib/stream-byte-limit';
 
@@ -17,27 +17,13 @@ const ALLOWED_IMAGE_HOSTS = [
 // Only request and serve inert raster formats. SVG is an active XML document
 // format and must never be reflected through this same-origin proxy.
 const PREVIEW_ACCEPT =
-    'image/avif,image/webp,image/apng,image/png,image/jpeg,image/gif,image/bmp;q=0.9,application/octet-stream;q=0.2,*/*;q=0.1';
+    RASTER_ACCEPT + ',application/octet-stream;q=0.2,*/*;q=0.1';
 // Download mode intentionally does not advertise AVIF/WebP. Several source CDNs
 // (notably WeChat) use Accept negotiation to transcode the original JPEG/PNG;
 // preserving the legacy request keeps "download original" semantics intact.
 const DOWNLOAD_ACCEPT =
     'image/jpeg,image/png,image/gif,image/bmp;q=0.9,application/octet-stream;q=0.2,*/*;q=0.1';
 const MAX_REDIRECTS = 5;
-const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
-const IMAGE_SNIFF_BYTES = 16;
-
-const SAFE_RASTER_CONTENT_TYPES = new Set([
-    'image/jpeg',
-    'image/jpg',
-    'image/png',
-    'image/apng',
-    'image/gif',
-    'image/webp',
-    'image/avif',
-    'image/bmp',
-]);
-
 const NESTED_IMAGE_PROXY_HOSTS = new Set([
     'downloader-api.bhwa233.com',
 ]);
@@ -106,32 +92,14 @@ const GENERIC_BINARY_CONTENT_TYPES = new Set([
     'application/binary',
 ]);
 
-function startsWithBytes(bytes: Uint8Array, signature: number[], offset = 0): boolean {
-    if (bytes.length < offset + signature.length) return false;
-    return signature.every((byte, index) => bytes[offset + index] === byte);
-}
-
-function sniffImageContentType(bytes: Uint8Array): string | undefined {
-    if (startsWithBytes(bytes, [0xff, 0xd8, 0xff])) return 'image/jpeg';
-    if (startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
-    if (startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38])) return 'image/gif';
-    if (startsWithBytes(bytes, [0x42, 0x4d])) return 'image/bmp';
-    if (startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWithBytes(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return 'image/webp';
-    if (startsWithBytes(bytes, [0x66, 0x74, 0x79, 0x70], 4)) {
-        const brand = String.fromCharCode(...bytes.slice(8, 12));
-        if (brand === 'avif' || brand === 'avis') return 'image/avif';
-    }
-    return undefined;
-}
-
 function normalizeUpstreamUrl(url: URL): URL {
     const normalizedUrl = new URL(url.toString());
     if (normalizedUrl.protocol === 'http:') normalizedUrl.protocol = 'https:';
     return normalizedUrl;
 }
 
-async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers): Promise<Response> {
-    let current = normalizeUpstreamUrl(initialUrl);
+async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers, exact: boolean): Promise<Response> {
+    let current = exact ? initialUrl : normalizeUpstreamUrl(initialUrl);
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
         if (!isSafePublicImageUrl(current)) throw new Error('Image redirect target is not allowed');
         const response = await fetch(current.toString(), {
@@ -144,7 +112,8 @@ async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers): Pr
             const location = response.headers.get('location');
             void response.body?.cancel();
             if (!location) throw new Error(`Image redirect ${response.status} has no Location`);
-            current = normalizeUpstreamUrl(new URL(location, current));
+            const redirected = new URL(location, current);
+            current = exact ? redirected : normalizeUpstreamUrl(new URL(location, current));
             continue;
         }
         return response;
@@ -152,7 +121,7 @@ async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers): Pr
     throw new Error('Image exceeded redirect limit');
 }
 
-async function fetchImageCandidates(rawUrls: string[], upstreamHeaders: Headers): Promise<Response> {
+async function fetchImageCandidates(rawUrls: string[], upstreamHeaders: Headers, exact: boolean): Promise<Response> {
     let lastError: unknown = null;
 
     for (const rawUrl of rawUrls) {
@@ -162,10 +131,10 @@ async function fetchImageCandidates(rawUrls: string[], upstreamHeaders: Headers)
                 lastError = new Error('Image candidate is not allowed');
                 continue;
             }
-            const response = await fetchUpstreamImage(candidate, upstreamHeaders);
+            const response = await fetchUpstreamImage(candidate, upstreamHeaders, exact);
             const contentType = (response.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase();
             const imageLike = SAFE_RASTER_CONTENT_TYPES.has(contentType) || GENERIC_BINARY_CONTENT_TYPES.has(contentType);
-            if (response.ok && response.body && imageLike) return response;
+            if (response.status === 200 && response.body && imageLike) return response;
             void response.body?.cancel();
             lastError = new Error(`Image candidate failed (${response.status || 'invalid content'})`);
         } catch (error) {
@@ -236,13 +205,14 @@ export async function GET(request: NextRequest) {
         return imageError('Invalid image url', 400);
     }
 
-    targetUrl = unwrapNestedImageProxyUrl(targetUrl);
+    const exact = request.nextUrl.searchParams.get('exact') === '1';
+    if (!exact) targetUrl = unwrapNestedImageProxyUrl(targetUrl);
     if (!isSafePublicImageUrl(targetUrl)) return imageError('Only public http(s) image URLs are allowed', 400);
     if (!isAllowedImageHost(targetUrl.hostname)) return imageError('Host is not allowed', 403);
 
     const isDownload = request.nextUrl.searchParams.get('mode') === 'download';
     const upstreamHeaders = new Headers();
-    upstreamHeaders.set('Accept', isDownload ? DOWNLOAD_ACCEPT : PREVIEW_ACCEPT);
+    upstreamHeaders.set('Accept', isDownload && !exact ? DOWNLOAD_ACCEPT : PREVIEW_ACCEPT);
     upstreamHeaders.set('Accept-Encoding', 'identity');
     upstreamHeaders.set(
         'User-Agent',
@@ -254,7 +224,7 @@ export async function GET(request: NextRequest) {
 
     let upstreamResponse: Response;
     try {
-        upstreamResponse = await fetchImageCandidates(originalImageCandidates(targetUrl.toString()), upstreamHeaders);
+        upstreamResponse = await fetchImageCandidates(exact ? [targetUrl.toString()] : originalImageCandidates(targetUrl.toString()), upstreamHeaders, exact);
     } catch (error) {
         console.error('Failed to fetch upstream image', {
             url: targetUrl.toString(),
@@ -274,25 +244,23 @@ export async function GET(request: NextRequest) {
         .trim()
         .toLowerCase();
 
-    if (SAFE_RASTER_CONTENT_TYPES.has(upstreamContentType)) {
-        const normalizedContentType = upstreamContentType === 'image/jpg'
-            ? 'image/jpeg'
-            : upstreamContentType === 'image/apng'
-                ? 'image/png'
-                : upstreamContentType;
-        const headers = imageResponseHeaders(normalizedContentType, isDownload);
-        if (declaredLength !== null) headers.set('Content-Length', String(declaredLength));
-        return new NextResponse(limitReadableStream(upstreamResponse.body!, MAX_IMAGE_BYTES), { status: 200, headers });
+    const encoding = upstreamResponse.headers.get('content-encoding')?.trim().toLowerCase();
+    if (declaredLength === 0 || (encoding && encoding !== 'identity')) {
+        void upstreamResponse.body?.cancel();
+        return imageError('Upstream image is empty or encoded', 415);
     }
 
     try {
-        const { prefix, stream } = await sniffPrefixAndLimitStream(
+        const { prefix, stream, complete } = await sniffPrefixAndLimitStream(
             upstreamResponse.body!,
             MAX_IMAGE_BYTES,
-            IMAGE_SNIFF_BYTES,
+            RASTER_SNIFF_BYTES,
+            RASTER_PROBE_LIMITS,
         );
-        const sniffedContentType = sniffImageContentType(prefix);
-        if (!sniffedContentType) {
+        const sniffedContentType = sniffRasterType(prefix);
+        const matchingLength = declaredLength === null || (complete ? declaredLength === prefix.byteLength : declaredLength >= prefix.byteLength);
+        if (!sniffedContentType || !matchingLength
+            || (SAFE_RASTER_CONTENT_TYPES.has(upstreamContentType) && declaredRasterType(upstreamContentType) !== sniffedContentType)) {
             void stream.cancel();
             return imageError('Upstream response is not a supported raster image', 415);
         }
@@ -304,6 +272,6 @@ export async function GET(request: NextRequest) {
         if (error instanceof ByteLimitExceededError) {
             return imageError('Image exceeds 32 MiB proxy limit', 413);
         }
-        throw error;
+        return imageError('Upstream image prefix could not be verified', 502);
     }
 }
