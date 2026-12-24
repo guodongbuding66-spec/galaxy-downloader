@@ -29,9 +29,20 @@ async def run(origin,chromium):
    for locale,(append_label,drop_label,start_label,stop_label,pack_label,retry_label) in LANG.items():
     width=1280 if locale=='en' else 320
     ctx=await browser.new_context(viewport={'width':width,'height':812},service_workers='block',accept_downloads=True,reduced_motion='reduce')
-    unexpected=[];errors=[];downloads=[]
+    unexpected=[];blocked_runtime_scripts=[];errors=[];downloads=[]
     async def route(r):
-     # No API/provider/network inputs; allow only the application shell/assets.
+     # Production (unlike the isolated converter component) bootstraps these
+     # existing optional scripts. Block both exact public script URLs without
+     # treating their blocked GET attempts as converter uploads or fetches.
+     # Every other unexpected destination/method still fails acceptance.
+     optional_runtime_scripts={
+      'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-1581472267398547',
+      'https://www.googletagmanager.com/gtag/js?id=G-0BEHLKM3W5',
+     }
+     if r.request.method=='GET' and r.request.resource_type=='script' and r.request.url in optional_runtime_scripts:
+      blocked_runtime_scripts.append(r.request.url);await r.abort();return
+     if r.request.url.startswith(('blob:','data:')) and r.request.method=='GET':
+      await r.continue_();return
      if not r.request.url.startswith(origin+'/') or r.request.method!='GET' or '/api/' in r.request.url or r.request.resource_type=='media':
       unexpected.append(r.request.method+' '+r.request.url);await r.abort()
      else:await r.continue_()
@@ -105,8 +116,9 @@ async def run(origin,chromium):
      await expect(names).to_have_text(['same.png','same.png'])
      await inp.set_input_files([image('three.png',png())]);await expect(names).to_have_text(['same.png','same.png','three.png'])
      await expect(page.locator('a[download]')).to_have_count(0)
-     assert len(downloads)==1 and not errors and not unexpected and await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
-     print(json.dumps({'locale':locale,'width':width,'appendReplaceCancelFocus':True,'crc':True,'sha256':digests,'actualDownloads':len(downloads)}),flush=True)
+     scroll=await page.evaluate('({scroll:document.documentElement.scrollWidth,viewport:innerWidth})')
+     assert len(downloads)==1 and not errors and not unexpected and scroll['scroll']<=scroll['viewport'],(len(downloads),errors,unexpected,blocked_runtime_scripts,scroll)
+     print(json.dumps({'locale':locale,'width':width,'appendReplaceCancelFocus':True,'crc':True,'sha256':digests,'actualDownloads':len(downloads),'blockedRuntimeScripts':blocked_runtime_scripts,'unexpectedRequests':unexpected}),flush=True)
     finally:await ctx.close()
   finally:await browser.close()
 if __name__=='__main__':
