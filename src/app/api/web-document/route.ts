@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { extractDocumentMarkdown } from '@/lib/document-markdown'
+import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { declaredDirectMediaType, hasKnownMediaPath, MAX_MEDIA_BYTES, normalizedContentType, type DirectMediaType } from '@/lib/direct-media-file'
 import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
@@ -279,7 +280,7 @@ export async function GET(request: NextRequest) {
         const document = socialFallback || targetedSocial
             ? extractSocialPostFromHtml(finalUrl.toString(), html)
             : extractWebDocumentFromHtml(finalUrl.toString(), html)
-        if (!document) {
+        if (!document || isKuaishouMarketingShell(sourceUrl, document)) {
             return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'No downloadable document media found', url: sourceUrl }, 422)
         }
         const markdownContent = targetedSocial || socialFallback ? '' : extractDocumentMarkdown(finalUrl.toString(), html, document.platform)
