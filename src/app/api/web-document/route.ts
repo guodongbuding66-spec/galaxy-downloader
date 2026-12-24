@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { extractDocumentMarkdown } from '@/lib/document-markdown'
+import { declaredDirectMediaType, hasKnownMediaPath, MAX_MEDIA_BYTES, normalizedContentType, type DirectMediaType } from '@/lib/direct-media-file'
+import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
+import { declaredContentLength, limitReadableStream, sniffPrefixAndLimitStream } from '@/lib/stream-byte-limit'
+import { pinterestPinId, isPinterestSource } from '@/lib/pinterest-pin'
 import type { EmbeddedVideoInfo, UnifiedParseResult } from '@/lib/types'
 import { extractSocialPostFromHtml, extractWebDocumentFromHtml, type ParsedWebDocument } from '@/lib/web-document'
 
@@ -47,22 +51,42 @@ function isVideoFirstHost(url: URL): boolean {
     if (hostMatches(host, 'twitter.com') || hostMatches(host, 'x.com')) {
         return !/(?:^|\/)status(?:\/|$)/i.test(path)
     }
-    if (hostMatches(host, 'threads.net')) return !/(?:^|\/)post(?:\/|$)/i.test(path)
+    if (hostMatches(host, 'threads.net') || hostMatches(host, 'threads.com')) return !/(?:^|\/)post(?:\/|$)/i.test(path)
     if (hostMatches(host, 'tumblr.com')) return false
 
     return VIDEO_FIRST_HOSTS.some((domain) => hostMatches(host, domain))
 }
 
-async function fetchHtml(startUrl: URL): Promise<{ html: string; finalUrl: URL }> {
+type ParsedResource =
+    | { kind: 'document'; html: string; finalUrl: URL }
+    | { kind: 'media'; media: DirectMediaType; size: number | null; finalUrl: URL; rangeSupported?: false }
+    | { kind: 'unhandled' }
+
+function discardBody(response: Response) {
+    void response.body?.cancel().catch(() => undefined)
+}
+
+async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: boolean): Promise<ParsedResource> {
     let current = startUrl
+    const pinterestPage = isPinterestSource(startUrl)
+    let boundPinterestPin = pinterestPinId(startUrl)
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
         if (!isSafePublicHttpUrl(current)) throw new Error('URL is not allowed')
+        if (pinterestPage) {
+            const currentPin = pinterestPinId(current)
+            // A short link may resolve to a public Pin. Once known, keep that
+            // exact Pin ID on every hop and never request an unrelated site.
+            if (!isPinterestSource(current) || (boundPinterestPin && currentPin !== boundPinterestPin)
+                || (!currentPin && current.hostname !== 'pin.it')) return { kind: 'unhandled' }
+            if (currentPin) boundPinterestPin = currentPin
+        }
         const response = await fetch(current, {
             method: 'GET',
             redirect: 'manual',
             cache: 'no-store',
+            signal,
             headers: {
-                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5',
+                Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,video/*;q=0.8,audio/*;q=0.8,application/ogg;q=0.7,*/*;q=0.5',
                 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7',
                 'Accept-Encoding': 'identity',
                 'User-Agent': USER_AGENT,
@@ -70,23 +94,112 @@ async function fetchHtml(startUrl: URL): Promise<{ html: string; finalUrl: URL }
         })
         if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get('location')
+            discardBody(response)
             if (!location) throw new Error(`Redirect ${response.status} without Location`)
-            void response.body?.cancel()
             current = new URL(location, current)
             continue
         }
-        if (!response.ok) throw new Error(`Page request failed (${response.status})`)
+        if (!response.ok) {
+            discardBody(response)
+            throw new Error(`Page request failed (${response.status})`)
+        }
+
         const contentType = response.headers.get('content-type') || ''
-        if (contentType && !/(?:text\/html|application\/xhtml\+xml|text\/plain)/i.test(contentType)) {
+        const media = declaredDirectMediaType(contentType)
+        const size = declaredContentLength(response.headers)
+        const genericOgg = normalizedContentType(contentType) === 'application/ogg'
+        if (media || genericOgg) {
+            if (pinterestPage) {
+                discardBody(response)
+                return { kind: 'unhandled' }
+            }
+            // A direct-file parse is a metadata probe, not a full download.
+            if (response.status !== 200 || !response.body || size === 0) {
+                discardBody(response)
+                throw new Error('Direct media did not return a complete non-empty file response')
+            }
+            if (size !== null && size > MAX_MEDIA_BYTES) {
+                discardBody(response)
+                throw new Error('Media exceeds size limit')
+            }
+            if (media) {
+                discardBody(response)
+                return { kind: 'media', media, size, finalUrl: current }
+            }
+            // Generic application/ogg has no audio/video distinction in the
+            // MIME header. Validate actual pages and initial codec packets with
+            // a fixed prefix ceiling, then immediately stop the probe.
+            const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
+            if (encoding && encoding !== 'identity') {
+                discardBody(response)
+                throw new Error('Cannot verify an encoded Ogg file')
+            }
+            const { prefix, stream, complete } = await sniffPrefixAndLimitStream(response.body, MAX_MEDIA_BYTES, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS)
+            void stream.cancel().catch(() => undefined)
+            const lengthMatches = size === null || (complete ? size === prefix.byteLength : size >= prefix.byteLength)
+            const classified = lengthMatches ? identifyOggMedia(prefix, complete || size === prefix.byteLength) : null
+            if (!classified) throw new Error('Unsupported or unverified Ogg media container')
+            return { kind: 'media', media: classified, size, finalUrl: current, rangeSupported: false }
+        }
+
+        if (!allowDocument) {
+            discardBody(response)
+            return { kind: 'unhandled' }
+        }
+        if (contentType && !/^(?:text\/html|application\/xhtml\+xml|text\/plain)(?:\s*;|\s*$)/i.test(contentType)) {
+            discardBody(response)
             throw new Error(`Unsupported document content type: ${contentType}`)
         }
-        const declaredLength = Number(response.headers.get('content-length') || 0)
-        if (declaredLength > MAX_HTML_BYTES) throw new Error('Document is too large to parse safely')
-        const buffer = await response.arrayBuffer()
-        if (buffer.byteLength > MAX_HTML_BYTES) throw new Error('Document is too large to parse safely')
-        return { html: new TextDecoder().decode(buffer), finalUrl: current }
+        if (size !== null && size > MAX_HTML_BYTES) {
+            discardBody(response)
+            throw new Error('Document is too large to parse safely')
+        }
+        if (!response.body) throw new Error('Document has no response body')
+        // Enforce the ceiling while reading, not after arrayBuffer has
+        // already buffered a lying/chunked upstream response.
+        const buffer = await new Response(limitReadableStream(response.body, MAX_HTML_BYTES)).arrayBuffer()
+        return { kind: 'document', html: new TextDecoder().decode(buffer), finalUrl: current }
     }
     throw new Error('Too many redirects')
+}
+
+function directFilename(url: URL, media: DirectMediaType): string {
+    let name = url.pathname.split('/').pop() || ''
+    try { name = decodeURIComponent(name) } catch { /* Keep malformed encoding literal. */ }
+    name = Array.from(name.replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '-').trim()).slice(0, 120).join('')
+    return name || `media.${media.extension}`
+}
+
+function directMediaResult(sourceUrl: string, resource: Extract<ParsedResource, { kind: 'media' }>): UnifiedParseResult {
+    const { media, size, finalUrl } = resource
+    const name = directFilename(finalUrl, media)
+    // Relative first-party relay URLs stay first-party even when the generic
+    // backend is configured on a different origin. The relay revalidates the
+    // original source and every redirect on the actual transfer.
+    const downloadUrl = '/api/proxy-media?' + new URLSearchParams({ url: sourceUrl, name }).toString()
+    return {
+        success: true,
+        data: {
+            title: name,
+            platform: 'generic',
+            cover: null,
+            url: sourceUrl,
+            kind: media.kind,
+            noteType: media.kind,
+            videoAudioMode: 'not_applicable',
+            downloadVideoUrl: media.kind === 'video' ? downloadUrl : null,
+            downloadAudioUrl: media.kind === 'audio' ? downloadUrl : null,
+            originDownloadVideoUrl: media.kind === 'video' ? sourceUrl : null,
+            originDownloadAudioUrl: media.kind === 'audio' ? sourceUrl : null,
+            mediaActions: media.kind === 'video'
+                ? { video: 'direct-download', audio: 'hide' }
+                : { video: 'hide', audio: 'direct-download' },
+            directFile: {
+                contentType: media.type, extension: media.extension, sizeBytes: size,
+                ...(resource.rangeSupported === false ? { rangeSupported: false } : {}),
+            },
+        },
+    }
 }
 
 function hasMeaningfulDocumentSignal(document: ParsedWebDocument, markdownContent: string): boolean {
@@ -95,6 +208,7 @@ function hasMeaningfulDocumentSignal(document: ParsedWebDocument, markdownConten
     const videos = document.videos.length
     if (document.documentType === 'product') return images >= 1 || videos >= 1 || text.length >= 20
     if (document.documentType === 'article') return Boolean(markdownContent) || text.length >= 20 || images >= 2 || videos >= 1
+    if (document.platform === 'threads' && document.documentType === 'post') return images >= 1 || videos >= 1 || text.length > 0
     if (document.documentType === 'post' || document.documentType === 'gallery') return images >= 1 || videos >= 1 || text.length >= 20
     return images >= 2 || videos >= 1 || (images >= 1 && text.length >= 20)
 }
@@ -131,12 +245,18 @@ export async function GET(request: NextRequest) {
         return noStoreJson({ success: false, code: 'BAD_REQUEST', status: 400, error: 'URL is not allowed', url: sourceUrl }, 400)
     }
     const socialFallback = request.nextUrl.searchParams.get('postFallback') === '1' && (hostMatches(parsed.hostname,'xiaohongshu.com') || parsed.hostname === 'xhslink.com' || hostMatches(parsed.hostname,'douyin.com'))
-    if (isVideoFirstHost(parsed) && !socialFallback) {
+    const directOnly = isVideoFirstHost(parsed) && !socialFallback
+    if (directOnly && !hasKnownMediaPath(parsed)) {
         return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'Prefer the media parser for this platform', url: sourceUrl }, 422)
     }
 
     try {
-        const { html, finalUrl } = await fetchHtml(parsed)
+        const resource = await fetchResource(parsed, request.signal, !directOnly)
+        if (resource.kind === 'media') return noStoreJson(directMediaResult(sourceUrl, resource))
+        if (resource.kind === 'unhandled') {
+            return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'Prefer the media parser for this platform', url: sourceUrl }, 422)
+        }
+        const { html, finalUrl } = resource
         if (CHALLENGE_RE.test(`${finalUrl.toString()}\n${html.slice(0, 1_500_000)}`)) {
             return noStoreJson({
                 success: false,
@@ -146,6 +266,13 @@ export async function GET(request: NextRequest) {
                 details: { parser: 'web-document', documentChallenge: true },
                 url: sourceUrl,
             }, 401)
+        }
+
+        // A deleted/redirected pin must not silently become another pin or a
+        // generic article. Short pin.it links resolve to an exact public pin.
+        const requestedPin = pinterestPinId(parsed)
+        if (isPinterestSource(parsed) && (!pinterestPinId(finalUrl) || (requestedPin && pinterestPinId(finalUrl) !== requestedPin))) {
+            return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'No matching public Pinterest pin', url: sourceUrl }, 422)
         }
 
         const targetedSocial = hostMatches(finalUrl.hostname,'douyin.com') || hostMatches(finalUrl.hostname,'xiaohongshu.com')

@@ -133,6 +133,8 @@ export interface UnifiedParseResult {
         originDownloadVideoUrl: string | null;
         videoAudioMode?: VideoAudioMode;
         mediaActions?: MediaActions;
+        /** Explicit direct file metadata; a content-type probe does not infer codecs or tracks. */
+        directFile?: { contentType: string; extension: string; sizeBytes: number | null; rangeSupported?: false };
         /** Available resolutions/formats when the parser exposes them. */
         qualityOptions?: VideoQualityOption[];
         /** Manual or auto-generated subtitle tracks when available. */

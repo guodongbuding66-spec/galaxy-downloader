@@ -134,7 +134,43 @@ export function htmlFragmentToMarkdown(fragment: string, sourceUrl: string): str
     return value ? `${value}\n` : ''
 }
 
+/** Scope book-body extraction to the current canonical Project Gutenberg
+ * HTML ebook format, not its catalog, download links or unrelated websites. */
+export function isGutenbergBookSource(sourceUrl: string): boolean {
+    try {
+        const source = new URL(sourceUrl)
+        return ['gutenberg.org', 'www.gutenberg.org'].includes(source.hostname.toLowerCase())
+            && /^\/cache\/epub\/(\d+)\/pg\1(?:-images)?\.html?$/i.test(source.pathname)
+    } catch {
+        return false
+    }
+}
+
+/** A current Gutenberg ebook starts and ends with explicit boilerplate
+ * elements. Extract the bounded text and illustrations between them, never
+ * the navigation, source license footer, or a truncated/unidentified page. */
+export function extractGutenbergBookFragment(sourceUrl: string, html: string): string {
+    if (!isGutenbergBookSource(sourceUrl)) return ''
+    const header = [...html.matchAll(/<header\b[^>]*>/gi)]
+        .find((tag) => attrs(tag[0]).id === 'pg-header')
+    if (!header || header.index === undefined) return ''
+    const start = header.index + header[0].length
+    const headerEnd = /<\/header\s*>/i.exec(html.slice(start))
+    if (!headerEnd || headerEnd.index === undefined) return ''
+    const from = start + headerEnd.index + headerEnd[0].length
+    const body = html.slice(from)
+    const footer = [...body.matchAll(/<footer\b[^>]*>/gi)]
+        .find((tag) => attrs(tag[0]).id === 'pg-footer')
+    if (!footer || footer.index === undefined) return ''
+    const headerText = html.slice(start, from)
+    const footerText = body.slice(footer.index)
+    if (!/\*\*\*\s*START OF THE PROJECT GUTENBERG EBOOK\b/i.test(headerText)
+        || !/\*\*\*\s*END OF THE PROJECT GUTENBERG EBOOK\b/i.test(footerText)) return ''
+    return body.slice(0, footer.index).trim()
+}
+
 export function extractDocumentMarkdown(sourceUrl: string, html: string, platform: string): string {
+    if (isGutenbergBookSource(sourceUrl)) return htmlFragmentToMarkdown(extractGutenbergBookFragment(sourceUrl, html), sourceUrl)
     if (platform !== 'wechat') return ''
     return htmlFragmentToMarkdown(wechatArticleFragment(html), sourceUrl)
 }

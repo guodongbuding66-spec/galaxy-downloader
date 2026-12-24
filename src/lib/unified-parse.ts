@@ -5,6 +5,8 @@ import {
     parseWithLocalEngine,
 } from '@/lib/local-engine-bridge'
 import { normalizeParserCapabilities } from '@/lib/parser-capabilities'
+import { isMislabelledSharedImageDownload } from '@/lib/image-download-source'
+import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
 import { notifyTodayParseStatsChanged } from '@/lib/parse-stats'
 import type { UnifiedParseResult } from '@/lib/types'
 
@@ -52,6 +54,22 @@ function normalizeSuccessPayload(payload: UnifiedParseResult): UnifiedParseSucce
     } as UnifiedParseSuccessResult
 }
 
+/** A parser's HTTP success is not proof that an image note was extracted.
+ * Treat only the unambiguous empty-placeholder shape as failed. Real text-only
+ * posts, image covers, valid galleries and mixed media continue unchanged. */
+export function isEmptyImagePlaceholder(data: UnifiedParseSuccessResult['data']): boolean {
+    if (data.kind !== 'image' && data.noteType !== 'image') return false
+    const meaningful = (value: unknown): boolean => typeof value === 'string'
+        && !/^(?:|无标题|無標題|未命名|Untitled|Unknown title|No title)$/i.test(value.trim())
+    if ([data.title, data.desc, data.textContent, data.markdownContent].some(meaningful)) return false
+    const source = (value: unknown) => typeof value === 'string' && Boolean(value.trim())
+        && !isMislabelledSharedImageDownload(value)
+    if ([data.cover, data.downloadVideoUrl, data.originDownloadVideoUrl, data.downloadAudioUrl, data.originDownloadAudioUrl].some(source)) return false
+    if ((data.images || []).some(image => typeof image === 'string' ? source(image)
+        : image && (source(image.url) || source(image.downloadUrl)))) return false
+    return !(data.videos?.length || data.pages?.length || data.episodes?.length)
+}
+
 async function requestParseCandidate(endpoint: string, params: URLSearchParams): Promise<UnifiedParseSuccessResult> {
     const separator = endpoint.includes('?') ? '&' : '?'
     const requestUrl = `${endpoint}${separator}${params.toString()}`
@@ -87,7 +105,14 @@ async function requestParseCandidate(endpoint: string, params: URLSearchParams):
         })
     }
 
-    return normalizeSuccessPayload(payload)
+    const normalized = normalizeSuccessPayload(payload)
+    if (isEmptyImagePlaceholder(normalized.data) || isTikTokPhotoPlaceholder(params.get('url') || normalized.data.url, normalized.data)) {
+        throw new ApiRequestError({
+            code: 'PARSE_FAILED',
+            fallbackMessage: 'The parser did not return any post content or downloadable media',
+        })
+    }
+    return normalized
 }
 
 function isVimeoUrl(value: string): boolean {
@@ -158,8 +183,11 @@ export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedPars
     if (typeof window !== 'undefined') {
         const localPayload = await parseWithLocalEngine(videoUrl)
         if (localPayload?.success && localPayload.data) {
-            notifyTodayParseStatsChanged()
-            return normalizeSuccessPayload(localPayload)
+            const normalized = normalizeSuccessPayload(localPayload)
+            if (!isEmptyImagePlaceholder(normalized.data) && !isTikTokPhotoPlaceholder(videoUrl, normalized.data)) {
+                notifyTodayParseStatsChanged()
+                return normalized
+            }
         }
         localDiagnostic = getLastLocalEngineBridgeDiagnostic()
     }

@@ -9,6 +9,7 @@ import { buildDocumentArchiveMarkdown, type ArchiveImageFile } from '@/lib/docum
 import { LOCAL_ENGINE_REQUIRED_VERSION } from '@/lib/local-engine';
 import { submitLocalImageDownload } from '@/lib/local-image-engine';
 import { sanitizeFilename } from '@/lib/utils';
+import { repairSharedImageEntry } from '@/lib/image-download-source';
 
 import { shouldHideSingleImagePreview } from './result-card-visibility';
 import {
@@ -77,13 +78,20 @@ export function ImageNoteGrid({
     publishedAt?: string | null;
     sourceUrl?: string | null;
 }) {
-    const imageSetKey = images.map((imageUrl) => resolveImageSrc(imageUrl, sourceUrl)).join('\u0000');
+    // Guard the final component boundary as well as parsed result models:
+    // older/persisted callers must not fall back to a shared video endpoint.
+    // Preserve each preview/download pair when discarding an unsafe entry.
+    const safePairs = images.map((url, index) => repairSharedImageEntry({ url, downloadUrl: downloadImages?.[index] }))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item?.url))
+    const safePreviews = safePairs.map(item => item.url)
+    const safeDownloads = safePairs.map(item => item.downloadUrl || item.url)
+    const imageSetKey = safePairs.map((item) => resolveImageSrc(item.url, sourceUrl) + '\u0001' + (item.downloadUrl || '')).join('\u0000')
 
     return (
         <ImageNoteGridContent
             key={imageSetKey}
-            images={images}
-            downloadImages={downloadImages}
+            images={safePreviews}
+            downloadImages={safeDownloads}
             title={title}
             singleImageMode={singleImageMode}
             description={description}

@@ -12,7 +12,7 @@ import { AdvancedDownloadOptions } from './AdvancedDownloadOptions';
 import { MediaActionIconButton } from './MediaActionIconButton';
 import { canPreviewResultAudio, canPreviewResultVideo } from './media-preview';
 import { getResultMediaActions } from './result-card-visibility';
-import { AudioDownloadIcon } from './CustomIcons';
+import { AudioDownloadIcon, VideoDownloadIcon } from './CustomIcons';
 
 function getActionRowClass(actionCount: number) {
     return actionCount >= 2 ? 'grid-cols-2' : 'grid-cols-1';
@@ -65,6 +65,8 @@ export function SinglePartButtons({
         videoAction === 'browser-hls-download'
         || (videoAction === 'hide' && isHlsPlaylistUrl(result.originDownloadVideoUrl))
     );
+    const showDirectVideoAction = Boolean(result.directFile) && isVideoResult
+        && videoAction === 'direct-download' && Boolean(rawVideoDownloadUrl);
     const previewActionCount = Number(showVideoPreview) + Number(showAudioPreview);
     const previewTitle = result.title || result.desc || 'Media';
 
@@ -77,6 +79,16 @@ export function SinglePartButtons({
             resolvedPlaylistUrl: absolutePlaylistUrl,
             title: result.title || result.desc || 'Media',
         });
+    };
+
+    const downloadDirect = (url: string) => {
+        const anchor = document.createElement('a');
+        anchor.href = getProxiedDownloadUrl(url);
+        anchor.download = '';
+        anchor.style.display = 'none';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
     };
 
     const handleStandaloneAudioAction = () => {
@@ -92,15 +104,7 @@ export function SinglePartButtons({
             return;
         }
 
-        if (rawAudioDownloadUrl) {
-            const anchor = document.createElement('a');
-            anchor.href = getProxiedDownloadUrl(rawAudioDownloadUrl);
-            anchor.download = '';
-            anchor.style.display = 'none';
-            document.body.appendChild(anchor);
-            anchor.click();
-            anchor.remove();
-        }
+        if (rawAudioDownloadUrl) downloadDirect(rawAudioDownloadUrl);
     };
 
     return (
@@ -116,6 +120,7 @@ export function SinglePartButtons({
                             onClick={() => onRequestPreview({
                                 mediaType: 'video',
                                 sourceUrl: previewSourceUrl,
+                                directUrl: result.directFile ? rawVideoDownloadUrl : undefined,
                                 title: previewTitle,
                                 item: previewItem,
                                 autoplay: true,
@@ -131,6 +136,7 @@ export function SinglePartButtons({
                             onClick={() => onRequestPreview({
                                 mediaType: 'audio',
                                 sourceUrl: previewSourceUrl,
+                                directUrl: result.directFile ? rawAudioDownloadUrl : undefined,
                                 title: previewTitle,
                                 item: previewItem,
                                 autoplay: true,
@@ -160,7 +166,23 @@ export function SinglePartButtons({
                 />
             )}
 
-            {isVideoResult && (
+            {/* A verified direct file needs no fake quality selector or
+                remote parser/FFmpeg round trip. Preserve the original bytes. */}
+            {showDirectVideoAction && rawVideoDownloadUrl && (
+                <MediaActionIconButton
+                    label={dict.result.downloadVideo}
+                    icon={VideoDownloadIcon}
+                    variant="default"
+                    className="h-8 w-full min-w-0"
+                    onClick={() => downloadDirect(rawVideoDownloadUrl)}
+                />
+            )}
+
+            {result.directFile?.rangeSupported === false && (
+                <p className="text-xs text-muted-foreground">{dict.result.directFileFullOnly}</p>
+            )}
+
+            {isVideoResult && !result.directFile && (
                 <div className="border-t pt-3">
                     <AdvancedDownloadOptions result={result} />
                 </div>

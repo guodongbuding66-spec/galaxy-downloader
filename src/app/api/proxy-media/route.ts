@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 
+import { MAX_MEDIA_BYTES, resolveMediaDownloadContainer, stripKnownMediaSuffix } from '@/lib/direct-media-file'
 import { normalizeSingleByteRange, validPartialRange } from '@/lib/http-range'
+import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
-import { declaredContentLength, limitReadableStream } from '@/lib/stream-byte-limit'
+import { declaredContentLength, limitReadableStream, sniffPrefixAndLimitStream } from '@/lib/stream-byte-limit'
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36'
 const MAX_REDIRECTS = 5
-const MAX_MEDIA_BYTES = 8 * 1024 * 1024 * 1024
 
 function safeSourceReferer(value: string | null): string | null {
     if (!value) return null
@@ -19,38 +20,11 @@ function safeSourceReferer(value: string | null): string | null {
     }
 }
 
-// A CDN URL often has no suffix. Use the declared container first rather
-// than labelling every extensionless response MP4.
-const VIDEO_TYPES = new Map([
-    ['video/mp4', 'mp4'], ['video/webm', 'webm'], ['video/quicktime', 'mov'],
-    ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'], ['video/mpeg', 'mpeg'],
-    ['video/mp2t', 'ts'], ['video/ogg', 'ogv'], ['video/x-msvideo', 'avi'],
-    ['video/3gpp', '3gp'], ['video/3gpp2', '3g2'],
-])
-const TYPES_BY_EXTENSION = new Map([...VIDEO_TYPES].map(([type, extension]) => [extension, type]))
-const BINARY_TYPES = new Set(['application/octet-stream', 'binary/octet-stream'])
-
-function fileContainer(url: URL, declared: string): { type: string; extension: string } | null {
-    const suffix = url.pathname.match(/\.([a-z0-9]{2,6})$/i)?.[1]?.toLowerCase()
-    const pathExtension = suffix && TYPES_BY_EXTENSION.has(suffix) ? suffix : undefined
-    if (declared.startsWith('video/')) {
-        return { type: declared, extension: VIDEO_TYPES.get(declared) || pathExtension || 'bin' }
-    }
-    // A .mp4 URL can return an explicit text/html, XML or JSON error page.
-    // A URL suffix must never overrule such an explicit type.
-    if (!BINARY_TYPES.has(declared) && (declared || !pathExtension)) return null
-    return {
-        type: (pathExtension && TYPES_BY_EXTENSION.get(pathExtension)) || 'application/octet-stream',
-        extension: pathExtension || 'bin',
-    }
-}
-
 function safeFilename(value: string, extension: string): string {
-    const cleaned = value
+    const cleaned = stripKnownMediaSuffix(value
         .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '-')
         .replace(/\s+/g, ' ')
-        .trim()
-        .replace(/\.(?:mp4|webm|mov|m4v|mkv|mpeg|ts|ogv|avi|3gp|3g2|bin)$/i, '')
+        .trim())
     // Avoid truncating a surrogate pair and throwing in encodeURIComponent.
     const stem = Array.from(cleaned).slice(0, 120).join('') || 'media'
     return encodeURIComponent(stem + '.' + extension).replace(/['()*]/g,
@@ -68,7 +42,7 @@ async function fetchMedia(
     for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
         if (!isSafePublicHttpUrl(current)) throw new Error('Media URL is not allowed')
         const headers = new Headers({
-            Accept: 'video/mp4,video/webm,video/*;q=0.9,application/octet-stream;q=0.8,*/*;q=0.5',
+            Accept: 'video/mp4,video/webm,video/*;q=0.9,audio/*;q=0.9,application/ogg;q=0.8,application/octet-stream;q=0.8,*/*;q=0.5',
             'Accept-Encoding': 'identity',
             'User-Agent': USER_AGENT,
         })
@@ -152,10 +126,39 @@ export async function GET(request: NextRequest) {
         }
 
         const contentType = (upstream.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase()
-        const container = fileContainer(finalUrl, contentType)
+        const genericOgg = contentType === 'application/ogg'
+        if (genericOgg && range) {
+            // A noninitial byte range cannot identify the original logical
+            // streams. Never guess from the URL or re-label partial bytes.
+            // Full verified Ogg downloads remain available without Range.
+            void upstream.body.cancel().catch(() => undefined)
+            const headers = new Headers({ 'Cache-Control': 'private, no-store' })
+            const total = upstream.status === 206
+                ? upstream.headers.get('content-range')?.match(/^bytes \d+-\d+\/(\d+)$/i)?.[1]
+                : declaredLength === null ? undefined : String(declaredLength)
+            if (total && Number.isSafeInteger(Number(total))) headers.set('Content-Range', `bytes */${total}`)
+            return NextResponse.json({ error: 'Verified generic Ogg files require a full download without a byte range' }, { status: 416, headers })
+        }
+
+        let container = resolveMediaDownloadContainer(finalUrl, contentType)
+        let limitedBody: ReadableStream<Uint8Array> | null = null
+        if (genericOgg) {
+            const encoding = upstream.headers.get('content-encoding')?.trim().toLowerCase()
+            if ((encoding && encoding !== 'identity') || declaredLength === 0) {
+                void upstream.body.cancel().catch(() => undefined)
+                return NextResponse.json({ error: 'Cannot verify an encoded or empty Ogg file' }, { status: 415 })
+            }
+            const { prefix, stream, complete } = await sniffPrefixAndLimitStream(upstream.body, MAX_MEDIA_BYTES, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS)
+            limitedBody = stream
+            const lengthMatches = declaredLength === null
+                || (complete ? declaredLength === prefix.byteLength : declaredLength >= prefix.byteLength)
+            container = lengthMatches
+                ? identifyOggMedia(prefix, complete || declaredLength === prefix.byteLength)
+                : null
+        }
         if (!container) {
-            void upstream.body.cancel()
-            return NextResponse.json({ error: 'Upstream response is not a downloadable video' }, { status: 415 })
+            void (limitedBody || upstream.body).cancel().catch(() => undefined)
+            return NextResponse.json({ error: 'Upstream response is not a supported downloadable media file' }, { status: 415 })
         }
 
         const headers = new Headers()
@@ -166,15 +169,14 @@ export async function GET(request: NextRequest) {
         headers.set('Cross-Origin-Resource-Policy', 'same-origin')
         headers.set('X-Content-Type-Options', 'nosniff')
         headers.set('X-Galaxy-Max-Media-Bytes', String(MAX_MEDIA_BYTES))
-        for (const name of ['content-length', 'accept-ranges', 'etag', 'last-modified', ...(upstream.status === 206 ? ['content-range'] : [])]) {
+        for (const name of ['content-length', ...(genericOgg ? [] : ['accept-ranges']), 'etag', 'last-modified', ...(upstream.status === 206 ? ['content-range'] : [])]) {
             const value = upstream.headers.get(name)
             if (value) headers.set(name, value)
         }
 
         // Content-Length is only advisory: chunked responses may omit it or lie.
         // Always enforce the byte ceiling on the actual stream as well.
-        const limitedBody = limitReadableStream(upstream.body, MAX_MEDIA_BYTES)
-        return new NextResponse(limitedBody, {
+        return new NextResponse(limitedBody || limitReadableStream(upstream.body, MAX_MEDIA_BYTES), {
             status: upstream.status === 206 ? 206 : 200,
             headers,
         })

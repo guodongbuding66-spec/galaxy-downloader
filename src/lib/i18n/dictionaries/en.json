@@ -842,6 +842,7 @@
     "result": {
         "title": "Parse Result",
         "downloadVideo": "Download Video",
+        "directFileFullOnly": "This original file supports full download only, not preview or resume.",
         "browserDownloadVideo": "Browser HLS",
         "mergeDownloadVideo": "Download Complete Video",
         "mergeDownloadVideoHint": "Audio and video will be merged before the download starts.",

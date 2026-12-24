@@ -49,6 +49,7 @@ export function buildMediaPreviewUrl(request: MediaPreviewRequest): string {
 }
 
 export function canPreviewResultVideo(result: ParsedResultData): boolean {
+    if (result.directFile?.rangeSupported === false) return false
     const videoDownloadUrl = result.downloadVideoUrl || result.originDownloadVideoUrl || null
     const audioDownloadUrl = result.downloadAudioUrl || result.originDownloadAudioUrl || null
     const { videoAction } = getResultMediaActions({
@@ -65,6 +66,7 @@ export function canPreviewResultVideo(result: ParsedResultData): boolean {
 }
 
 export function canPreviewResultAudio(result: ParsedResultData): boolean {
+    if (result.directFile?.rangeSupported === false) return false
     const videoDownloadUrl = result.downloadVideoUrl || result.originDownloadVideoUrl || null
     const audioDownloadUrl = result.downloadAudioUrl || result.originDownloadAudioUrl || null
     const { audioAction } = getResultMediaActions({

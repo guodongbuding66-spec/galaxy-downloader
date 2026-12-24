@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { fetchDailymotionHlsResource } from '@/lib/dailymotion-hls';
+import { applePodcastSource, fetchAppleEpisodePage, fetchApplePodcastLookup, fetchApplePublisherMedia, isApplePodcastId, isOfficialAppleEpisode } from '@/lib/apple-podcast';
+import { normalizeSingleByteRange, validPartialRange } from '@/lib/http-range';
 
 const USER_AGENT =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36';
@@ -43,17 +45,6 @@ type DailymotionSource = {
 
 type DailymotionMetadata = {
     qualities?: Record<string, DailymotionSource[]>;
-};
-
-type AppleLookupItem = {
-    wrapperType?: string;
-    kind?: string;
-    trackId?: number;
-    episodeUrl?: string;
-};
-
-type AppleLookupPayload = {
-    results?: AppleLookupItem[];
 };
 
 type ResolvedMedia = {
@@ -396,92 +387,163 @@ async function handleDailymotionHls(request: NextRequest, headOnly: boolean) {
     return new NextResponse(upstream.body, { status: upstream.status, headers: responseHeaders });
 }
 
-function findFirstStringForKey(value: unknown, key: string): string | null {
-    if (!value || typeof value !== 'object') return null;
-    if (Array.isArray(value)) {
-        for (const item of value) {
-            const found = findFirstStringForKey(item, key);
-            if (found) return found;
-        }
-        return null;
-    }
-    const record = value as Record<string, unknown>;
-    const direct = record[key];
-    if (typeof direct === 'string' && direct.startsWith('http')) return direct;
-    for (const child of Object.values(record)) {
-        const found = findFirstStringForKey(child, key);
-        if (found) return found;
-    }
-    return null;
-}
+const MAX_PODCAST_BYTES = 8 * 1024 ** 3;
+const PODCAST_MIME_EXTENSIONS = new Map([
+    ['audio/mpeg', 'mp3'], ['audio/mp3', 'mp3'], ['audio/x-mp3', 'mp3'],
+    ['audio/mp4', 'm4a'], ['audio/m4a', 'm4a'], ['audio/x-m4a', 'm4a'],
+    ['audio/aac', 'aac'], ['audio/aacp', 'aac'], ['audio/ogg', 'ogg'],
+    ['audio/opus', 'opus'], ['audio/wav', 'wav'], ['audio/x-wav', 'wav'],
+    ['audio/wave', 'wav'], ['audio/flac', 'flac'], ['audio/x-flac', 'flac'],
+    ['audio/webm', 'webm'],
+]);
 
-async function streamUrlFromApplePage(sourceUrl: string): Promise<string | null> {
-    const response = await fetch(sourceUrl, { headers: HTML_HEADERS, redirect: 'follow', cache: 'no-store' });
-    if (!response.ok) return null;
-    const html = await response.text();
-    const scriptMatch = html.match(/<script[^>]+id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i);
-    if (scriptMatch?.[1]) {
-        try {
-            const payload = JSON.parse(scriptMatch[1]);
-            const streamUrl = findFirstStringForKey(payload, 'streamUrl');
-            if (streamUrl) return decodeHtml(streamUrl);
-        } catch {
-            // Fall through to tolerant regex extraction.
-        }
-    }
-    const raw = html.match(/["']streamUrl["']\s*:\s*["']([^"']+)["']/i)?.[1]
-        || html.match(/\\"streamUrl\\"\s*:\s*\\"([^"\\]+)\\"/i)?.[1];
-    return raw ? decodeHtml(raw) : null;
-}
-
-function isAppleEpisode(item: AppleLookupItem): boolean {
-    return item.kind === 'podcast-episode'
-        || item.wrapperType === 'podcastEpisode'
-        || typeof item.episodeUrl === 'string';
-}
-
-async function resolveApplePodcast(request: NextRequest): Promise<ResolvedMedia> {
-    const source = request.nextUrl.searchParams.get('source')?.trim();
-    const episodeId = request.nextUrl.searchParams.get('episodeId')?.trim();
-    if (source && episodeId && /^\d+$/.test(episodeId)) {
-        const streamUrl = await streamUrlFromApplePage(source);
-        if (streamUrl) {
-            return {
-                url: streamUrl,
-                referer: source,
-                filename: `apple-podcast-${episodeId}.m4a`,
-            };
-        }
-    }
-
-    const showId = request.nextUrl.searchParams.get('showId')?.trim();
-    if (!showId || !/^\d+$/.test(showId) || !episodeId || !/^\d+$/.test(episodeId)) {
+async function resolveApplePodcast(request: NextRequest): Promise<{ url: string; episodeId: string }> {
+    const query = request.nextUrl.searchParams;
+    const sourceValue = query.get('source');
+    const episodeId = query.get('episodeId');
+    let showId = query.get('showId');
+    if (!isApplePodcastId(episodeId) || (showId !== null && !isApplePodcastId(showId))
+        || ['source', 'episodeId', 'showId'].some(key => query.getAll(key).length > 1)) {
         throw new Error('Invalid Apple Podcasts identifiers');
     }
-    const lookup = new URL('https://itunes.apple.com/lookup');
-    lookup.searchParams.set('id', showId);
-    lookup.searchParams.set('entity', 'podcastEpisode');
-    lookup.searchParams.set('limit', '200');
-    const payload = await fetchJson<AppleLookupPayload>(lookup.toString(), {
+    if (sourceValue !== null) {
+        const source = applePodcastSource(sourceValue);
+        if (!source || source.episodeId !== episodeId || (showId !== null && showId !== source.showId)) {
+            throw new Error('Invalid Apple Podcasts episode source');
+        }
+        showId = source.showId;
+        const page = await fetchAppleEpisodePage(source, { headers: HTML_HEADERS, signal: request.signal });
+        if (page) return { url: page.streamUrl, episodeId };
+    }
+    if (!isApplePodcastId(showId)) throw new Error('Invalid Apple podcast show ID');
+    const payload = await fetchApplePodcastLookup(showId, { headers: {
         Accept: 'application/json,*/*',
         'Accept-Language': 'en-US,en;q=0.9',
         'User-Agent': 'iTunes/12.13.2 (Windows; Microsoft Windows 10 x64) AppleWebKit/7606.3.2.30005.1',
+    }, signal: request.signal });
+    const candidates = (Array.isArray(payload.results) ? payload.results : []).filter(item =>
+        isOfficialAppleEpisode(item, showId) && String(item.trackId) === episodeId);
+    const urls = new Set(candidates.map(item => item.episodeUrl));
+    const url = urls.size === 1 ? urls.values().next().value : null;
+    if (!url) throw new Error('Apple podcast episode media not found');
+    return { url, episodeId };
+}
+
+/** Stream without buffering while enforcing declared and absolute byte limits. */
+function checkedPodcastBody(body: ReadableStream<Uint8Array>, expectedBytes: number | null): ReadableStream<Uint8Array> {
+    const reader = body.getReader();
+    let bytes = 0;
+    let released = false;
+    const release = () => { if (!released) { reader.releaseLock(); released = true; } };
+    return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            try {
+                const { done, value } = await reader.read();
+                if (done) {
+                    if (!bytes || (expectedBytes !== null && bytes !== expectedBytes)) {
+                        throw new Error('Podcast media content length mismatch');
+                    }
+                    controller.close();
+                    release();
+                    return;
+                }
+                bytes += value.byteLength;
+                if (bytes > MAX_PODCAST_BYTES || (expectedBytes !== null && bytes > expectedBytes)) {
+                    throw new Error('Podcast media exceeds declared or allowed size');
+                }
+                controller.enqueue(value);
+            } catch (error) {
+                if (!released) await reader.cancel(error).catch(() => undefined);
+                release();
+                controller.error(error);
+            }
+        },
+        async cancel(reason) {
+            if (!released) await reader.cancel(reason).catch(() => undefined);
+            release();
+        },
     });
-    const episode = (payload.results || []).find((item) =>
-        isAppleEpisode(item) && String(item.trackId || '') === episodeId && typeof item.episodeUrl === 'string'
-    );
-    if (!episode?.episodeUrl) throw new Error('Apple podcast episode media not found');
-    return {
-        url: episode.episodeUrl,
-        filename: `apple-podcast-${episodeId}.mp3`,
+}
+
+async function handleApplePodcastMedia(request: NextRequest, headOnly: boolean) {
+    let range: string | null;
+    try {
+        range = normalizeSingleByteRange(request.headers.get('range'));
+    } catch {
+        return failure('Invalid podcast byte range', 416);
+    }
+    let media: Awaited<ReturnType<typeof resolveApplePodcast>>;
+    try {
+        media = await resolveApplePodcast(request);
+    } catch (error) {
+        return failure(error instanceof Error ? error.message : 'Unable to resolve Apple podcast', 400);
+    }
+    const headers = new Headers({
+        Accept: 'audio/*,application/octet-stream;q=0.5',
+        'Accept-Encoding': 'identity',
+        'User-Agent': USER_AGENT,
+    });
+    if (range) {
+        headers.set('Range', range);
+        const ifRange = request.headers.get('if-range');
+        if (ifRange && ifRange.length <= 256) headers.set('If-Range', ifRange);
+    }
+    let upstream: Response;
+    try {
+        ({ response: upstream } = await fetchApplePublisherMedia(media.url, { headers, signal: request.signal }));
+    } catch {
+        return failure('Unable to fetch resolved podcast media', 502);
+    }
+    const reject = (message: string, status: number) => {
+        void upstream.body?.cancel();
+        return failure(message, status);
     };
+    const rawRange = upstream.headers.get('content-range');
+    if (upstream.status === 416) {
+        const response = reject('Podcast byte range is not satisfiable', 416);
+        if (range && rawRange && /^bytes \*\/\d{1,16}$/.test(rawRange)) response.headers.set('Content-Range', rawRange);
+        return response;
+    }
+    if (![200, 206].includes(upstream.status) || !upstream.body) return reject('Podcast media unavailable', 502);
+    const mime = upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
+    const extension = PODCAST_MIME_EXTENSIONS.get(mime);
+    if (!extension) return reject('Publisher returned unsupported podcast audio type', 415);
+    const encoding = upstream.headers.get('content-encoding')?.trim().toLowerCase();
+    if (encoding && encoding !== 'identity') return reject('Unexpected podcast content encoding', 502);
+    const rawLength = upstream.headers.get('content-length');
+    let expectedBytes = rawLength === null ? null : Number(rawLength);
+    if (rawLength !== null && (!/^\d{1,16}$/.test(rawLength) || !Number.isSafeInteger(expectedBytes)
+        || expectedBytes! <= 0 || expectedBytes! > MAX_PODCAST_BYTES)) {
+        return reject('Invalid or oversized podcast content length', 502);
+    }
+    if (upstream.status === 206) {
+        if (!range || !validPartialRange(range, rawRange, rawLength)) return reject('Invalid podcast partial response', 502);
+        const match = rawRange!.match(/^bytes (\d+)-(\d+)\//i)!;
+        expectedBytes = Number(match[2]) - Number(match[1]) + 1;
+        if (expectedBytes > MAX_PODCAST_BYTES) return reject('Podcast range exceeds size limit', 502);
+    }
+    const responseHeaders = new Headers({
+        'Content-Type': mime,
+        'Content-Disposition': `attachment; filename="apple-podcast-${media.episodeId}.${extension}"`,
+        'Cache-Control': 'private, no-store',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+    });
+    if (expectedBytes !== null) responseHeaders.set('Content-Length', String(expectedBytes));
+    if (upstream.status === 206) responseHeaders.set('Content-Range', rawRange!);
+    for (const name of ['accept-ranges', 'etag', 'last-modified']) copyHeader(upstream.headers, responseHeaders, name);
+    if (headOnly) {
+        void upstream.body.cancel();
+        return new NextResponse(null, { status: upstream.status, headers: responseHeaders });
+    }
+    return new NextResponse(checkedPodcastBody(upstream.body, expectedBytes), { status: upstream.status, headers: responseHeaders });
 }
 
 async function resolveMedia(request: NextRequest): Promise<ResolvedMedia> {
     const platform = request.nextUrl.searchParams.get('platform')?.trim();
     if (platform === 'vimeo') return resolveVimeo(request);
     if (platform === 'dailymotion') return resolveDailymotion(request);
-    if (platform === 'apple_podcasts') return resolveApplePodcast(request);
     throw new Error('Unsupported local media platform');
 }
 
@@ -542,6 +604,7 @@ async function handleDirectMedia(request: NextRequest, headOnly: boolean) {
 async function handle(request: NextRequest, headOnly: boolean) {
     const platform = request.nextUrl.searchParams.get('platform')?.trim();
     const mode = request.nextUrl.searchParams.get('mode')?.trim();
+    if (platform === 'apple_podcasts') return handleApplePodcastMedia(request, headOnly);
     if (platform === 'dailymotion' && mode === 'hls') {
         return handleDailymotionHls(request, headOnly);
     }
