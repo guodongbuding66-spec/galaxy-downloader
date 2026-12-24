@@ -1,6 +1,6 @@
 import { rasterExtension, sniffRasterType } from './raster-image-file'
 
-export const FORMATS = ['image/png', 'image/jpeg', 'image/webp'] as const
+export const FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'] as const
 export type ImageFormat = (typeof FORMATS)[number]
 export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
 export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings'
@@ -13,7 +13,7 @@ export function checkBatch(files: readonly Pick<File, 'size'>[]) {
 }
 
 function dimensions(width: number, height: number) {
-    if (!width || !height) fail('invalid')
+    if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) fail('invalid')
     if (width > IMAGE_LIMITS.side || height > IMAGE_LIMITS.side || width * height > IMAGE_LIMITS.pixels) fail('large')
     return { width, height }
 }
@@ -39,6 +39,71 @@ export function scaledImageSize(width: number, height: number, maximumSide: numb
         height: Math.max(1, Math.round(height * maximumSide / longest))}
 }
 
+const BMP_HEADER_BYTES = 54
+function bmpLayout(width: number, height: number) {
+    dimensions(width, height)
+    const stride = Math.ceil(width * 3 / 4) * 4
+    return { stride, dataBytes: stride * height }
+}
+/** Explicit, conservative 24-bit BI_RGB Windows BITMAPINFOHEADER subset.
+ * Every pixel row (including 4-byte alignment padding) must be present. */
+export function inspectBmp24(bytes: Uint8Array) {
+    if (bytes.length < BMP_HEADER_BYTES || bytes[0] !== 0x42 || bytes[1] !== 0x4d) fail('invalid')
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (v.getUint32(2, true) !== bytes.length || v.getUint32(6, true) !== 0) fail('invalid')
+    if (v.getUint32(14, true) !== 40 || v.getUint16(28, true) !== 24 ||
+        v.getUint32(30, true) !== 0 || v.getUint32(46, true) !== 0) fail('unsupported')
+    if (v.getUint16(26, true) !== 1) fail('invalid')
+    const width = v.getInt32(18, true), signedHeight = v.getInt32(22, true)
+    const height = Math.abs(signedHeight)
+    const {stride, dataBytes} = bmpLayout(width, height)
+    const offset = v.getUint32(10, true)
+    const declaredDataBytes = v.getUint32(34, true)
+    // No palette, additional DIB fields, embedded profile, partial rows or
+    // unexplained trailing data. A gap before pixels is allowed and bounded.
+    if (offset < BMP_HEADER_BYTES || offset + dataBytes !== bytes.length ||
+        (declaredDataBytes !== 0 && declaredDataBytes !== dataBytes)) fail('invalid')
+    return {width, height, topDown: signedHeight < 0, offset, stride}
+}
+/** Build a canonical complete 24-bit BMP container before writing its BGR rows. */
+export function allocateBmp24(width: number, height: number) {
+    const {stride, dataBytes} = bmpLayout(width, height)
+    const total = BMP_HEADER_BYTES + dataBytes
+    if (total > IMAGE_LIMITS.batchBytes) fail('output')
+    const bytes = new Uint8Array(total)
+    bytes.set([0x42, 0x4d])
+    const v = new DataView(bytes.buffer)
+    v.setUint32(2, total, true); v.setUint32(10, BMP_HEADER_BYTES, true)
+    v.setUint32(14, 40, true); v.setInt32(18, width, true); v.setInt32(22, height, true)
+    v.setUint16(26, 1, true); v.setUint16(28, 24, true)
+    v.setUint32(34, dataBytes, true)
+    return {bytes, stride}
+}
+async function encodeBmp24(ctx: CanvasRenderingContext2D, width: number, height: number, signal: AbortSignal) {
+    const {bytes, stride} = allocateBmp24(width, height)
+    // Read stripes instead of allocating a full extra RGBA frame. Yield
+    // between stripes to let a slow device service Stop while writing rows.
+    const stripeRows = Math.min(128, Math.max(1, Math.floor(262144 / width)))
+    for (let y=0; y<height; y+=stripeRows) {
+        signal.throwIfAborted()
+        const rows = Math.min(stripeRows, height-y)
+        const rgba = ctx.getImageData(0, y, width, rows).data
+        for (let row=0; row<rows; ++row) {
+            let src = row * width * 4
+            let dst = BMP_HEADER_BYTES + (height-1-y-row) * stride
+            for (let x=0; x<width; ++x) {
+                // BMP stores BGR bottom-up. Fresh array padding stays zero.
+                bytes[dst++] = rgba[src+2]; bytes[dst++] = rgba[src+1]; bytes[dst++] = rgba[src]
+                src += 4
+            }
+        }
+        if (y + rows < height) await new Promise<void>(resolve => setTimeout(resolve, 0))
+    }
+    signal.throwIfAborted()
+    inspectBmp24(bytes)
+    return new Blob([bytes], {type:'image/bmp'})
+}
+
 const PNG_CRC_TABLE = Uint32Array.from({length:256}, (_,n) => {
     let crc = n
     for (let i=0; i<8; ++i) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
@@ -57,6 +122,10 @@ export function inspectLocalImage(bytes: Uint8Array) {
     const mime = sniffRasterType(bytes)
     const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
+    if (mime === 'image/bmp') {
+        const {width, height} = inspectBmp24(bytes)
+        return {mime, width, height}
+    }
     if (mime === 'image/png') {
         if (bytes.length < 33 || v.getUint32(8) !== 13 || tag(12) !== 'IHDR') fail('invalid')
         const size = dimensions(v.getUint32(16), v.getUint32(20))
@@ -174,18 +243,20 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         signal.throwIfAborted()
         const original = dimensions(img.naturalWidth, img.naturalHeight)
         // JPEG/WebP EXIF orientation can swap the displayed axes.
-        if (!((original.width === info.width && original.height === info.height) || (original.height === info.width && original.width === info.height))) fail('invalid')
+        if (!(original.width === info.width && original.height === info.height) &&
+            !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
         const size = scaledImageSize(original.width, original.height, options.maximumSide)
         canvas.width = size.width
         canvas.height = size.height
         const ctx = canvas.getContext('2d')
         if (!ctx) fail('unsupported')
-        if (format === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
+        if (format === 'image/jpeg' || format === 'image/bmp') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
         ctx.imageSmoothingEnabled = true
         ctx.imageSmoothingQuality = 'high'
         ctx.drawImage(img, 0, 0, size.width, size.height)
-        const blob = await new Promise<Blob | null>(resolve =>
-            canvas.toBlob(resolve, format, format === 'image/png' ? undefined : options.quality / 100))
+        const blob = format === 'image/bmp' ? await encodeBmp24(ctx, size.width, size.height, signal) :
+            await new Promise<Blob | null>(resolve =>
+                canvas.toBlob(resolve, format, format === 'image/png' ? undefined : options.quality / 100))
         signal.throwIfAborted()
         // Unsupported encoders can silently substitute PNG. Never mislabel that file.
         if (!blob || !blob.size || blob.type !== format || blob.size > IMAGE_LIMITS.batchBytes) fail('output')

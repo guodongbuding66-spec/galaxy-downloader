@@ -87,6 +87,10 @@ export const EXTRA_PLATFORM_EVIDENCE: PlatformDirectoryEntry[] = [
       ...verified('image',['Pexels','pexels.com'],'downloadVerified','originalImage') },
     { key:'project-gutenberg', name:'Project Gutenberg',
       ...verified('document',['Gutenberg','Project Gutenberg','gutenberg.org'],'downloadVerified','bookTextIllustration') },
+    { key:'nasa-image-library', name:'NASA Image and Video Library',
+      ...verified('image',['NASA','NASA Image Library','images.nasa.gov'],'downloadVerified','staticImages') },
+    { key:'library-of-congress', name:'Library of Congress',
+      ...verified('image',['LOC','Library of Congress','loc.gov','美国国会图书馆','美國國會圖書館'],'downloadVerified','staticImages') },
     { key:'the-met-open-access', name:'The Met Open Access',
       ...verified('image',['Met','The Met','Metropolitan Museum','metmuseum.org','collectionapi.metmuseum.org'],'downloadVerified','directImageOnly') },
 ]

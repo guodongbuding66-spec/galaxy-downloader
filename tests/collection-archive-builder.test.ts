@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import JSZip from 'jszip'
 import {collectionLabels} from '../src/lib/collection-labels'
 import {afterEach, expect, it, vi} from 'vitest'
@@ -18,6 +19,13 @@ it('writes the original reports and subtitle formats and records failed rows wit
   for (const file of ['collection.csv','collection.xlsx','001/metadata.json']) expect(zip.file(file)).not.toBeNull()
   expect(JSON.parse(await zip.file('archive-report.json')!.async('text'))).toMatchObject({savedAssets:3,savedSubtitleTracks:1,failures:['https://fixture.invalid/missing: missing']})
   expect([result.saved,result.failed]).toEqual([3,1])
+  const manifest=JSON.parse(await zip.file('integrity.json')!.async('string'))
+  expect(manifest.files.map((file:{path:string})=>file.path)).toEqual(Object.values(zip.files).filter(file=>!file.dir&&!['integrity.json','SHA256SUMS'].includes(file.name)).map(file=>file.name).sort())
+  for(const item of manifest.files) {
+    const actual=await zip.file(item.path)!.async('uint8array')
+    expect(item.bytes).toBe(actual.byteLength)
+    expect(item.sha256).toBe(createHash('sha256').update(actual).digest('hex'))
+  }
 })
 it('never emits a completed archive for a cancelled request',async()=>{
  const opt=options();opt.task.abort()

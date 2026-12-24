@@ -125,6 +125,8 @@ export interface UnifiedParseResult {
         publishedAt?: string;
         siteName?: string;
         documentType?: WebDocumentType;
+        /** A catalog-provided raster derivative, not a preservation master. */
+        imageRendition?: 'catalog';
         cover?: string | null;
         platform: string;
         downloadAudioUrl: string | null;

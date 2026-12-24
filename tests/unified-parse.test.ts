@@ -89,3 +89,13 @@ describe('requestUnifiedParse reload guard', () => {
         expect(dispatchEvent.mock.calls[0][0].type).toBe(TODAY_PARSE_STATS_REFRESH_EVENT)
     })
 })
+
+it('does not retry a denied or throttled public photo catalog through another provider',async()=>{
+    for (const [status,code] of [[429,'RATE_LIMITED'],[422,'UNSUPPORTED_PLATFORM']] as const){
+        const fetchMock=vi.fn(async()=>new Response(JSON.stringify({success:false,status,code,details:{parser:'public-photo-catalog',noFallback:true}}),{status}))
+        vi.stubGlobal('fetch',fetchMock)
+        await expect(requestUnifiedParse('https://images.nasa.gov/details/photo')).rejects.toMatchObject({code})
+        expect(fetchMock).toHaveBeenCalledOnce()
+        vi.unstubAllGlobals()
+    }
+})

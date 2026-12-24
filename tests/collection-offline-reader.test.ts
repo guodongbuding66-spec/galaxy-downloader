@@ -37,6 +37,14 @@ it('packages an offline reading index for successful, partial and failed rows, r
   expect(html).not.toMatch(/(?:src|href)="https?:/i)
   for (const match of html.matchAll(/(?:src|href)="([^"#]+)"/g)) expect(zip.file(match[1]!.replace(/^\.\//,''))).not.toBeNull()
   expect(html).not.toContain('image-002')
+  const manifest=JSON.parse(await zip.file('integrity.json')!.async('string'))
+  expect(manifest.files.map((file:{path:string})=>file.path)).toContain('001/image-001.png')
+  expect(manifest.files.map((file:{path:string})=>file.path)).not.toContain('001/image-002.png')
+  for(const file of manifest.files) {
+    const actual=await zip.file(file.path)!.async('uint8array')
+    expect(file.bytes).toBe(actual.byteLength)
+    expect(file.sha256).toBe(createHash('sha256').update(actual).digest('hex'))
+  }
 })
 it.each([
  ['HTML with a PNG label',()=>new Response('Not a picture',{headers:{'content-type':'image/png'}})],

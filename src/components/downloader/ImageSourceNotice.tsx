@@ -9,7 +9,15 @@ const messages: Record<string,string> = {
   es: 'Se priorizan los archivos de origen disponibles. No se verifica ni elimina ninguna marca de agua.',
   ru: 'Предпочтение отдаётся исходным файлам. Наличие водяных знаков не проверяется; они не удаляются.',
 }
-export function ImageSourceNotice() {
+const catalogMessages: Record<string,string> = {
+  zh: '保存目录提供的可下载图片版本（非馆藏原始母版）；未进行水印检测或移除。',
+  'zh-tw': '儲存目錄提供的可下載圖片版本（非館藏原始母版）；未進行浮水印偵測或移除。',
+  en: 'Save an available catalog image rendition, not the archival master. Watermarks are not checked or removed.',
+  ja: '目録が提供する画像版を保存します（保存用マスターではありません）。透かしの確認・除去は行いません。',
+  es: 'Se guarda una versión disponible del catálogo, no el máster de archivo. No se verifica ni elimina ninguna marca de agua.',
+  ru: 'Сохраняется доступная версия изображения из каталога, не архивный мастер. Водяные знаки не проверяются и не удаляются.',
+}
+export function ImageSourceNotice({catalogRendition = false}: {catalogRendition?: boolean}) {
   const locale = (usePathname() || '').split('/').filter(Boolean)[0] || 'en'
-  return <p className="text-xs leading-5 text-muted-foreground">{messages[locale] || messages.en}</p>
+  return <p className="text-xs leading-5 text-muted-foreground">{catalogRendition ? (catalogMessages[locale] || catalogMessages.en) : (messages[locale] || messages.en)}</p>
 }

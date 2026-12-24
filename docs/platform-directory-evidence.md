@@ -22,6 +22,8 @@ limited to the observed content/formats.
 | Bluesky | Complete file | Two public CDN **thumbnail** WebP files, not full-resolution originals |
 | Wikimedia Commons | Complete file | CC0 original JPEG images, 537,836 / 678,937 B |
 | Pexels | Complete file | Original JPEG, 773,615 B, source hash |
+| NASA Image and Video Library | Complete file | Blue Marble catalog large JPEG, 1920×1920, 493,767 B, SHA-256 `9bfe8aef76ee3385cedd6123cc9480d666209686e9f01066b7895319b789e3d4` matched upstream and production relay. The observed real metadata selects that rendition; not an archival master. |
+| Library of Congress | Complete file | A View in 1843, 1024×826 JPEG service derivative, 117,932 B, SHA-256 `4aeb46a5b8a5cb9ec3949b6f1064f8fcbe455074493c22c90e00ad6ef06735a1` matched upstream and production relay. The observed real metadata selects that rendition; not the master TIFF. |
 | The Met Open Access | Complete file | Direct public-domain JPEG, 5,219,625 B; object-page fetch failed (429), **not** object-page parser verification |
 | Niconico / Dailymotion / Streamable / Twitch / Kuaishou / Rumble / Coub / Rutube | Parse only | Actual video metadata; no complete accepted file |
 | Odysee | Parse only | Actual audio metadata; no complete accepted audio |

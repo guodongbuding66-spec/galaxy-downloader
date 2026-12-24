@@ -81,5 +81,5 @@ export function buildOfflineReader(entries: ReaderEntry[], locale: Locale, copy:
     '<p role="status" aria-live="polite" aria-atomic="true">'+escape(copy.offlineVisible)+': <span id="offline-visible-count">'+entries.length+'</span> / '+entries.length+
     '<span id="offline-empty" hidden> · '+escape(copy.offlineEmpty)+'</span></p>'+
     '<nav aria-label="'+escape(copy.offlineContents)+'"><h2>'+escape(copy.offlineContents)+'</h2><ol id="reader-toc">'+toc+'</ol></nav>'+
-    '<main id="reader-entries">'+sections+'</main><footer><a href="archive-report.json">archive-report.json</a></footer><script>'+READER_SEARCH_SCRIPT+'</script></body></html>'
+    '<main id="reader-entries">'+sections+'</main><footer><a href="archive-report.json">archive-report.json</a> · <a href="verify.html">'+escape(copy.integrityTitle)+'</a> · <a href="integrity.json">integrity.json</a> · <a href="SHA256SUMS">SHA256SUMS</a></footer><script>'+READER_SEARCH_SCRIPT+'</script></body></html>'
 }

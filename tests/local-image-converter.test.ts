@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest'
-import {checkBatch, IMAGE_LIMITS, inspectLocalImage, nextImageName, parseMaximumSide, scaledImageSize} from '../src/lib/local-image-converter'
+import {allocateBmp24, checkBatch, IMAGE_LIMITS, inspectBmp24, inspectLocalImage, nextImageName, parseMaximumSide, scaledImageSize} from '../src/lib/local-image-converter'
 
 const jpg = Uint8Array.from([255,216,255,224,0,4,1,2,255,194,0,11,8,0,17,0,31,1,1,17,0,255,218,0,8,1,1,0,0,63,0,67,255,0,255,217])
 const png = (w:number,h:number,anim=false) => {
@@ -76,5 +76,72 @@ describe('maximum long edge', () => {
         for (const limit of [0,-1,1.5,8193,Infinity,NaN]) expect(()=>scaledImageSize(10,10,limit)).toThrow('settings')
         expect(()=>scaledImageSize(8193,1,1)).toThrow('large')
         expect(()=>scaledImageSize(4000,4001,8)).toThrow('large')
+    })
+})
+
+describe('24-bit uncompressed BMP', () => {
+    const fixture = (topDown=false, gap=0) => {
+        // Independent 3-by-2 image: each nine-byte BGR row has three padding bytes.
+        const bytes = new Uint8Array(54+gap+24)
+        bytes.set([66,77])
+        const view = new DataView(bytes.buffer)
+        view.setUint32(2,bytes.length,true); view.setUint32(10,54+gap,true)
+        view.setUint32(14,40,true); view.setInt32(18,3,true); view.setInt32(22,topDown?-2:2,true)
+        view.setUint16(26,1,true); view.setUint16(28,24,true)
+        view.setUint32(34,24,true)
+        bytes.set([0,0,255,0,255,0,255,0,0,0,0,0, 255,255,255,255,0,255,255,255,0,0,0,0],54+gap)
+        return bytes
+    }
+    it('accepts exact padded rows, both directions, bounded gaps, and optional image size field',()=>{
+        expect(inspectBmp24(fixture())).toEqual({width:3,height:2,topDown:false,offset:54,stride:12})
+        expect(inspectBmp24(fixture(true,7))).toEqual({width:3,height:2,topDown:true,offset:61,stride:12})
+        const noSize=fixture(); new DataView(noSize.buffer).setUint32(34,0,true)
+        expect(inspectLocalImage(noSize)).toEqual({mime:'image/bmp',width:3,height:2})
+    })
+    it('rejects malformed dimensions, header fields, overlapping offsets and partial/padded rows',()=>{
+        for(const [offset,value] of [[2,77],[6,1],[10,53],[10,1000],[18,0],[18,0xffffffff],[22,0],[34,1]]) {
+            const bytes=fixture(); new DataView(bytes.buffer).setUint32(offset,value,true)
+            expect(()=>inspectLocalImage(bytes)).toThrow('invalid')
+        }
+        const planes=fixture(); new DataView(planes.buffer).setUint16(26,2,true)
+        expect(()=>inspectLocalImage(planes)).toThrow('invalid')
+        const truncated=fixture().slice(0,-1); new DataView(truncated.buffer).setUint32(2,truncated.length,true)
+        expect(()=>inspectLocalImage(truncated)).toThrow('invalid')
+        const extra=new Uint8Array(fixture().length+1); extra.set(fixture())
+        new DataView(extra.buffer).setUint32(2,extra.length,true)
+        expect(()=>inspectLocalImage(extra)).toThrow('invalid')
+        const oversized=fixture(); new DataView(oversized.buffer).setInt32(18,8193,true)
+        expect(()=>inspectLocalImage(oversized)).toThrow('large')
+    })
+    it('rejects unsupported DIB versions, palettes, depth, and compression instead of misdecoding',()=>{
+        for (const [offset,value] of [[14,108],[28,32],[28,8],[30,1],[46,1]]) {
+            const bytes=fixture(); const v=new DataView(bytes.buffer)
+            if(offset===28) v.setUint16(offset,value,true); else v.setUint32(offset,value,true)
+            expect(()=>inspectLocalImage(bytes)).toThrow('unsupported')
+        }
+    })
+    it('allocates a canonical bottom-up BGR container including exact padding',()=>{
+        const {bytes,stride}=allocateBmp24(3,2)
+        const v=new DataView(bytes.buffer)
+        expect(stride).toBe(12); expect(bytes.length).toBe(78)
+        expect(v.getUint32(2,true)).toBe(78); expect(v.getUint32(10,true)).toBe(54)
+        expect(v.getUint32(14,true)).toBe(40); expect(v.getInt32(18,true)).toBe(3)
+        expect(v.getInt32(22,true)).toBe(2); expect(v.getUint16(26,true)).toBe(1)
+        expect(v.getUint16(28,true)).toBe(24); expect(v.getUint32(30,true)).toBe(0)
+        expect(v.getUint32(34,true)).toBe(24)
+        expect(inspectBmp24(bytes)).toEqual({width:3,height:2,topDown:false,offset:54,stride:12})
+        expect(bytes.subarray(54).every(n=>n===0)).toBe(true)
+        expect(nextImageName('native.png','image/bmp',new Set())).toBe('native.bmp')
+        expect(()=>allocateBmp24(8193,1)).toThrow('large')
+    })
+})
+
+describe('GIF support boundary', () => {
+    it('refuses both a still and multi-image GIF until full LZW/frame validation exists', () => {
+        const header=[71,73,70,56,57,97,1,0,1,0,128,0,0,0,0,0,255,255,255]
+        const frame=[44,0,0,0,0,1,0,1,0,0,2,2,68,1,0]
+        for(const frames of [frame,[...frame,...frame]]) {
+            expect(()=>inspectLocalImage(Uint8Array.from([...header,...frames,59]))).toThrow('unsupported')
+        }
     })
 })
