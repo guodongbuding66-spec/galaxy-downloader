@@ -180,7 +180,13 @@ def main() -> None:
         assert value not in source, f"semantic color literal leaked into desktop_ui.py: {value}"
 
     _assert_spacing_is_tokenized(LOCAL_ENGINE / "_desktop_ui_impl.py")
-    for name in ("desktop_transfers.py", "desktop_qr_transfer.py", "desktop_telegram_download.py"):
+    # V1.8 moved the actual transfer workspace into the compatibility
+    # facade's legacy implementation. Test that implementation rather than
+    # expecting widget spacing/font declarations in the import facade.
+    transfer_facade = (LOCAL_ENGINE / "desktop_transfers.py").read_text(encoding="utf-8")
+    assert "import desktop_transfers_legacy as _legacy" in transfer_facade
+    assert "_legacy.install_desktop_transfers(engine_module)" in transfer_facade
+    for name in ("desktop_transfers_legacy.py", "desktop_qr_transfer.py", "desktop_telegram_download.py"):
         _assert_transfer_workspace_tokenized(LOCAL_ENGINE / name)
     _assert_accessibility_contract()
 
