@@ -62,6 +62,7 @@ type WorkbenchCopy = {
     recoveryAction: string;
     helperTitle: string;
     helperDescription: string;
+    helperPreparing: string;
 };
 
 const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
@@ -73,6 +74,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         recoveryAction: '重新加载页面',
         helperTitle: '工具与平台说明',
         helperDescription: '历史记录、平台说明和辅助工具按需展开。',
+        helperPreparing: '正在准备工具与平台目录，加载完成后可展开。',
     },
     'zh-tw': {
         inputLabel: '媒體連結或分享文字',
@@ -82,6 +84,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         recoveryAction: '重新載入頁面',
         helperTitle: '工具與平台說明',
         helperDescription: '歷史記錄、平台說明與輔助工具按需展開。',
+        helperPreparing: '正在準備工具與平台目錄，載入完成後可展開。',
     },
     en: {
         inputLabel: 'Media URL or shared text',
@@ -91,6 +94,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         recoveryAction: 'Reload page',
         helperTitle: 'Tools and platform notes',
         helperDescription: 'History, platform notes and secondary tools stay collapsed until needed.',
+        helperPreparing: 'Preparing tools and the platform directory. Open when ready.',
     },
     ja: {
         inputLabel: 'メディアURLまたは共有テキスト',
@@ -100,6 +104,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         recoveryAction: 'ページを再読み込み',
         helperTitle: 'ツールとプラットフォーム情報',
         helperDescription: '履歴や補助ツールは必要なときだけ展開できます。',
+        helperPreparing: 'ツールとプラットフォーム一覧を準備中です。読み込み後に展開できます。',
     },
     es: {
         inputLabel: 'URL del medio o texto compartido',
@@ -109,6 +114,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         recoveryAction: 'Recargar página',
         helperTitle: 'Herramientas y notas de plataformas',
         helperDescription: 'El historial y las herramientas secundarias permanecen plegados hasta que los necesites.',
+        helperPreparing: 'Preparando herramientas y directorio. Podrás abrirlos cuando estén listos.',
     },
     ru: {
         inputLabel: 'Ссылка на медиа или текст публикации',
@@ -118,6 +124,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         recoveryAction: 'Перезагрузить страницу',
         helperTitle: 'Инструменты и сведения о платформах',
         helperDescription: 'История и вспомогательные инструменты раскрываются только при необходимости.',
+        helperPreparing: 'Подготовка инструментов и каталога. Их можно открыть после загрузки.',
     },
 };
 
@@ -618,6 +625,7 @@ export function UnifiedDownloader({
                             <div data-input-recovery className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/40 px-3 py-1 text-xs">
                                 <p role="status" className="min-w-0 flex-1 text-muted-foreground">
                                     {workbenchCopy.recoveryMessage}
+                                    {(leftRail || rightRail) && <span className="sr-only"> {workbenchCopy.helperPreparing}</span>}
                                 </p>
                                 <a href="" className="inline-flex min-h-11 items-center rounded-md px-2 font-medium text-foreground underline underline-offset-2">
                                     {workbenchCopy.recoveryAction}
@@ -645,15 +653,31 @@ export function UnifiedDownloader({
 
                     </div>
                     {(leftRail || rightRail) && (
-                        <details className="group min-w-0 rounded-xl border bg-card p-3 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-6rem)] xl:overflow-auto">
-                            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md px-1 py-2 text-sm outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                        <details
+                            data-downloader-helper
+                            aria-busy={!formReady}
+                            className={`group min-w-0 rounded-xl border bg-card p-3 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-6rem)] xl:overflow-auto ${!formReady ? 'cursor-wait' : ''}`}
+                        >
+                            {/* Native details can toggle before React attaches, then
+                                lose that action if hydration replaces the SSR node.
+                                As with the form, explicitly gate input until ready. */}
+                            <summary
+                                inert={!formReady}
+                                aria-disabled={!formReady ? true : undefined}
+                                tabIndex={formReady ? undefined : -1}
+                                className={`flex list-none items-center justify-between gap-3 rounded-md px-1 py-2 text-sm outline-none ${formReady ? 'cursor-pointer transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring' : 'cursor-wait'}`}
+                            >
                                 <div className="min-w-0">
                                     <span className="font-medium">{workbenchCopy.helperTitle}</span>
-                                    <span className="mt-1 block text-xs font-normal text-muted-foreground">
-                                        {workbenchCopy.helperDescription}
+                                    <span data-helper-description className="mt-1 block text-xs font-normal text-muted-foreground">
+                                        {formReady ? workbenchCopy.helperDescription : workbenchCopy.helperPreparing}
                                     </span>
                                 </div>
-                                <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180" aria-hidden="true" />
+                                {formReady ? (
+                                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-180" aria-hidden="true" />
+                                ) : (
+                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none" aria-hidden="true" />
+                                )}
                             </summary>
                             <div className="grid gap-3 pt-3 [&>*]:min-w-0">
                                 {leftRail}

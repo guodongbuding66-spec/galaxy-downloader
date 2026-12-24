@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import { fetchDailymotionHlsResource } from '@/lib/dailymotion-hls';
+import { DAILYMOTION_HLS_USER_AGENT, DailymotionHlsAccessError, dailymotionHlsAccessError, fetchDailymotionHlsResource, readDailymotionHlsPlaylist, safeDailymotionTarget, selectDailymotionHlsTarget, validatedDailymotionUri } from '@/lib/dailymotion-hls';
 import { applePodcastSource, fetchAppleEpisodePage, fetchApplePodcastLookup, fetchApplePublisherMedia, isApplePodcastId, isOfficialAppleEpisode } from '@/lib/apple-podcast';
 import { normalizeSingleByteRange, validPartialRange } from '@/lib/http-range';
 
@@ -18,12 +18,6 @@ const HTML_HEADERS = {
     'Accept-Language': 'en-US,en;q=0.9',
     'User-Agent': USER_AGENT,
 };
-
-const DAILYMOTION_MEDIA_HOSTS = [
-    'dmcdn.net',
-    'dailymotion.com',
-    'dailymotioncdn.com',
-];
 
 type VimeoProgressive = {
     url?: string;
@@ -54,10 +48,10 @@ type ResolvedMedia = {
     filename: string;
 };
 
-function failure(message: string, status: number) {
+function failure(message: string, status: number, code?: string) {
     const response = NextResponse.json({
         success: false,
-        code: status === 400 || status === 403 ? 'BAD_REQUEST' : 'UPSTREAM_ERROR',
+        code: code || (status === 400 || status === 403 ? 'BAD_REQUEST' : 'UPSTREAM_ERROR'),
         status,
         error: message,
     }, { status });
@@ -215,7 +209,14 @@ function dailymotionMetadataUrl(id: string): string {
 }
 
 async function fetchDailymotionMetadata(id: string): Promise<DailymotionMetadata> {
-    return fetchJson<DailymotionMetadata>(dailymotionMetadataUrl(id));
+    const response = await fetchDailymotionHlsResource({
+        id, target: new URL(dailymotionMetadataUrl(id)), userAgent: DAILYMOTION_HLS_USER_AGENT,
+    });
+    if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw dailymotionHlsAccessError(response.status) || new Error(`Metadata request failed (${response.status})`);
+    }
+    return response.json() as Promise<DailymotionMetadata>;
 }
 
 function dailymotionMp4Formats(metadata: DailymotionMetadata): Array<{ quality: string; url: string }> {
@@ -233,16 +234,7 @@ function dailymotionMp4Formats(metadata: DailymotionMetadata): Array<{ quality: 
 }
 
 function dailymotionMasterHls(metadata: DailymotionMetadata): URL | null {
-    for (const sources of Object.values(metadata.qualities || {})) {
-        if (!Array.isArray(sources)) continue;
-        const source = sources.find((item) =>
-            typeof item?.url === 'string'
-            && item.url.length > 0
-            && (item.type?.toLowerCase().includes('mpegurl') || item.url.includes('.m3u8'))
-        );
-        if (source?.url) return safeDailymotionTarget(source.url.split('#')[0]);
-    }
-    return null;
+    return selectDailymotionHlsTarget(metadata.qualities);
 }
 
 async function resolveDailymotion(request: NextRequest): Promise<ResolvedMedia> {
@@ -262,21 +254,6 @@ async function resolveDailymotion(request: NextRequest): Promise<ResolvedMedia> 
     };
 }
 
-function allowedDailymotionHost(hostname: string): boolean {
-    const host = hostname.toLowerCase();
-    return DAILYMOTION_MEDIA_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
-}
-
-function safeDailymotionTarget(raw: string): URL | null {
-    try {
-        const url = new URL(raw);
-        if (url.protocol !== 'https:' || !allowedDailymotionHost(url.hostname)) return null;
-        return url;
-    } catch {
-        return null;
-    }
-}
-
 function dailymotionRelayUrl(request: NextRequest, id: string, target: string): string {
     const url = new URL('/api/local-media', request.nextUrl.origin);
     url.searchParams.set('platform', 'dailymotion');
@@ -287,13 +264,7 @@ function dailymotionRelayUrl(request: NextRequest, id: string, target: string): 
 }
 
 function rewriteDailymotionUri(base: URL, raw: string, request: NextRequest, id: string): string {
-    try {
-        const target = new URL(raw, base);
-        if (target.protocol !== 'https:' || !allowedDailymotionHost(target.hostname)) return raw;
-        return dailymotionRelayUrl(request, id, target.toString());
-    } catch {
-        return raw;
-    }
+    return dailymotionRelayUrl(request, id, validatedDailymotionUri(base, raw).toString());
 }
 
 function rewriteDailymotionPlaylist(text: string, base: URL, request: NextRequest, id: string): string {
@@ -335,19 +306,26 @@ async function handleDailymotionHls(request: NextRequest, headOnly: boolean) {
         try {
             target = dailymotionMasterHls(await fetchDailymotionMetadata(id));
         } catch (error) {
+            if (error instanceof DailymotionHlsAccessError) return failure(error.message, error.status, error.code);
             return failure(error instanceof Error ? error.message : 'Unable to resolve Dailymotion HLS', 502);
         }
         if (!target) return failure('Dailymotion HLS stream not available', 502);
     }
 
-    const range = request.headers.get('range');
+    let range: string | null;
+    try {
+        range = normalizeSingleByteRange(request.headers.get('range'));
+    } catch {
+        return failure('Invalid Dailymotion byte range', 416);
+    }
     let upstream: Response;
     try {
         upstream = await fetchDailymotionHlsResource({
             id,
             target,
             range,
-            userAgent: USER_AGENT,
+            userAgent: DAILYMOTION_HLS_USER_AGENT,
+            signal: request.signal,
         });
     } catch (error) {
         const detail = error instanceof Error ? error.message : 'Unable to fetch Dailymotion HLS resource';
@@ -356,6 +334,9 @@ async function handleDailymotionHls(request: NextRequest, headOnly: boolean) {
 
     if (!upstream.ok || !upstream.body) {
         void upstream.body?.cancel();
+        const denial = dailymotionHlsAccessError(upstream.status);
+        if (denial) return failure(denial.message, denial.status, denial.code);
+        if (upstream.status === 429) return failure('Dailymotion rate limited this HLS resource', 429, 'RATE_LIMITED');
         return failure(`Dailymotion HLS resource returned ${upstream.status}`, 502);
     }
 
@@ -364,19 +345,35 @@ async function handleDailymotionHls(request: NextRequest, headOnly: boolean) {
     responseHeaders.set('Cross-Origin-Resource-Policy', 'same-origin');
     responseHeaders.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
 
-    if (isHlsPlaylist(target, upstream)) {
-        if (headOnly) {
-            void upstream.body.cancel();
+    // Relative manifest entries belong to the actual allowed final CDN
+    // destination after a redirect, not the initial metadata URL.
+    const finalTarget = safeDailymotionTarget(upstream.url || target.toString());
+    if (!finalTarget) {
+        void upstream.body.cancel();
+        return failure('Dailymotion HLS final target is not allowed', 403);
+    }
+    if (isHlsPlaylist(finalTarget, upstream)) {
+        try {
+            const text = await readDailymotionHlsPlaylist(upstream, finalTarget);
+            const rewritten = rewriteDailymotionPlaylist(text, finalTarget, request, id);
             responseHeaders.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
-            return new NextResponse(null, { status: 200, headers: responseHeaders });
+            responseHeaders.set('Content-Length', String(new TextEncoder().encode(rewritten).byteLength));
+            return new NextResponse(headOnly ? null : rewritten, { status: 200, headers: responseHeaders });
+        } catch (error) {
+            if (error instanceof DailymotionHlsAccessError) return failure(error.message, error.status, error.code);
+            return failure(error instanceof Error ? error.message : 'Invalid Dailymotion HLS playlist', 502);
         }
-        const text = await upstream.text();
-        const rewritten = rewriteDailymotionPlaylist(text, target, request, id);
-        responseHeaders.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
-        responseHeaders.set('Content-Length', String(new TextEncoder().encode(rewritten).byteLength));
-        return new NextResponse(rewritten, { status: 200, headers: responseHeaders });
     }
 
+    if (upstream.status === 206 && (!range || !validPartialRange(range, upstream.headers.get('content-range'), upstream.headers.get('content-length')))) {
+        void upstream.body.cancel().catch(() => undefined);
+        return failure('Invalid Dailymotion partial response', 502);
+    }
+    const contentType = upstream.headers.get('content-type')?.toLowerCase() || '';
+    if (contentType.includes('json') || contentType.includes('html') || contentType.startsWith('text/')) {
+        void upstream.body.cancel().catch(() => undefined);
+        return failure('Dailymotion HLS resource returned non-media content', 502);
+    }
     for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
         copyHeader(upstream.headers, responseHeaders, name);
     }
