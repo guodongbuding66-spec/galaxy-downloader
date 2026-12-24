@@ -1,4 +1,6 @@
-import type { EmbeddedVideoInfo, UnifiedParseResultImage } from '@/lib/types'
+import type { DocumentTextScope, EmbeddedVideoInfo, UnifiedParseResultImage } from '@/lib/types'
+import { decodeDocumentEntities, documentHttpUrl, documentSrcset } from './document-source-url'
+import { inspectPublicStaticDocument } from './document-public-body'
 import { extractGutenbergBookFragment, isGutenbergBookSource } from '@/lib/document-markdown'
 import { extractPinterestPin, isPinterestSource } from '@/lib/pinterest-pin'
 import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
@@ -10,6 +12,9 @@ export interface ParsedWebDocument {
     title: string
     description: string
     textContent: string
+    markdownContent?: string
+    textScope?: DocumentTextScope
+    publicBodyRestricted?: boolean
     author?: string
     publishedAt?: string
     siteName?: string
@@ -35,15 +40,7 @@ const TRACKING_ASSET_RE = /(?:sprite|favicon|icon[-_/]|logo[-_/]|avatar[-_/]|bad
 const EXTENSIONLESS_IMAGE_HOST_RE = /(?:^|\.)(?:mmbiz\.qpic\.cn|qpic\.cn|douyinpic\.com|xhscdn\.com|alicdn\.com|shopifycdn\.net|fbcdn\.net|cdninstagram\.com|twimg\.com|redd\.it|pinimg\.com)$/i
 
 function decodeHtml(value: string): string {
-    return value
-        .replace(/&amp;/gi, '&')
-        .replace(/&quot;/gi, '"')
-        .replace(/&#39;|&apos;/gi, "'")
-        .replace(/&lt;/gi, '<')
-        .replace(/&gt;/gi, '>')
-        .replace(/&nbsp;/gi, ' ')
-        .replace(/&#(\d+);/g, (_, raw: string) => String.fromCodePoint(Number(raw) || 32))
-        .replace(/&#x([0-9a-f]+);/gi, (_, raw: string) => String.fromCodePoint(Number.parseInt(raw, 16) || 32))
+    return decodeDocumentEntities(value)
         .replace(/\\u0026/gi, '&')
         .replace(/\\u003d/gi, '=')
         .replace(/\\u002f/gi, '/')
@@ -62,27 +59,17 @@ function cleanText(value: string): string {
 }
 
 function attrMap(tag: string): Record<string, string> {
-    const result: Record<string, string> = {}
+    const result: Record<string, string> = Object.create(null)
     const re = /([:\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g
     for (const match of tag.matchAll(re)) {
-        result[match[1]!.toLowerCase()] = decodeHtml(match[2] ?? match[3] ?? match[4] ?? '')
+        const key=match[1]!.toLowerCase()
+        if(!(key in result))result[key] = decodeDocumentEntities(match[2] ?? match[3] ?? match[4] ?? '')
     }
     return result
 }
 
 function absoluteHttpUrl(raw: string | undefined, base: URL): string | null {
-    if (!raw) return null
-    let value = decodeHtml(raw).trim()
-    if (!value || /^(?:data|blob|javascript):/i.test(value)) return null
-    if (value.includes(',')) value = value.split(',')[0]!.trim().split(/\s+/)[0]!
-    try {
-        const url = new URL(value, base)
-        if (!/^https?:$/.test(url.protocol)) return null
-        url.hash = ''
-        return url.toString()
-    } catch {
-        return null
-    }
+    return documentHttpUrl(raw, base)
 }
 
 function metaValues(html: string, key: string): string[] {
@@ -278,10 +265,12 @@ function collectJsonData(
 function extractElementMedia(html: string, base: URL, images: string[], imageSeen: Set<string>, videos: string[], videoSeen: Set<string>) {
     for (const match of html.matchAll(/<(?:img|source)\b[^>]*>/gi)) {
         const attrs = attrMap(match[0])
-        for (const key of ['data-src', 'data-original', 'data-lazy-src', 'data-actualsrc', 'src', 'srcset']) {
+        for (const key of ['data-src', 'data-original', 'data-lazy-src', 'data-actualsrc', 'src']) {
             const url = absoluteHttpUrl(attrs[key], base)
             if (url && looksLikeImage(url, key)) uniquePush(images, imageSeen, url, MAX_IMAGES)
         }
+        const srcset = documentSrcset(attrs.srcset, base)[0]?.url
+        if (srcset && looksLikeImage(srcset, 'srcset')) uniquePush(images, imageSeen, srcset, MAX_IMAGES)
     }
     for (const match of html.matchAll(/<(?:video|source|a)\b[^>]*>/gi)) {
         const attrs = attrMap(match[0])
@@ -716,14 +705,45 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
     extractElementMedia(html, base, images, imageSeen, videos, videoSeen)
 
     const classification = classifyPlatform(base, html)
-    const title = pageTitle(html) || jsonTitle || base.hostname
+    let title = pageTitle(html) || jsonTitle || base.hostname
     const metaDescription = firstMeta(html, ['og:description', 'twitter:description', 'description'])
-    const description = metaDescription || jsonDescription
-    const author = firstMeta(html, ['author', 'article:author']) || jsonAuthor || undefined
-    const publishedAt = firstMeta(html, ['article:published_time', 'date', 'pubdate']) || jsonPublishedAt || undefined
-    const siteName = firstMeta(html, ['og:site_name', 'application-name']) || undefined
+    let description = metaDescription || jsonDescription
+    let author = firstMeta(html, ['author', 'article:author']) || jsonAuthor || undefined
+    let publishedAt = firstMeta(html, ['article:published_time', 'date', 'pubdate']) || jsonPublishedAt || undefined
+    let siteName = firstMeta(html, ['og:site_name', 'application-name']) || undefined
     const articleText = classification.platform === 'wechat' ? wechatArticleText(html) : ''
-    const textContent = articleText || description
+    // Scope the new extractor to generic pages, not social catalogs, product
+    // metadata, Gutenberg, WeChat, or known media-specialized paths.
+    const generic = classification.platform === 'generic'
+        && (classification.documentType === 'article' || classification.documentType === 'webpage')
+        && !pexelsPhotoId(base)
+    const staticDocument = generic ? inspectPublicStaticDocument(base.toString(), html) : null
+    if (staticDocument === 'restricted') {
+        // Preserve a terminal indication for the route rather than treating a
+        // login/paywall teaser or hidden content as a complete public article.
+        return {
+            title, description:metaDescription, textContent:'', author, publishedAt, siteName,
+            platform:classification.platform, documentType:classification.documentType,
+            publicBodyRestricted:true, images:[], videos:[],
+        }
+    }
+    const publicBody=staticDocument?.body
+    // Unconfirmed generic text can only be an explicitly announced public
+    // meta summary. Never promote an opaque hydration content/text field.
+    if(generic){
+        description=staticDocument?.summary||''
+        title=staticDocument?.title||base.hostname
+        author=staticDocument?.author
+        publishedAt=staticDocument?.publishedAt
+        siteName=staticDocument?.siteName
+    }
+    const textContent = publicBody?.text || articleText || description
+    // Static text/image collection never promotes generic hydrated/hidden
+    // video guesses. Preserve the existing explicit media-first webpage path
+    // only when actual public metadata declares it and no body was selected.
+    const genericProduct=generic&&classification.documentType==='webpage'&&!publicBody&&Boolean(staticDocument?.productVideoUrls.length)
+    const genericMedia=generic&&classification.documentType==='webpage'&&!publicBody&&Boolean(staticDocument?.mediaDeclared)
+    const textScope:DocumentTextScope|undefined = generic&&!genericMedia&&!genericProduct ? (publicBody ? 'body' : 'summary') : undefined
 
     if (pexelsPhotoId(base)) {
         const photo = selectPexelsPhotoSource(base.toString(), images)
@@ -738,8 +758,8 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
         }
     }
 
-    const usefulImages = images.filter((url, index) => index === 0 || !TRACKING_ASSET_RE.test(url)).slice(0, MAX_IMAGES)
-    const usefulVideos = videos.filter((url) => VIDEO_EXT_RE.test(url) || /(?:video|vod|media)/i.test(url)).slice(0, MAX_VIDEOS)
+    const usefulImages = publicBody ? publicBody.images : (generic ? staticDocument?.images||[] : images).filter((url, index) => index === 0 || !TRACKING_ASSET_RE.test(url)).slice(0, MAX_IMAGES)
+    const usefulVideos = (generic ? (genericProduct?staticDocument?.productVideoUrls||[]:genericMedia?staticDocument?.videoUrls||[]:[]) : videos).filter((url) => VIDEO_EXT_RE.test(url) || /(?:video|vod|media)/i.test(url)).slice(0, MAX_VIDEOS)
 
     if (isTikTokPhotoPlaceholder(base.toString(), { title, desc: description, textContent, images: usefulImages })) return null
     if (isKuaishouMarketingShell(base.toString(), { title, description, textContent, images: usefulImages, videos: usefulVideos })) return null
@@ -751,17 +771,7 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
     if (classification.platform === 'generic' && classification.documentType === 'webpage'
         && usefulImages.length <= 1 && declaresPlayableMedia(base, html)
         && !usefulVideos.some(url => VIDEO_EXT_RE.test(url))) {
-        const typedStreamUrls = new Set<string>()
-        for (const [typeKey, urlKeys] of [
-            ['og:video:type', ['og:video', 'og:video:url', 'og:video:secure_url']],
-            ['twitter:player:stream:content_type', ['twitter:player:stream']],
-        ] as const) {
-            if (!metaValues(html, typeKey).some(value => /^video\//i.test(value.trim()))) continue
-            for (const key of urlKeys) for (const raw of metaValues(html, key)) {
-                const url = absoluteHttpUrl(raw, base)
-                if (url) typedStreamUrls.add(url)
-            }
-        }
+        const typedStreamUrls = new Set(staticDocument?.typedVideoUrls||[])
         const hasTypedStream = usefulVideos.some(raw => {
             if (!typedStreamUrls.has(raw)) return false
             try {
@@ -788,7 +798,7 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
         return null
     }
 
-    const hasDocumentSignal = classification.documentType !== 'webpage'
+    const hasDocumentSignal = Boolean(publicBody)||genericProduct || classification.documentType !== 'webpage'
         || usefulImages.length >= 2
         || (usefulImages.length >= 1 && textContent.length >= 20)
         || usefulVideos.length >= 1
@@ -798,11 +808,13 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
         title,
         description,
         textContent,
+        ...(textScope ? {textScope} : {}),
+        ...(publicBody ? {markdownContent:publicBody.markdown} : {}),
         author,
         publishedAt,
         siteName,
         platform: classification.platform,
-        documentType: classification.documentType,
+        documentType: genericProduct?'product':classification.documentType,
         images: usefulImages.map((url, index) => ({ index: index + 1, url, downloadUrl: url })),
         videos: usefulVideos.map((url, index) => ({
             id: `document-video-${index + 1}`,

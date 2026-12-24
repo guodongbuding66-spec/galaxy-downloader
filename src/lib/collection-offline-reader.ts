@@ -39,11 +39,13 @@ export function offlineCollectionMarkdown(markdown: string, images: ArchivedImag
     if (fence) return line
     const match = /^( {0,3}!\[[^\]\n]*\]\()(.+)(\)[ \t]*\r?)$/.exec(line)
     if (!match) return line
-    const filename = paths.get(match[2]!)
+    const raw=match[2]!
+    const destination=raw.startsWith('<')&&raw.endsWith('>')?raw.slice(1,-1):raw
+    const filename = paths.get(destination)
     if (filename) return match[1] + './' + filename + match[3]
     // Preserve provenance as an ordinary link if the exact image was not
     // saved. A Markdown viewer must not auto-load this known remote image.
-    return /^https?:\/\//i.test(match[2]!) ? line.replace(/^([ ]*)!/, '$1') : line
+    return /^https?:\/\//i.test(destination) ? line.replace(/^([ ]*)!/, '$1') : line
   }).join('\n')
 }
 
@@ -64,9 +66,10 @@ export function buildOfflineReader(entries: ReaderEntry[], locale: Locale, copy:
     const status = failures ? '<details class="warn"><summary>'+escape(copy.offlineFailureDetails)+': '+failures+'</summary><ul data-search-text>'+
       failureDetails.map(detail => '<li>'+escape(detail)+'</li>').join('')+'</ul></details>' : ''
     const skippedStatus = skippedDetails.length ? '<details class="warn"><summary>'+escape(copy.notAttempted)+': '+skippedDetails.length+'</summary><ul data-search-text>'+skippedDetails.map(detail=>'<li>'+escape(detail)+'</li>').join('')+'</ul></details>' : ''
+    const textScope=row.data?.textScope==='body'?copy.documentBodyScope:row.data?.textScope==='summary'?copy.documentSummaryScope:''
     const author = [row.data?.author, row.data?.publishedAt].filter((value): value is string => typeof value === 'string' && Boolean(value.trim())).map(escape).join(' · ')
     return '<article id="entry-'+(i+1)+'" tabindex="-1" data-failed="'+(failures > 0 || skippedDetails.length > 0)+'"><h2 data-search-text>'+id+' · '+heading(row)+'</h2>'+
-      '<p class="muted" data-search-text>'+escape(row.url)+'</p>'+(author ? '<p class="muted" data-search-text>'+author+'</p>' : '')+status+skippedStatus+
+      '<p class="muted" data-search-text>'+escape(row.url)+'</p>'+(author ? '<p class="muted" data-search-text>'+author+'</p>' : '')+(textScope?'<p class="muted" data-search-text>'+escape(textScope)+'</p>':'')+status+skippedStatus+
       (row.data ? '<p class="body" data-search-text>'+escape(collectionText(row.data) || copy.noCaption)+'</p>'+pictures+'<p data-search-text>'+links+'</p>' : '')+
       '<p><a href="#reader-heading">'+escape(copy.offlineBack)+'</a></p></article>'
   }).join('')

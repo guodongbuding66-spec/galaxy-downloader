@@ -21,7 +21,7 @@ const query = (query:string, filter:Partial<DirectoryFilters>={})=>filterPlatfor
 describe('platform directory evidence boundaries',()=>{
     it('preserves the existing 33 entries and status of only actual scoped observations',()=>{
         expect(featured).toHaveLength(33)
-        expect(curated).toHaveLength(39)
+        expect(curated).toHaveLength(40)
         expect(featured.filter(item=>item.status==='downloadVerified').map(item=>item.key)).toEqual([
             'douyin','generic','xiaohongshu','pinterest','applePodcasts','bluesky','imgur',
         ])
@@ -31,7 +31,7 @@ describe('platform directory evidence boundaries',()=>{
         expect(curated.find(item=>item.key==='bluesky')?.evidence?.scope).toBe('thumbnailImage')
         expect(curated.find(item=>item.key==='the-met-open-access')?.evidence?.scope).toBe('directImageOnly')
         expect(curated.find(item=>item.key==='project-gutenberg')?.evidence?.scope).toBe('bookTextIllustration')
-        expect(curated.filter(item=>item.status==='downloadVerified')).toHaveLength(13)
+        expect(curated.filter(item=>item.status==='downloadVerified')).toHaveLength(14)
         for(const entry of curated) {
             if(entry.status==='attemptOnly')expect(entry.evidence).toBeUndefined()
             else expect(entry.evidence?.checkedAt).toBe('2026-12-24')
@@ -51,12 +51,13 @@ describe('platform directory evidence boundaries',()=>{
         expect(query('https://www.pinterest.com/pin/142567144449130105/')[0]).toMatchObject({key:'pinterest',status:'downloadVerified'})
         expect(query('https://images.nasa.gov/details/GSFC_20171208_Archive_e001788')[0]).toMatchObject({key:'nasa-image-library',evidence:{scope:'staticImages'}})
         expect(query('https://www.loc.gov/item/2004664519/')[0]).toMatchObject({key:'library-of-congress',evidence:{scope:'staticImages'}})
+        expect(query('https://www.clevelandart.org/art/1974.1')[0]).toMatchObject({key:'cleveland-museum-of-art',evidence:{scope:'staticImages'}})
         expect(query('RedNote')[0]).toMatchObject({key:'xiaohongshu',evidence:{scope:'staticImages'}})
         expect(query('b23.tv')[0]?.key).toBe('bilibili')
         expect(query('PinterestCollection')[0]?.key).toBe('pinterest')
         expect(query('TED').some(item=>item.name==='TED' && item.status==='attemptOnly')).toBe(true)
         expect(query('https://absent-example.zz-invalid.test/no-match')).toEqual([])
-        expect(query('',{status:'downloadVerified'})).toHaveLength(13)
+        expect(query('',{status:'downloadVerified'})).toHaveLength(14)
         expect(query('',{status:'parseVerified'})).toHaveLength(9)
         expect(query('',{category:'education'}).length).toBeGreaterThan(20)
         expect(query('',{category:'education',status:'downloadVerified'})).toEqual([])

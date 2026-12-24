@@ -60,6 +60,7 @@ export function localImageSubmissionError(submission: LocalImageEngineSubmission
 }
 
 let preferredBaseUrl: string | null = null
+let localImageMutationInFlight = false
 
 function versionParts(value: string): number[] | null {
   const match = value.trim().match(/^(\d+)\.(\d+)\.(\d+)/)
@@ -171,28 +172,37 @@ export async function getLocalImageEngineVersion(): Promise<string | null> {
 export async function submitLocalImageDownload(
   job: LocalImageDownloadJob,
 ): Promise<LocalImageEngineSubmission> {
-  const probe = await probeLocalImageEngine()
-  if (probe.kind === 'unavailable') return submission('unavailable')
-  if (probe.kind === 'rejected') return submission('rejected', probe.status, probe.message)
+  if (localImageMutationInFlight) return submission('busy')
+  // Claim the entire admission from the first probe through the ACK, not just
+  // POST. A slow second probe must not start another overlapping user action
+  // after the first one has already completed. Read-only status/version checks
+  // are still independent, and a later deliberate action may submit again.
+  localImageMutationInFlight = true
+  try {
+    const probe = await probeLocalImageEngine()
+    if (probe.kind === 'unavailable') return submission('unavailable')
+    if (probe.kind === 'rejected') return submission('rejected', probe.status, probe.message)
 
-  // This is the only mutating request. Do not use hostname retries for POST:
-  // a network failure, lost body, or server error after admission is ambiguous.
-  const reply = await loopbackRequest(probe.baseUrl, '/download-images', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(job),
-  })
-  if (!reply) return submission('unknown')
+    // Do not retry POST on another hostname: a missing ACK is ambiguous.
+    const reply = await loopbackRequest(probe.baseUrl, '/download-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(job),
+    })
+    if (!reply) return submission('unknown')
 
-  const { status, ok, payload } = reply
-  const message = replyMessage(reply)
-  if (ok && payload.accepted === true) return submission('accepted', status, message)
-  if (status === 409) return submission('busy', status, message)
-  // Explicit refusals are not permission to retry via the cloud. Timeouts,
-  // server failures and malformed 2xx/3xx replies are ambiguous admissions.
-  if (status >= 400 && status < 500 && status !== 408 && payload.accepted !== true) {
-    return submission('rejected', status, message)
+    const { status, ok, payload } = reply
+    const message = replyMessage(reply)
+    if (ok && payload.accepted === true) return submission('accepted', status, message)
+    if (status === 409) return submission('busy', status, message)
+    // Explicit refusals are not permission to retry via the cloud. Timeouts,
+    // server failures and malformed 2xx/3xx replies are ambiguous admissions.
+    if (status >= 400 && status < 500 && status !== 408 && payload.accepted !== true) {
+      return submission('rejected', status, message)
+    }
+    if (ok && payload.accepted === false) return submission('rejected', status, message)
+    return submission('unknown', status)
+  } finally {
+    localImageMutationInFlight = false
   }
-  if (ok && payload.accepted === false) return submission('rejected', status, message)
-  return submission('unknown', status)
 }
