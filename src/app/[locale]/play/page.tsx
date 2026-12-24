@@ -61,7 +61,7 @@ export default async function SharedPlayPage({
     const dict = await getMessages({ locale }) as Dictionary
 
     return (
-        <main className="min-h-screen bg-background">
+        <main id="main-content" className="min-h-screen bg-background">
             <Suspense
                 fallback={
                     <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-10">

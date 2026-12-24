@@ -20,14 +20,8 @@ import { ChevronDown, ExternalLink, History, RotateCcw, Search, Trash2 } from 'l
 import { toast } from '@/lib/deferred-toast';
 import { useDictionary } from '@/i18n/client';
 import { PlatformBadge } from '@/components/platform-badge';
-import { Platform } from '../../lib/types';
-
-export interface RecentParseRecord {
-    url: string;
-    title: string;
-    timestamp: number;
-    platform: Platform;
-}
+import type { RecentParseRecord } from '@/lib/recent-parse-history';
+export type { RecentParseRecord } from '@/lib/recent-parse-history';
 
 /** @deprecated Parse success, not download completion. Use RecentParseRecord. */
 export type DownloadRecord = RecentParseRecord;

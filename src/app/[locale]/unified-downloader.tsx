@@ -27,8 +27,8 @@ import type { DownloadRecord } from './download-history';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useInstallPrompt } from '@/hooks/use-install-prompt';
 import type { UnifiedParseResult } from '@/lib/types';
-import { Platform } from '@/lib/types';
-import { DOWNLOAD_HISTORY_MAX_COUNT, DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
+import { readRecentParseHistory } from '@/lib/recent-parse-history';
+import { DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
 import { useDictionary } from '@/i18n/client';
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors';
 import { getPlatformLabel, normalizePlatform } from '@/lib/platforms';
@@ -138,19 +138,17 @@ export function UnifiedDownloader({
     const [showBackToTop, setShowBackToTop] = useState(false);
     const historyRef = useRef<HTMLDivElement>(null);
     const urlInputRef = useRef<HTMLTextAreaElement>(null);
-    const handledShareTaskRef = useRef<string | null>(null);
+    const sharedRequest = useRef<{ key: string; promise: ReturnType<typeof requestUnifiedParse>; settled: boolean } | null>(null);
+    const requestId = useRef(0);
+    useEffect(() => () => { requestId.current += 1; }, []);
 
     const [downloadHistory, setDownloadHistory, historyHydrated] = useLocalStorageState<DownloadRecord[]>(DOWNLOAD_HISTORY_STORAGE_KEY, {
-        defaultValue: []
+        defaultValue: [], decode: readRecentParseHistory
     });
     const { canPrompt, promptInstall, dismiss } = useInstallPrompt();
     const hasPromptedInstall = useRef(false);
     const addToHistory = useCallback((record: DownloadRecord) => {
-        const normalizedUrl = record.url.trim();
-        setDownloadHistory(prev => [
-            record,
-            ...(prev || []).filter((item) => item.url.trim() !== normalizedUrl)
-        ].slice(0, DOWNLOAD_HISTORY_MAX_COUNT));
+        setDownloadHistory(prev => readRecentParseHistory([record, ...prev]));
     }, [setDownloadHistory]);
 
     const clearDownloadHistory = () => {
@@ -171,10 +169,7 @@ export function UnifiedDownloader({
         setAudioToolOpen(true);
     };
 
-    const handleUnifiedParse = useCallback(async (videoUrl: string) => {
-        void import('./unified-downloader-lower-sections');
-
-        const apiResult = await requestUnifiedParse(videoUrl);
+    const publishResult = useCallback((videoUrl: string, apiResult: Awaited<ReturnType<typeof requestUnifiedParse>>) => {
         const normalizedData = {
             ...apiResult.data,
             platform: normalizePlatform(apiResult.data.platform),
@@ -186,7 +181,7 @@ export function UnifiedDownloader({
             url: normalizedData.url || videoUrl,
             title: displayTitle,
             timestamp: Date.now(),
-            platform: platformCode as Platform
+            platform: platformCode
         };
 
         startTransition(() => {
@@ -229,6 +224,7 @@ export function UnifiedDownloader({
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
 
+        if (loading) return;
         if (!url.trim()) {
             setError(dict.errors.emptyUrl);
             return;
@@ -247,10 +243,14 @@ export function UnifiedDownloader({
         setParseResult(null);
         setActivePreview(null);
 
+        const turn = ++requestId.current;
         try {
-            await handleUnifiedParse(url.trim());
-            setUrl('');
+            const result = await requestUnifiedParse(url.trim());
+            if (turn !== requestId.current) return;
+            publishResult(url.trim(), result);
+            setUrl(current => current === url ? '' : current);
         } catch (err) {
+            if (turn !== requestId.current) return;
             if (err instanceof UnifiedParseReloadError) {
                 setLoading(false);
                 return;
@@ -322,6 +322,10 @@ export function UnifiedDownloader({
 
     useEffect(() => {
         if (!sharedPlaySourceUrl) {
+            if (sharedRequest.current) {
+                sharedRequest.current = null;
+                setLoading(false);
+            }
             return;
         }
 
@@ -331,25 +335,26 @@ export function UnifiedDownloader({
             sharedPlayType ?? '',
             sharedAutoplayRequested ? '1' : '0',
         ].join('::');
-        if (handledShareTaskRef.current === taskKey) {
-            return;
-        }
-        handledShareTaskRef.current = taskKey;
-
-        let cancelled = false;
-
-        const runSharedPlayback = async () => {
+        let task = sharedRequest.current;
+        if (!task || task.key !== taskKey) {
+            task = { key: taskKey, promise: requestUnifiedParse(sharedPlaySourceUrl), settled: false };
+            sharedRequest.current = task;
             setLoading(true);
             setError('');
             setParseResult(null);
             setUrl(sharedPlaySourceUrl);
             setActivePreview(null);
-
+        } else if (task.settled) {
+            return;
+        }
+        const currentTask = task;
+        const turn = ++requestId.current;
+        let cancelled = false;
+        const runSharedPlayback = async () => {
             try {
-                const parsed = await handleUnifiedParse(sharedPlaySourceUrl);
-                if (cancelled) {
-                    return;
-                }
+                const result = await currentTask.promise;
+                if (cancelled || turn !== requestId.current) return;
+                const parsed = publishResult(sharedPlaySourceUrl, result);
 
                 const sharePreview = buildResultPreviewForSelection(parsed, {
                     item: sharedPlayItem,
@@ -362,7 +367,7 @@ export function UnifiedDownloader({
                     origin: 'share',
                 } : null);
             } catch (err) {
-                if (cancelled) {
+                if (cancelled || turn !== requestId.current) {
                     return;
                 }
 
@@ -385,7 +390,8 @@ export function UnifiedDownloader({
                     description: errorMessage,
                 });
             } finally {
-                if (!cancelled) {
+                if (!cancelled && turn === requestId.current) {
+                    currentTask.settled = true;
                     setLoading(false);
                 }
             }
@@ -398,7 +404,7 @@ export function UnifiedDownloader({
         };
     }, [
         dict,
-        handleUnifiedParse,
+        publishResult,
         sharedAutoplayRequested,
         sharedPlayItem,
         sharedPlaySourceUrl,
@@ -630,6 +636,8 @@ export function UnifiedDownloader({
                         ? 'pointer-events-auto opacity-100 translate-y-0'
                         : 'pointer-events-none opacity-0 translate-y-2'
                 }`}
+                tabIndex={showBackToTop ? 0 : -1}
+                aria-hidden={!showBackToTop}
                 aria-label={dict.common.backToTop}
                 onClick={() => {
                     window.scrollTo({ top: 0, behavior: 'smooth' });

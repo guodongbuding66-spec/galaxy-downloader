@@ -174,7 +174,7 @@ async function readResponseBytes({
   progressStart: number;
   progressEnd: number;
   onProgress?: (progress: FinalMediaProgress) => void;
-}): Promise<Uint8Array> {
+}): Promise<Uint8Array<ArrayBuffer>> {
   const total = Number(response.headers.get('content-length') || '0');
   const chunks: Uint8Array[] = [];
   let loaded = 0;

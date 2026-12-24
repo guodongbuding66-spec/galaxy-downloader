@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useId, useRef } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { Globe, ChevronDown, Check } from 'lucide-react'
@@ -35,16 +35,23 @@ export function LanguageSwitcher({
     const router = useRouter()
     const dropdownRef = useRef<HTMLDivElement>(null)
 
+    const triggerRef = useRef<HTMLButtonElement>(null)
+    const menuId = useId()
+    useEffect(() => {
+        if (isOpen) dropdownRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true })
+    }, [isOpen])
+
     const safePathname = pathname || `/${currentLocale}`
-    const pathWithoutLocale = safePathname.replace(`/${currentLocale}`, '') || '/'
+    const pathWithoutLocale = safePathname.split('/').slice(2).join('/')
 
     const handleLanguageChange = (locale: Locale) => {
         if (locale === currentLocale) {
             setIsOpen(false)
+            triggerRef.current?.focus()
             return
         }
 
-        const newPath = `/${locale}${pathWithoutLocale}`
+        const newPath = `/${locale}${pathWithoutLocale ? '/' + pathWithoutLocale : ''}${window.location.search}${window.location.hash}`
         setLocaleCookie(locale)
         router.push(newPath)
         setIsOpen(false)
@@ -63,22 +70,29 @@ export function LanguageSwitcher({
         }
     }, [isOpen])
 
-    useEffect(() => {
-        function handleEscapeKey(event: KeyboardEvent) {
-            if (event.key === 'Escape') {
-                setIsOpen(false)
-            }
-        }
-
-        if (isOpen) {
-            document.addEventListener('keydown', handleEscapeKey)
-            return () => document.removeEventListener('keydown', handleEscapeKey)
-        }
-    }, [isOpen])
-
     return (
-        <div className="relative" ref={dropdownRef}>
+        <div className="relative" ref={dropdownRef}
+            onBlur={event => {
+                if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setIsOpen(false)
+            }}
+            onKeyDown={event => {
+                if (!isOpen) return
+                if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setIsOpen(false)
+                    triggerRef.current?.focus()
+                    return
+                }
+                const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+                const index = items.indexOf(document.activeElement as HTMLButtonElement)
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+                    : event.key === 'ArrowDown' ? (index + 1) % items.length
+                    : event.key === 'ArrowUp' ? (index - 1 + items.length) % items.length : -1
+                if (next >= 0) { event.preventDefault(); items[next]?.focus() }
+            }}>
             <Button
+                ref={triggerRef}
                 variant="ghost"
                 size="sm"
                 onClick={() => setIsOpen((open) => !open)}
@@ -90,6 +104,7 @@ export function LanguageSwitcher({
                 )}
                 aria-label={iconOnly ? dict.page.switchLanguageLabel : getLocaleLabel(currentLocale)}
                 aria-haspopup="menu"
+                aria-controls={isOpen ? menuId : undefined}
                 aria-expanded={isOpen}
             >
                 <Globe className="h-4 w-4" aria-hidden="true" />
@@ -107,7 +122,8 @@ export function LanguageSwitcher({
 
             {isOpen && (
                 <div
-                    className="absolute end-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-xl border border-border bg-background p-1 shadow-lg"
+                    id={menuId}
+                    className={cn('z-50 mt-1 rounded-xl border border-border bg-background p-1', fullWidth ? 'grid grid-cols-2' : 'absolute end-0 top-full w-44 shadow-lg')}
                     role="menu"
                     aria-label={dict.page.switchLanguageLabel}
                 >
@@ -118,6 +134,7 @@ export function LanguageSwitcher({
                                 key={locale}
                                 type="button"
                                 role="menuitemradio"
+                                tabIndex={selected ? 0 : -1}
                                 aria-checked={selected}
                                 onClick={() => handleLanguageChange(locale)}
                                 className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-start text-sm transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

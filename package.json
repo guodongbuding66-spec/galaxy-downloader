@@ -14,17 +14,17 @@
     "prepare:ffmpeg-core": "node scripts/sync-ffmpeg-core.mjs",
     "pretest": "pnpm run prepare:ffmpeg-core",
     "dev": "pnpm run prepare:ffmpeg-core && vinext dev --port 3010",
-    "build": "pnpm run prepare:ffmpeg-core && vinext build",
+    "build": "pnpm run prepare:ffmpeg-core && node scripts/write-build-info.mjs && vinext build",
     "start": "vinext start",
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
     "generate-og": "node scripts/generate-og-images.mjs",
     "generate-icons": "node scripts/generate-icons.mjs",
-    "deploy": "pnpm run prepare:ffmpeg-core && node scripts/deploy-with-retry.mjs",
+    "deploy": "pnpm run prepare:ffmpeg-core && node scripts/write-build-info.mjs && node scripts/deploy-with-retry.mjs",
     "deploy:ci": "pnpm run prepare:ffmpeg-core && node scripts/deploy-with-retry.mjs --skip-build",
-    "deploy:preview": "pnpm run prepare:ffmpeg-core && node scripts/deploy-with-retry.mjs --preview",
-    "deploy:dry-run": "pnpm run prepare:ffmpeg-core && node scripts/deploy-with-retry.mjs --dry-run"
+    "deploy:preview": "pnpm run prepare:ffmpeg-core && node scripts/write-build-info.mjs && node scripts/deploy-with-retry.mjs --preview",
+    "deploy:dry-run": "pnpm run prepare:ffmpeg-core && node scripts/write-build-info.mjs && node scripts/deploy-with-retry.mjs --dry-run"
   },
   "dependencies": {
     "@ffmpeg/core": "0.12.9",

@@ -211,7 +211,7 @@ async def _resolve_preview(
     if not await core.acquire_capacity(core.parse_slots, core.PARSE_QUEUE_TIMEOUT_SECONDS):
         raise TimeoutError("Parser capacity is busy")
     try:
-        info = await asyncio.to_thread(core.parse_with_ytdlp, source_url)
+        info = await core.run_capacity_work(core.parse_with_ytdlp, source_url)
     finally:
         core.parse_slots.release()
 

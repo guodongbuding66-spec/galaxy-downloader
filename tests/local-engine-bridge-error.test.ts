@@ -25,6 +25,16 @@ describe('Local Engine bridge submission errors', () => {
       .toContain('can be paused')
   })
 
+  it('localizes pause and batch errors for all six supported languages', () => {
+    const codes = ['NO_PAUSABLE_JOB', 'RESUME_JOB_NOT_FOUND', 'RESUME_JOB_ACTIVE', 'RESUME_CONTROL_UNAVAILABLE', 'BATCH_CONTROL_UNAVAILABLE']
+    for (const code of codes) {
+      const labels = ['zh-CN', 'zh-TW', 'ja-JP', 'es-ES', 'ru-RU', 'en-US'].map(locale => localizeLocalEngineSubmissionMessage(code, 'backend detail', locale))
+      expect(labels).not.toContain('backend detail')
+      expect(new Set(labels).size).toBe(6)
+    }
+    expect(localizeLocalEngineSubmissionMessage('toString', 'backend detail', 'en')).toBe('backend detail')
+  })
+
   it('keeps backend detail for unknown and validation codes', () => {
     expect(localizeLocalEngineSubmissionMessage('BAD_REQUEST', 'Invalid media URL', 'en-US'))
       .toBe('Invalid media URL')

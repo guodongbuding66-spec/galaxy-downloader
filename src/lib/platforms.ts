@@ -80,7 +80,8 @@ export function normalizePlatform(platform?: string | null): CanonicalPlatform {
         return 'unknown'
     }
 
-    return PLATFORM_ALIASES[platform.trim().toLowerCase()] ?? 'unknown'
+    const key = platform.trim().toLowerCase()
+    return Object.hasOwn(PLATFORM_ALIASES, key) ? PLATFORM_ALIASES[key] : 'unknown'
 }
 
 export function getPlatformLabel(

@@ -61,7 +61,7 @@ export function normalizeQualityOptions(options?: VideoQualityOption[] | null): 
     }
 
     const seen = new Set<string>();
-    const normalized = options
+    const normalized: QualityChoice[] = options
         .filter((option) => typeof option?.quality === 'string' && option.quality.trim().length > 0)
         .map((option) => ({
             ...option,
@@ -80,6 +80,8 @@ export function normalizeQualityOptions(options?: VideoQualityOption[] | null): 
             seen.add(key);
             return true;
         });
+
+    if (normalized.length === 0) return [...VIDEO_QUALITY_PRESETS];
 
     const hasBest = normalized.some((option) => option.quality.toLowerCase() === 'best');
     if (!hasBest) {

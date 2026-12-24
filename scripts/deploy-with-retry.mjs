@@ -1,8 +1,17 @@
 import { spawn } from 'node:child_process'
 
 const retryableError = /\[code:\s*971\]/i
-const maxAttempts = Number.parseInt(process.env.CF_DEPLOY_MAX_ATTEMPTS ?? '4', 10)
-const baseDelayMs = Number.parseInt(process.env.CF_DEPLOY_RETRY_DELAY_MS ?? '60000', 10)
+function integerOption(key, fallback, min, max) {
+  const value = process.env[key] ?? String(fallback)
+  const number = Number(value)
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(number) || number < min || number > max) {
+    console.error(`${key} must be an integer between ${min} and ${max}.`)
+    process.exit(2)
+  }
+  return number
+}
+const maxAttempts = integerOption('CF_DEPLOY_MAX_ATTEMPTS', 4, 1, 10)
+const baseDelayMs = integerOption('CF_DEPLOY_RETRY_DELAY_MS', 60000, 0, 600000)
 const deployArguments = ['exec', 'vinext', 'deploy', ...process.argv.slice(2)]
 
 function runDeploy() {
@@ -11,17 +20,20 @@ function runDeploy() {
       env: process.env,
       stdio: ['inherit', 'pipe', 'pipe'],
     })
-    let output = ''
+    let retryable = false
+    let tail = ''
 
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', (chunk) => {
-        output += chunk
+        const recent = tail + chunk.toString()
+        retryable ||= retryableError.test(recent)
+        tail = recent.slice(-64)
         process.stdout.write(chunk)
       })
     }
 
-    child.on('close', (code, signal) => resolve({ code, signal, output }))
-    child.on('error', (error) => resolve({ code: 1, signal: null, output: `${output}\n${error.message}` }))
+    child.on('close', (code, signal) => resolve({ code, signal, retryable }))
+    child.on('error', (error) => { console.error(error.message); resolve({ code: 1, signal: null, retryable: false }) })
   })
 }
 
@@ -32,7 +44,7 @@ for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     process.exit(0)
   }
 
-  const canRetry = retryableError.test(result.output) && attempt < maxAttempts
+  const canRetry = !result.signal && result.retryable && attempt < maxAttempts
   if (!canRetry) {
     process.exit(result.code ?? 1)
   }

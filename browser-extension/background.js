@@ -20,14 +20,16 @@ const SETTINGS_KEY = "galaxyMediaCaptureSettings";
 const tabs = new Map();
 let settings = defaultExtensionSettings();
 
-async function loadSettings() {
-  try {
-    const stored = await chrome.storage.local.get(SETTINGS_KEY);
-    settings = normalizeExtensionSettings(stored?.[SETTINGS_KEY]);
-  } catch {
-    settings = defaultExtensionSettings();
-  }
-  return settings;
+let settingsReady = false;
+let settingsRead;
+function loadSettings() {
+  if (settingsReady) return Promise.resolve();
+  // Listen immediately (MV3 requirement), but do not briefly use defaults
+  // when the service worker wakes before stored exclusions have arrived.
+  return settingsRead ??= chrome.storage.local.get(SETTINGS_KEY).then(stored => {
+    if (!settingsReady) settings = normalizeExtensionSettings(stored?.[SETTINGS_KEY]);
+    settingsReady = true;
+  }).finally(() => { settingsRead = null; });
 }
 
 function clearAutoHandoffState(state) {
@@ -78,11 +80,12 @@ async function saveSettings(value) {
   return settings;
 }
 
-void loadSettings();
+void loadSettings().catch(() => {}); // A later message retries a failed read.
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== "local" || !changes?.[SETTINGS_KEY]) return;
   settings = normalizeExtensionSettings(changes[SETTINGS_KEY].newValue);
+  settingsReady = true;
 });
 
 function stateFor(tabId) {
@@ -171,12 +174,31 @@ function responseHeader(headers, name) {
   return String(item?.value || "");
 }
 
-function downloadCandidate(candidate, { saveAs = false } = {}) {
-  return chrome.downloads.download({
+const HISTORY = "galaxyDownloadCenterIds";
+let historyWrites = Promise.resolve();
+function rememberDownload(id) {
+  if (!Number.isSafeInteger(id) || id < 0) return Promise.reject(Error("Invalid download ID."));
+  // A single background writer serializes concurrent tabs, batches, and
+  // options pages. Never store media URLs, paths or other browsing data.
+  const write = historyWrites.then(async () => {
+    const previous = (await chrome.storage.local.get(HISTORY))[HISTORY];
+    const others = Array.isArray(previous) ? previous.filter(x => Number.isSafeInteger(x) && x >= 0) : [];
+    await chrome.storage.local.set({ [HISTORY]: [...new Set([id, ...others])].slice(0, 50) });
+  });
+  historyWrites = write.catch(() => {});
+  return write;
+}
+
+async function downloadCandidate(candidate, { saveAs = false } = {}) {
+  const id = await chrome.downloads.download({
     url: candidate.url,
     filename: suggestedFilename(candidate),
     saveAs: Boolean(saveAs),
   });
+  // Once accepted by the browser, a history-storage failure is not a
+  // transfer failure. Never prompt the user to start the same download again.
+  await rememberDownload(id).catch(() => {});
+  return id;
 }
 
 async function batchDownloadCandidates(tabId, ids) {
@@ -202,7 +224,17 @@ async function batchDownloadCandidates(tabId, ids) {
   return { started, failed, rejected, requested: uniqueIds.length, limit: MAX_BATCH_DOWNLOADS };
 }
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+function handleMessage(message, sender, sendResponse) {
+  if (message?.type === "galaxy:remember-download") {
+    // Only the extension's own options document may register blob/direct
+    // download IDs. Content scripts on ordinary webpages cannot add them.
+    if (sender.url?.split(/[?#]/, 1)[0] !== chrome.runtime.getURL("options.html")) {
+      sendResponse({ ok: false }); return false;
+    }
+    rememberDownload(message.id).then(() => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }));
+    return true;
+  }
   if (message?.type === "galaxy:get-settings") {
     sendResponse({ ok: true, settings });
     return false;
@@ -299,6 +331,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   sendResponse({ ok: false, error: "Unknown Galaxy extension message." });
   return false;
+}
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (settingsReady) return handleMessage(message, sender, sendResponse);
+  loadSettings().then(() => handleMessage(message, sender, sendResponse))
+    .catch(() => sendResponse({ ok: false, error: "Unable to read extension settings." }));
+  return true;
 });
 
 chrome.action.onClicked.addListener((tab) => {
@@ -309,16 +347,29 @@ chrome.action.onClicked.addListener((tab) => {
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (!Number.isInteger(details.tabId) || details.tabId < 0) return;
-    const mimeType = responseHeader(details.responseHeaders, "content-type");
+    const {tabId} = details;
     const raw = {
       url: details.url,
-      pageUrl: stateFor(details.tabId).pageUrl,
-      mimeType,
+      mimeType: responseHeader(details.responseHeaders, "content-type"),
       mediaKind: "unknown",
       source: "web-request",
       label: "Network media",
     };
-    addCandidates(details.tabId, [raw]);
+    // An existing page may wake a suspended MV3 worker without a new
+    // content-script page-reset. Recover its top-level URL before applying
+    // saved exclusions, never assume that the CDN's hostname is the page.
+    if (!normalizeCandidate(raw)) return;
+    const observed = tabs.get(tabId);
+    if (settingsReady && observed?.pageUrl) {
+      addCandidates(tabId, [raw], observed.pageUrl);
+      return;
+    }
+    Promise.all([loadSettings(), chrome.tabs.get(tabId)]).then(([,tab]) => {
+      if (!tab?.url || !/^https?:/i.test(tab.url)) return;
+      const current = tabs.get(tabId);
+      if (current?.pageUrl && current.pageUrl !== tab.url) return;
+      addCandidates(tabId, [raw], tab.url);
+    }).catch(() => {}); // Closed tab or policy unavailable: ignore this observation.
   },
   { urls: ["<all_urls>"] },
   ["responseHeaders"],

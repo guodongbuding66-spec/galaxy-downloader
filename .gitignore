@@ -52,3 +52,6 @@ next-env.d.ts
 /dist/
 
 .vscode
+
+# Git identity generated for deployment verification
+/public/build-info.json
