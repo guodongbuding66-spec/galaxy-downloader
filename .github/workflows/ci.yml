@@ -200,6 +200,8 @@ jobs:
           test "$ready" = true
           python3 scripts/platform-grid-layout-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/direct-raster-smoke.py --origin http://127.0.0.1:8787
 
   codeql:
     name: CodeQL (${{ matrix.language }})

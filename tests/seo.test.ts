@@ -39,3 +39,22 @@ it('sets normalized X-Robots-Tag directives', () => {
     expect(headers.get('X-Robots-Tag')).toBe('noindex, nofollow, noarchive')
 })
 })
+
+describe('public catalog metadata remains evidence-neutral', () => {
+    it('uses the owner’s actual production origin, not the upstream fork origin', async () => {
+        const { PRODUCTION_SITE_URL } = await import('../src/lib/seo.ts')
+        expect(PRODUCTION_SITE_URL).toBe('https://galaxy-downloader.guodongbuding66.workers.dev')
+    })
+
+    it('uses the long-tail directory as discovery rather than a download guarantee in six languages', async () => {
+        const { resolvePublicMetadataDescription, resolvePublicFeatureList } = await import('../src/lib/seo.ts')
+        for (const locale of ['zh', 'zh-tw', 'en', 'ja', 'es', 'ru'] as const) {
+            const features = resolvePublicFeatureList(locale)
+            expect(features).toHaveLength(6)
+            expect(new Set(features).size).toBe(features.length)
+            expect(features.join(' ')).not.toMatch(/YouTube|Instagram|TikTok|Bilibili|Rumble|Snapchat|1595|1751/i)
+            expect(resolvePublicMetadataDescription(locale)).not.toMatch(/YouTube|Instagram|TikTok|Bilibili|Rumble|Snapchat|1595|1751/i)
+        }
+        expect(resolvePublicMetadataDescription('ru')).toMatch(/[А-Яа-я]/)
+    })
+})

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import type { Dictionary } from '../src/lib/i18n/types'
 
-import { normalizePlatform, supportsAudioExtraction } from '../src/lib/platforms.ts'
+import { getPlatformLabel, normalizePlatform, supportsAudioExtraction } from '../src/lib/platforms.ts'
 
 describe('platform helpers', () => {
 it('normalizes instagram aliases to canonical platform', () => {
@@ -58,4 +60,32 @@ it('marks supported social platforms as audio-extractable when needed', () => {
     expect(supportsAudioExtraction('niconico')).toBe(false)
     expect(supportsAudioExtraction('bilibili')).toBe(false)
 })
+})
+
+describe('extended platform identity', () => {
+    it.each([
+        ['applePodcasts', 'apple_podcasts'], ['ApplePodcast', 'apple_podcasts'],
+        ['zhihu', 'zhihu'], ['Bluesky', 'bluesky'], ['rumble', 'rumble'],
+        ['snapchat', 'snapchat'], ['coub', 'coub'], ['imgur', 'imgur'],
+        ['odysee', 'odysee'], ['LBRY', 'odysee'], ['rutube', 'rutube'],
+    ])('preserves known backend identity %s', (input, canonical) => {
+        expect(normalizePlatform(input)).toBe(canonical)
+        expect(supportsAudioExtraction(input)).toBe(false)
+    })
+    it.each(['__proto__', 'constructor', 'unverified arbitrary extractor', ''])('does not grant capabilities to unknown input %s', (input) => {
+        expect(normalizePlatform(input)).toBe('unknown')
+        expect(supportsAudioExtraction(input)).toBe(false)
+    })
+})
+
+describe('localized platform identity', () => {
+    for (const locale of ['zh', 'zh-tw', 'en', 'ja', 'es', 'ru']) {
+        const dict = JSON.parse(readFileSync(new URL(`../src/lib/i18n/dictionaries/${locale}.json`, import.meta.url), 'utf8')) as Dictionary
+        it(`preserves the directory's actual brand labels in ${locale}`, () => {
+            for (const key of ['zhihu', 'bluesky', 'rumble', 'snapchat', 'coub', 'imgur', 'odysee', 'rutube', 'applePodcasts'] as const) {
+                expect(getPlatformLabel(key, dict)).toBe(dict.guide.platformSupport[key].name)
+                expect(getPlatformLabel(key, dict)).not.toBe(dict.history.platforms.unknown)
+            }
+        })
+    }
 })

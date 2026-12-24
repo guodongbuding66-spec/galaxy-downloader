@@ -109,17 +109,23 @@ function pageTitle(html: string): string {
     return cleanText(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
 }
 
+// OpenGraph audio/video types, typed streams and explicit audio source
+// metadata distinguish a media page from an image/article thumbnail.
+function declaresPlayableMedia(base: URL, html: string): boolean {
+    if (metaValues(html, 'og:type').some(value => /^(?:music|audio|video)(?:[.:]|$)/i.test(value.trim()))) return true
+    if (['og:audio:type', 'og:video:type', 'twitter:player:stream:content_type'].some(key =>
+        metaValues(html, key).some(value => /^(?:audio|video)\//i.test(value.trim())))) return true
+    return ['og:audio', 'og:audio:url', 'og:audio:secure_url'].some(key =>
+        metaValues(html, key).some(value => absoluteHttpUrl(value, base) !== null))
+}
+
 // Odysee serves OpenGraph poster cards for audio and video claims too.
 // When the page explicitly declares playable media, defer to the dedicated
 // parser rather than returning only the poster as a successful image note.
 // Image and text claims without a playback declaration still use documents.
 function isOdyseePlaybackDocument(base: URL, html: string): boolean {
     if (!hostMatches(base.hostname.toLowerCase(), 'odysee.com')) return false
-    if (metaValues(html, 'og:type').some(value => /^(?:music|audio|video)(?:[.:]|$)/i.test(value.trim()))) return true
-    if (['og:audio:type', 'og:video:type', 'twitter:player:stream:content_type'].some(key =>
-        metaValues(html, key).some(value => /^(?:audio|video)\//i.test(value.trim())))) return true
-    if (['og:audio', 'og:audio:url', 'og:audio:secure_url'].some(key =>
-        metaValues(html, key).some(value => absoluteHttpUrl(value, base) !== null))) return true
+    if (declaresPlayableMedia(base, html)) return true
     // A real-duration Odysee player embed may declare only text/html.
     const player = metaValues(html, 'twitter:card').some(value => value.trim().toLowerCase() === 'player')
     const duration = metaValues(html, 'og:video:duration').some(value => /^\d+(?:\.\d+)?$/.test(value.trim()) && Number(value) > 0)
@@ -737,6 +743,38 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
 
     if (isTikTokPhotoPlaceholder(base.toString(), { title, desc: description, textContent, images: usefulImages })) return null
     if (isKuaishouMarketingShell(base.toString(), { title, description, textContent, images: usefulImages, videos: usefulVideos })) return null
+
+    // Unknown media-first hosts are not an allowlist problem. An explicitly
+    // playable generic webpage with only a poster and no recognizable stream
+    // must not steal the real media parse. Preserve genuine document pages,
+    // product/galleries, and explicitly exposed direct video files.
+    if (classification.platform === 'generic' && classification.documentType === 'webpage'
+        && usefulImages.length <= 1 && declaresPlayableMedia(base, html)
+        && !usefulVideos.some(url => VIDEO_EXT_RE.test(url))) {
+        const typedStreamUrls = new Set<string>()
+        for (const [typeKey, urlKeys] of [
+            ['og:video:type', ['og:video', 'og:video:url', 'og:video:secure_url']],
+            ['twitter:player:stream:content_type', ['twitter:player:stream']],
+        ] as const) {
+            if (!metaValues(html, typeKey).some(value => /^video\//i.test(value.trim()))) continue
+            for (const key of urlKeys) for (const raw of metaValues(html, key)) {
+                const url = absoluteHttpUrl(raw, base)
+                if (url) typedStreamUrls.add(url)
+            }
+        }
+        const hasTypedStream = usefulVideos.some(raw => {
+            if (!typedStreamUrls.has(raw)) return false
+            try {
+                const candidate = new URL(raw)
+                // A generic JSON candidate is not authenticated by an
+                // unrelated typed OG field; the exact URL must match, and
+                // ordinary player/HTML links still cannot count as streams.
+                return candidate.href !== base.href && !/\.html?$/i.test(candidate.pathname)
+                    && !/(?:^|\/)(?:embed|player)(?:\/|$)/i.test(candidate.pathname)
+            } catch { return false }
+        })
+        if (!hasTypedStream) return null
+    }
 
     // A post URL can contain either a gallery or a normal video. If the page
     // explicitly declares video and exposes no meaningful gallery, hand it back

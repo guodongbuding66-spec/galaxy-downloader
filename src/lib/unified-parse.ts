@@ -9,6 +9,8 @@ import { isMislabelledSharedImageDownload } from '@/lib/image-download-source'
 import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
 import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { notifyTodayParseStatsChanged } from '@/lib/parse-stats'
+import { explicitPublicParseLink, publicParseSource } from '@/lib/parse-source'
+import { isTerminalParseCode } from '@/lib/parse-access-policy'
 import type { UnifiedParseResult } from '@/lib/types'
 
 const UNIFIED_PARSE_RELOAD_THRESHOLD = 60
@@ -45,13 +47,16 @@ function maybeReloadUnifiedParsePage(): boolean {
     return false
 }
 
-function normalizeSuccessPayload(payload: UnifiedParseResult): UnifiedParseSuccessResult {
+function normalizeSuccessPayload(payload: UnifiedParseResult, sourceUrl: string): UnifiedParseSuccessResult {
+    const normalized = normalizeParserCapabilities(
+        payload.data as unknown as Record<string, unknown>
+    ) as NonNullable<UnifiedParseResult['data']>
     return {
         ...payload,
         success: true,
-        data: normalizeParserCapabilities(
-            payload.data as unknown as Record<string, unknown>
-        ) as NonNullable<UnifiedParseResult['data']>,
+        // Keep valid canonical results, but the history/share/collection
+        // source must not become a raw share caption or an unsafe URL.
+        data: { ...normalized, url: explicitPublicParseLink(normalized.url) || sourceUrl },
     } as UnifiedParseSuccessResult
 }
 
@@ -106,8 +111,8 @@ async function requestParseCandidate(endpoint: string, params: URLSearchParams):
         })
     }
 
-    const normalized = normalizeSuccessPayload(payload)
-    const source = params.get('url') || normalized.data.url
+    const source = params.get('url') || ''
+    const normalized = normalizeSuccessPayload(payload, source)
     if (isEmptyImagePlaceholder(normalized.data) || isTikTokPhotoPlaceholder(source, normalized.data)
         || isKuaishouMarketingShell(source, normalized.data)) {
         throw new ApiRequestError({
@@ -116,6 +121,10 @@ async function requestParseCandidate(endpoint: string, params: URLSearchParams):
         })
     }
     return normalized
+}
+
+function isTerminalParseFailure(error: unknown): boolean {
+    return error instanceof ApiRequestError && isTerminalParseCode(error.code)
 }
 
 function isVimeoUrl(value: string): boolean {
@@ -131,9 +140,10 @@ async function tryVimeoNative(videoUrl: string): Promise<UnifiedParseSuccessResu
     if (!isVimeoUrl(videoUrl)) return null
     try {
         return await requestParseCandidate('/api/vimeo-native', new URLSearchParams({ url: videoUrl }))
-    } catch {
-        // Keep the normal Local Engine + remote fallback chain available for
-        // private/password-protected Vimeo links or a temporary Vimeo player change.
+    } catch (error) {
+        if (isTerminalParseFailure(error)) throw error
+        // Ordinary provider failures can fall through. Structured denial is
+        // terminal; do not swap backends to work around it.
         return null
     }
 }
@@ -144,16 +154,24 @@ async function tryDocumentFirst(sourceUrl: string): Promise<UnifiedParseSuccessR
             API_ENDPOINTS.unified.documentParse,
             new URLSearchParams({ url: sourceUrl }),
         )
-    } catch {
+    } catch (error) {
+        // A source/redirect explicitly rejected by the first-party public URL
+        // boundary must not be passed to a different backend as a workaround.
+        if (isTerminalParseFailure(error)) throw error
         // The document route deliberately returns UNSUPPORTED_PLATFORM for
         // video-first sites and pages without a meaningful gallery/article.
-        // Network blocks and anti-bot responses also fall through so the local
-        // engine can retry with the user's IP/login state.
+        // Ordinary public-network failures may fall through. An explicit
+        // challenge or access-control rejection above is not retried.
         return null
     }
 }
 
-export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedParseSuccessResult> {
+export async function requestUnifiedParse(input: string): Promise<UnifiedParseSuccessResult> {
+    const videoUrl = publicParseSource(input)
+    if (!videoUrl) throw new ApiRequestError({
+        code: 'BAD_REQUEST',
+        fallbackMessage: 'Enter one public HTTP(S) link or share text with one public link',
+    })
     if (maybeReloadUnifiedParsePage()) {
         throw new UnifiedParseReloadError()
     }
@@ -186,12 +204,21 @@ export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedPars
     if (typeof window !== 'undefined') {
         const localPayload = await parseWithLocalEngine(videoUrl)
         if (localPayload?.success && localPayload.data) {
-            const normalized = normalizeSuccessPayload(localPayload)
+            const normalized = normalizeSuccessPayload(localPayload, videoUrl)
             if (!isEmptyImagePlaceholder(normalized.data) && !isTikTokPhotoPlaceholder(videoUrl, normalized.data)
                 && !isKuaishouMarketingShell(videoUrl, normalized.data)) {
                 notifyTodayParseStatsChanged()
                 return normalized
             }
+        }
+        if (localPayload && !localPayload.success && isTerminalParseCode(localPayload.code)) {
+            throw new ApiRequestError({
+                code: localPayload.code,
+                status: localPayload.status,
+                requestId: localPayload.requestId,
+                details: localPayload.details,
+                fallbackMessage: localPayload.error || localPayload.message || getLastLocalEngineBridgeDiagnostic() || undefined,
+            })
         }
         localDiagnostic = getLastLocalEngineBridgeDiagnostic()
     }
@@ -205,6 +232,7 @@ export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedPars
             notifyTodayParseStatsChanged()
             return payload
         } catch (error) {
+            if (isTerminalParseFailure(error)) throw error
             lastError = error
         }
     }
@@ -218,7 +246,10 @@ export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedPars
             notifyTodayParseStatsChanged()
             return gallery
         }
-    } catch { /* Preserve the original actionable parser error. */ }
+    } catch (error) {
+        if (isTerminalParseFailure(error)) throw error
+        // Preserve the original actionable parser error.
+    }
 
     // Do not replace a useful local failure with the old generic remote
     // "service unavailable" message. This is especially important when the

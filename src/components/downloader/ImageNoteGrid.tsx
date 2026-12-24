@@ -15,6 +15,7 @@ import { shouldHideSingleImagePreview } from './result-card-visibility';
 import {
     createInitialImageStates,
     fetchImageBlobCandidates,
+    exactRasterLimitMessage,
     ImageRelayLimitError,
     prepareImageDownloadBlob,
     replaceTemplate,
@@ -67,6 +68,7 @@ export function ImageNoteGrid({
     author,
     publishedAt,
     sourceUrl,
+    exactRasterType,
 }: {
     images: string[];
     downloadImages?: string[];
@@ -77,6 +79,7 @@ export function ImageNoteGrid({
     author?: string | null;
     publishedAt?: string | null;
     sourceUrl?: string | null;
+    exactRasterType?: string | null;
 }) {
     // Guard the final component boundary as well as parsed result models:
     // older/persisted callers must not fall back to a shared video endpoint.
@@ -85,7 +88,9 @@ export function ImageNoteGrid({
         .filter((item): item is NonNullable<typeof item> => Boolean(item?.url))
     const safePreviews = safePairs.map(item => item.url)
     const safeDownloads = safePairs.map(item => item.downloadUrl || item.url)
-    const imageSetKey = safePairs.map((item) => resolveImageSrc(item.url, sourceUrl) + '\u0001' + (item.downloadUrl || '')).join('\u0000')
+    const preserveExact = safePairs.length === 1 && safePreviews[0] === sourceUrl
+        && safeDownloads[0] === sourceUrl ? exactRasterType : null;
+    const imageSetKey = safePairs.map((item) => resolveImageSrc(item.url, sourceUrl) + '\u0001' + (item.downloadUrl || '')).join('\u0000') + (preserveExact || '');
 
     return (
         <ImageNoteGridContent
@@ -99,6 +104,7 @@ export function ImageNoteGrid({
             author={author}
             publishedAt={publishedAt}
             sourceUrl={sourceUrl}
+            exactRasterType={preserveExact}
         />
     );
 }
@@ -124,6 +130,7 @@ function ImageNoteGridContent({
     author,
     publishedAt,
     sourceUrl,
+    exactRasterType,
 }: {
     images: string[];
     downloadImages?: string[];
@@ -134,6 +141,7 @@ function ImageNoteGridContent({
     author?: string | null;
     publishedAt?: string | null;
     sourceUrl?: string | null;
+    exactRasterType?: string | null;
 }) {
     const dict = useDictionary();
     const [imageStates, setImageStates] = useState<ImageLoadState[]>(() => createInitialImageStates(images, sourceUrl));
@@ -179,6 +187,7 @@ function ImageNoteGridContent({
     const downloadCandidates = (index: number, originalUrl: string): string[] => {
         const state = imageStates[index];
         const preferred = downloadImages?.[index] || originalUrl;
+        if (exactRasterType) return [resolveImageDownloadSrc(originalUrl, sourceUrl)];
         return [
             resolveImageDownloadSrc(preferred, sourceUrl),
             preferred,
@@ -190,7 +199,7 @@ function ImageNoteGridContent({
     };
 
     const handleDownload = async (index: number, originalUrl: string) => {
-        const local = await submitLocalImageDownload({
+        const local = exactRasterType ? { available: false, accepted: false, busy: false, message: undefined } : await submitLocalImageDownload({
             images: [downloadImages?.[index] || originalUrl],
             title: `${sanitizeFilename(title)}-${singleImageMode ? 'cover' : index + 1}`,
             sourceUrl,
@@ -211,7 +220,7 @@ function ImageNoteGridContent({
 
         try {
             const { blob } = await fetchImageBlobCandidates(downloadCandidates(index, originalUrl));
-            const prepared = await prepareImageDownloadBlob(blob, originalUrl);
+            const prepared = await prepareImageDownloadBlob(blob, originalUrl, exactRasterType);
             const filenameSuffix = singleImageMode ? 'cover' : String(index + 1);
             triggerBlobDownload(
                 prepared.blob,
@@ -220,7 +229,7 @@ function ImageNoteGridContent({
         } catch (error) {
             console.error(`Failed to download image ${index}:`, error);
             if (error instanceof ImageRelayLimitError) {
-                toast.error(LOCAL_ENGINE_LABEL, { description: oversizedImageMessage() });
+                toast.error(exactRasterType ? dict.errors.downloadFailed : LOCAL_ENGINE_LABEL, { description: exactRasterType ? exactRasterLimitMessage(pageLanguage()) : oversizedImageMessage() });
                 return;
             }
             toast.error(dict.errors.downloadError);
@@ -232,7 +241,7 @@ function ImageNoteGridContent({
         setPackagingProgress(0);
 
         try {
-            const local = await submitLocalImageDownload({
+            const local = exactRasterType ? { available: false, accepted: false, busy: false, message: undefined } : await submitLocalImageDownload({
                 images: images.map((url,index)=>downloadImages?.[index] || url),
                 title: sanitizeFilename(title),
                 sourceUrl,
@@ -271,7 +280,7 @@ function ImageNoteGridContent({
                 const originalUrl = images[index]!;
                 try {
                     const { blob } = await fetchImageBlobCandidates(downloadCandidates(index, originalUrl));
-                    const prepared = await prepareImageDownloadBlob(blob, originalUrl);
+                    const prepared = await prepareImageDownloadBlob(blob, originalUrl, exactRasterType);
                     const filename = `${safeTitle}-${index + 1}.${prepared.extension}`;
                     zip.file(filename, prepared.blob);
                     archiveImages.push({ sourceUrl: originalUrl, filename });
@@ -298,7 +307,7 @@ function ImageNoteGridContent({
         } catch (error) {
             console.error('Failed to package images:', error);
             if (error instanceof ImageRelayLimitError) {
-                toast.error(LOCAL_ENGINE_LABEL, { description: oversizedImageMessage() });
+                toast.error(exactRasterType ? dict.errors.downloadFailed : LOCAL_ENGINE_LABEL, { description: exactRasterType ? exactRasterLimitMessage(pageLanguage()) : oversizedImageMessage() });
                 return;
             }
             toast.error(dict.errors.packageFailed);

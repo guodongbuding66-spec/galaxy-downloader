@@ -2,12 +2,16 @@ import Image from 'next/image';
 import type { Dictionary } from '@/lib/i18n/types';
 import { cn } from '@/lib/utils';
 import { getPlatformSupportItems } from './platform-support';
+import { featuredPlatformDirectoryEntry } from '@/lib/platform-directory';
+import type { PlatformDirectoryCopy } from '@/lib/platform-directory-copy';
+import { PlatformDirectoryStatus } from './PlatformDirectoryStatus';
 
 interface PlatformSupportGridProps {
     dict: Pick<Dictionary, 'guide'>;
+    copy: PlatformDirectoryCopy;
 }
 
-export function PlatformSupportGrid({ dict }: PlatformSupportGridProps) {
+export function PlatformSupportGrid({ dict, copy }: PlatformSupportGridProps) {
     const items = getPlatformSupportItems(dict);
 
     return (
@@ -53,6 +57,7 @@ export function PlatformSupportGrid({ dict }: PlatformSupportGridProps) {
                     <span data-platform-support-name className="w-full min-w-0 text-xs font-medium leading-tight text-foreground [overflow-wrap:anywhere]">
                         {item.name}
                     </span>
+                    <PlatformDirectoryStatus entry={featuredPlatformDirectoryEntry(item)} copy={copy} className="w-full" />
                 </li>
             ))}
         </ul>

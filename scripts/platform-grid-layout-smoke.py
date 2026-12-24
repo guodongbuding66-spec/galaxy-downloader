@@ -52,6 +52,16 @@ MEASURE = """grid => {
             textRects.some(rect=>!within(rect,tile)))
             issues.push(key+': cropped label');
         if (overlap(ir,nr)) issues.push(key+': label / icon overlap');
+        const status=item.querySelector('[data-platform-directory-status]');
+        if (!status) issues.push(key+': missing verification state');
+        else {
+            const sr=bounds(status);
+            if (!within(sr,tile) || overlap(sr,nr) || overlap(sr,ir) || status.scrollWidth > status.clientWidth+1)
+                issues.push(key+': verification state overflow/overlap');
+            const statusRange=document.createRange();statusRange.selectNodeContents(status);
+            if ([...statusRange.getClientRects()].some(rect=>!within(rect,tile)))
+                issues.push(key+': clipped verification text');
+        }
         if (['Instagram','Dailymotion','Streamable','SoundCloud'].includes(names[key])
             && tile.width >= 5.5*parseFloat(getComputedStyle(document.documentElement).fontSize)-.75 && textRects.length > 1)
             issues.push(key+': brand name unexpectedly split');

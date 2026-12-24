@@ -1,6 +1,6 @@
 import { i18n, type Locale } from "@/lib/i18n/config"
 
-const PRODUCTION_SITE_URL = "https://downloader.bhwa233.com"
+export const PRODUCTION_SITE_URL = "https://galaxy-downloader.guodongbuding66.workers.dev"
 const DEVELOPMENT_SITE_URL = "http://localhost:3010"
 
 function normalizeSiteUrl(url: string | undefined): string | null {
@@ -31,29 +31,39 @@ export const IS_INDEXABLE = explicitIndexableFlag
       ? process.env.VERCEL_ENV === "production"
       : process.env.NODE_ENV === "production"
 
-const PUBLIC_METADATA_COPY: Record<Locale, { description: string }> = {
+const PUBLIC_METADATA_COPY: Record<Locale, { description: string; features: string[] }> = {
     en: {
-        description: "Free online media downloader for public video, audio, image posts, and HLS/M3U8 streams. Auto-detect supported links and download media without registration.",
+        description: "Free tools for public media links, images, documents and HLS streams. Search the platform directory and try compatible links; availability depends on the source and connected engine.",
+        features: ["Searchable platform directory with sample verification status", "Public link and document parsing", "Selectable returned media formats", "Image and document export", "Browser-based media processing", "Optional local engine"],
     },
     zh: {
-        description: "免费在线媒体下载工具，支持公开视频、音频、图文内容与 HLS/M3U8 串流链接识别和下载，无需注册。",
+        description: "免费公开媒体、图片、文档与 HLS 串流工具。可检索平台目录并尝试解析兼容链接，实际可用性取决于来源和所连接引擎。",
+        features: ["可检索平台目录及样例验证状态", "公开链接与文档解析", "选择解析返回的媒体格式", "图片与文档导出", "浏览器内媒体处理", "可选本地引擎"],
     },
     'zh-tw': {
-        description: "免費線上媒體下載工具，支援公開影片、音訊、圖文內容與 HLS/M3U8 串流連結識別和下載，無需註冊。",
+        description: "免費公開媒體、圖片、文件與 HLS 串流工具。可搜尋平台目錄並嘗試解析相容連結，實際可用性取決於來源和所連接的引擎。",
+        features: ["可搜尋平台目錄及樣本驗證狀態", "公開連結與文件解析", "選擇解析回傳的媒體格式", "圖片與文件匯出", "瀏覽器內媒體處理", "選用本機引擎"],
     },
     ja: {
-        description: "公開動画、音声、画像投稿、HLS/M3U8 ストリーム向けの無料オンラインメディアダウンローダー。対応リンクを自動判別し、登録不要でダウンロードできます。",
+        description: "公開メディア、画像、文書、HLS ストリーム向けの無料ツール。プラットフォームを検索して対応リンクの解析を試すことができます。利用可否は配信元と接続エンジンに依存します。",
+        features: ["検索可能なプラットフォーム一覧とサンプル検証状況", "公開リンクと文書の解析", "解析されたメディア形式の選択", "画像と文書のエクスポート", "ブラウザー内のメディア処理", "オプションのローカルエンジン"],
     },
     es: {
-        description: "Descargador online gratuito para videos publicos, audio, publicaciones con imagen y transmisiones HLS/M3U8. Detecta enlaces compatibles y descarga contenido sin registro.",
+        description: "Herramientas gratuitas para enlaces de medios públicos, imágenes, documentos y transmisiones HLS. Consulta el directorio y prueba enlaces compatibles; la disponibilidad depende de la fuente y del motor conectado.",
+        features: ["Directorio de plataformas con búsqueda y estado de verificación de muestras", "Análisis de enlaces públicos y documentos", "Selección de formatos multimedia detectados", "Exportación de imágenes y documentos", "Procesamiento multimedia en el navegador", "Motor local opcional"],
     },
     ru: {
-        description: "Besplatnyi onlain zagruzchik media dlya publichnykh video, audio, postov s izobrazheniyami i HLS/M3U8-potokov. Avtomaticheski opredelyaet podderzhivaemye ssylki i zagruzhaet kontent bez registratsii.",
+        description: "Бесплатные инструменты для общедоступных медиа, изображений, документов и потоков HLS. Поиск по каталогу платформ и анализ совместимых ссылок; доступность зависит от источника и подключённого движка.",
+        features: ["Поиск по каталогу платформ со статусом проверки примеров", "Анализ общедоступных ссылок и документов", "Выбор обнаруженных медиаформатов", "Экспорт изображений и документов", "Обработка медиа в браузере", "Дополнительный локальный движок"],
     },
 }
 
 export function resolvePublicMetadataDescription(locale: Locale): string {
     return PUBLIC_METADATA_COPY[locale].description
+}
+
+export function resolvePublicFeatureList(locale: Locale): string[] {
+    return [...PUBLIC_METADATA_COPY[locale].features]
 }
 
 export function localeToHrefLang(locale: Locale): string {

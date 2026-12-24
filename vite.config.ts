@@ -81,7 +81,9 @@ export default defineConfig(({ command, mode }) => {
               "og/**/*.{png}",
               "*.{html,ico,svg,txt}",
             ],
-            globIgnores: ["sw.js", "workbox-*.js", "worker-*.js"],
+            // The name-only extractor index must remain on demand;
+            // an eager service-worker precache defeats its dynamic import.
+            globIgnores: ["sw.js", "workbox-*.js", "worker-*.js", "assets/platform-extractor-catalog-*.js"],
             injectionPoint: "self.__SW_MANIFEST",
             rollupFormat: "iife",
           })

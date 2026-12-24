@@ -70,7 +70,12 @@ describe('Odysee playable claims versus image or document claims',()=>{
         expect(extractWebDocumentFromHtml(OD,image)?.images[0]?.url).toBe(IMAGE)
         const article='<title>Text claim</title><article><p>A real document, with no playable audio or video.</p></article><meta name="description" content="A real text claim with no playback media.">'
         expect(extractWebDocumentFromHtml(OD,article)?.documentType).toBe('article')
-        expect(extractWebDocumentFromHtml('https://fixture.invalid/claim',poster+'<meta property="og:type" content="video.other">')?.images).toHaveLength(1)
+        // A generic image claim and an actual embedded video must remain
+        // available. A generic *video* poster without a stream now correctly
+        // defers to the media parser, just like an Odysee playback claim.
+        expect(extractWebDocumentFromHtml('https://fixture.invalid/claim',poster+'<meta property="og:type" content="image">')?.images).toHaveLength(1)
+        expect(extractWebDocumentFromHtml('https://fixture.invalid/claim',poster+'<meta property="og:type" content="video.other">')).toBeNull()
+        expect(extractWebDocumentFromHtml('https://fixture.invalid/claim',poster+'<meta property="og:type" content="video.other"><meta property="og:video" content="https://fixture.invalid/sample.mp4">')?.videos).toHaveLength(1)
         vi.stubGlobal('fetch',vi.fn(async()=>new Response(image,{headers:{'Content-Type':'text/html'}})))
         expect((await GET(request(OD))).status).toBe(200)
     })
