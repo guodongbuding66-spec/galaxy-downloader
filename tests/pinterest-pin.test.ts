@@ -122,3 +122,61 @@ describe('Pinterest redirects cannot bypass exact post identification via direct
         expect(cancelled).toHaveBeenCalledOnce()
     })
 })
+
+function reduxPin(data:Record<string,unknown>={}) {
+    return { id:ID,node_id:btoa('Pin:'+ID),type:'pin',privacy:'public',
+        is_eligible_for_image_download:true,is_video:false,is_playable:false,is_hidden:false,
+        videos:null,embed:null,carousel_data:null,story_pin_data:null,story_pin_data_id:null,
+        music_attributions:[],image_signature:'aabbcc01234567890123456789012345',
+        images:{orig:{url:IMAGE,width:1000,height:1500},'736x':{url:PREVIEW}},
+        grid_title:'Redux pin fixture',description:'Exact primary Pin image.',pinner:{full_name:'Fixture author'},
+        ...data }
+}
+const resourceKey=JSON.stringify([['exclude_collection_pin',true],['field_set_key','unauth_react_main_pin'],['id',ID]])
+function reduxState(pins:Record<string,unknown>,resources:Record<string,unknown>={},extra:Record<string,unknown>={}) {
+    return '<script id="__PWS_INITIAL_PROPS__" type="application/json">'+JSON.stringify({
+        isAppShell:false,initialReduxState:{pins,resources:{PinResource:resources},...extra}
+    })+'</script>'
+}
+describe('Pinterest public Redux bootstrap (anonymous page variant)',()=>{
+    it('reads only exact Redux Pin and resource records, ignoring image previews and other pins',()=>{
+        const target=reduxPin()
+        const unrelated=reduxPin({id:WRONG_ID,node_id:btoa('Pin:'+WRONG_ID),images:{orig:{url:WRONG}}})
+        const result=extractWebDocumentFromHtml(SOURCE,page(reduxState({[ID]:target,[WRONG_ID]:unrelated},{[resourceKey]:{data:target}})))
+        expect(result).toMatchObject({title:'Redux pin fixture',description:'Exact primary Pin image.',author:'Fixture author',platform:'pinterest',images:[{index:1,url:IMAGE,downloadUrl:IMAGE}],videos:[]})
+        expect(extractWebDocumentFromHtml(SOURCE,page(reduxState({}, {[resourceKey]:{data:target}})))?.images).toEqual([{index:1,url:IMAGE,downloadUrl:IMAGE}])
+        expect(extractWebDocumentFromHtml(SOURCE,page(relay(),reduxState({[ID]:target})))?.images).toEqual([{index:1,url:IMAGE,downloadUrl:IMAGE}])
+        expect(extractWebDocumentFromHtml(SOURCE,page(reduxState({[WRONG_ID]:unrelated},{},{recommendations:[target]})))).toBeNull()
+    })
+    it.each([
+        {is_eligible_for_image_download:false},{is_eligible_for_image_download:undefined},{is_video:true},{is_video:undefined},
+        {is_playable:true},{is_playable:undefined},{is_hidden:true},{privacy:'secret'},{privacy:undefined},{is_viewer_restricted:true},
+        {videos:{format:'video'}},{carousel_data:{slots:[{}]}},{story_pin_data_id:'story'},{embed:{url:'video'}},
+        {collection_pin:{children:[{}]}},{music_attributions:[{}]},{images:null},{images:{orig:{url:PREVIEW}}},
+        {image_signature:'mismatch'},{image_signature:undefined},{id:WRONG_ID},{node_id:btoa('Pin:'+WRONG_ID)},{type:'board'}
+    ])('rejects denied, missing, mixed or mismatched Redux metadata %j',partial=>{
+        expect(extractWebDocumentFromHtml(SOURCE,page(reduxState({[ID]:reduxPin(partial)})))).toBeNull()
+    })
+    it('rejects disagreements between Redux map, resource, or Relay',()=>{
+        const conflicting=reduxPin({image_signature:'aabbdd01234567890123456789012345',images:{orig:{url:WRONG}}})
+        expect(extractWebDocumentFromHtml(SOURCE,page(relay(),reduxState({[ID]:conflicting})))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(relay(),reduxState({[ID]:reduxPin({is_eligible_for_image_download:false})})))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(relay(pin({isVideo:true})),reduxState({[ID]:reduxPin()})))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(reduxState({[ID]:reduxPin()},{[resourceKey]:{data:conflicting}})))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(reduxState({[ID]:reduxPin()},{[resourceKey]:{data:reduxPin({is_playable:true})}})))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(relay(),reduxState({[ID]:{...conflicting,is_eligible_for_image_download:null}})))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(relay(),reduxState({[ID]:{...conflicting,images:null,is_eligible_for_image_download:null}})))).toBeNull()
+    })
+    it('does not parse lookup data from unrelated script attributes or arbitrary recommenders',()=>{
+        const target=reduxState({[ID]:reduxPin()})
+        expect(extractWebDocumentFromHtml(SOURCE,page(target.replace(' id=',' data-id=')))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(target.replace('application/json','text/javascript')))).toBeNull()
+        expect(extractWebDocumentFromHtml(SOURCE,page(reduxState({},{[JSON.stringify([['id',WRONG_ID]])]:{data:reduxPin()}})))).toBeNull()
+    })
+    it('returns one original file through the actual web document route',async()=>{
+        vi.stubGlobal('fetch',vi.fn(async()=>new Response(page(reduxState({[ID]:reduxPin()})),{headers:{'Content-Type':'text/html'}})))
+        const response=await GET(new NextRequest('https://fixture.invalid/api/web-document?url='+encodeURIComponent(SOURCE)))
+        expect(response.status).toBe(200)
+        expect((await response.json()).data.images).toEqual([{index:1,url:IMAGE,downloadUrl:IMAGE}])
+    })
+})

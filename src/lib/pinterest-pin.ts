@@ -42,6 +42,64 @@ function originalImage(pin: Record<string, unknown>): string | null {
     } catch { return null }
 }
 
+type ExactPin = { pin: Record<string, unknown>; redux: boolean }
+
+const REDUX_FIELDS = {
+    isEligibleForImageDownload: 'is_eligible_for_image_download',
+    isVideo: 'is_video', isPlayable: 'is_playable',
+    isViewerRestricted: 'is_viewer_restricted', isHidden: 'is_hidden',
+    hasHiddenInnerPin: 'has_hidden_inner_pin', isV1IdeaPin: 'is_v1_idea_pin',
+    videos: 'videos', videoList: 'video_list', videoStatus: 'video_status',
+    embed: 'embed', storyPinData: 'story_pin_data', storyPinDataId: 'story_pin_data_id',
+    carouselData: 'carousel_data', collectionPin: 'collection_pin', shuffle: 'shuffle',
+    shuffleAsset: 'shuffle_asset', musicAttributions: 'music_attributions',
+    imageSignature: 'image_signature', title: 'title', gridTitle: 'grid_title',
+    seoTitle: 'seo_title', description: 'description', gridDescription: 'grid_description',
+    seoDescription: 'seo_description', createdAt: 'created_at',
+} as const
+
+// Pinterest also serves a public, data-only Redux bootstrap instead of Relay.
+// Read only the exact Pin map entry and exact PinResource request key, never
+// traverse arbitrary state/recommendations or execute inline scripts.
+function reduxPins(htmlAttributes: string, body: string, id: string, encodedId: string): ExactPin[] | null {
+    if (!/(?:^|\s)id\s*=\s*["']__PWS_INITIAL_PROPS__["'](?=\s|$)/i.test(htmlAttributes)
+        || !/(?:^|\s)type\s*=\s*["']application\/json["'](?=\s|$)/i.test(htmlAttributes)) return []
+    if (body.length > MAX_RELAY_BODY) return null
+    try {
+        const props = object(JSON.parse(body))
+        const state = object(props?.initialReduxState)
+        const records: unknown[] = []
+        const map = object(state?.pins)
+        if (map && Object.hasOwn(map,id)) records.push(map[id])
+        const resources = object(object(state?.resources)?.PinResource)
+        if (resources) {
+            for (const [key, resource] of Object.entries(resources)) {
+                let args: unknown
+                try { args = JSON.parse(key) } catch { continue }
+                if (!Array.isArray(args) || !args.some(pair => Array.isArray(pair) && pair[0] === 'id' && pair[1] === id)) continue
+                if (args.some(pair => Array.isArray(pair) && pair[0] === 'id' && pair[1] !== id)) return null
+                const data = object(resource)?.data
+                if (data != null) records.push(data)
+                if (records.length > MAX_RELAY_REQUESTS) return null
+            }
+        }
+        return records.map(record => {
+            const raw = object(record)
+            if (!raw || raw.id !== id || raw.type !== 'pin' || (raw.node_id != null && raw.node_id !== encodedId)) throw new Error('Mismatched Pin')
+            const pin: Record<string, unknown> = {}
+            for (const [key, source] of Object.entries(REDUX_FIELDS)) pin[key] = raw[source]
+            pin.images_orig = object(raw.images)?.orig
+            pin.privacy = raw.privacy
+            const pinner = object(raw.pinner)
+            pin.pinner = { fullName: pinner?.full_name, username: pinner?.username }
+            // A non-public or restricted record must never be overridden by
+            // a duplicate public-looking Relay/Redux fragment.
+            if (raw.privacy != null && raw.privacy !== 'public') pin.isViewerRestricted = true
+            return { pin, redux: true }
+        })
+    } catch { return null }
+}
+
 /** Exact public image-only Pin, explicitly eligible for Pinterest image download.
  * Relay calls contain data-only JSON arguments; never execute JavaScript or scan
  * a page for arbitrary CDN URLs. Unverified/video/carousel Pins fall back to
@@ -50,10 +108,14 @@ export function extractPinterestPin(source: URL, html: string): ParsedWebDocumen
     const id = pinterestPinId(source)
     if (!id || !PIN_ID_RE.test(id)) return null
     const encodedId = btoa('Pin:'+id)
-    const exact: Record<string, unknown>[] = []
+    const exact: ExactPin[] = []
     let count = 0
-    for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-        const body = match[1].trim()
+    for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+        const body = match[2].trim()
+        const redux = reduxPins(match[1],body,id,encodedId)
+        if (redux === null) return null
+        exact.push(...redux)
+        if (exact.length > MAX_RELAY_REQUESTS) return null
         if (!body.startsWith('window.__PWS_RELAY_REGISTER_COMPLETED_REQUEST__(')) continue
         if (++count > MAX_RELAY_REQUESTS) return null
         if (body.length > MAX_RELAY_BODY) continue
@@ -68,7 +130,7 @@ export function extractPinterestPin(source: URL, html: string): ParsedWebDocumen
             const result = object(object(payload?.data)?.v3GetPinQueryv2)
             const pin = object(result?.data)
             if (!pin || pin.entityId !== id || (pin.id !== id && pin.id !== encodedId)) continue
-            exact.push(pin)
+            exact.push({pin,redux:false})
         } catch { /* Ignore malformed data-only scripts. */ }
     }
     if (!exact.length) return null
@@ -76,25 +138,29 @@ export function extractPinterestPin(source: URL, html: string): ParsedWebDocumen
         'carouselData','collectionPin','shuffle','shuffleAsset','musicAttributions']
     // A second response may be only a partial fragment, but an explicit
     // download denial or a video/mixed declaration on any exact record wins.
-    if (exact.some(pin => pin.isEligibleForImageDownload === false || pin.isVideo === true
+    if (exact.some(({pin}) => pin.isEligibleForImageDownload === false || pin.isVideo === true || pin.isPlayable === true
         || pin.isViewerRestricted === true || pin.isHidden === true || pin.hasHiddenInnerPin === true
         || pin.isV1IdeaPin === true || mediaKeys.some(key => hasMedia(pin[key])))) return null
-    const verified = exact.filter(pin => pin.isEligibleForImageDownload === true && pin.isVideo === false)
+    const verified = exact.filter(({pin,redux}) => pin.isEligibleForImageDownload === true && pin.isVideo === false
+        && (!redux || (pin.isPlayable === false && pin.privacy === 'public' && typeof pin.imageSignature === 'string')))
     if (!verified.length) return null
-    const originals = new Set(verified.map(originalImage))
+    const originals = new Set(verified.map(({pin}) => originalImage(pin)))
     // Do not substitute a resized preview for an unavailable original, or
     // arbitrarily choose between conflicting original records.
     if (originals.size !== 1 || originals.has(null)) return null
     const image = originals.values().next().value!
     if (!image) return null
+    const signature = new URL(image).pathname.split('/').pop()!.split('.')[0]
+    if (exact.some(({pin}) => (hasMedia(pin.images_orig) && originalImage(pin) !== image)
+        || (pin.imageSignature != null && pin.imageSignature !== signature))) return null
     const firstText = (keys: string[], max: number) => {
-        for (const pin of exact) for (const key of keys) {
+        for (const {pin} of exact) for (const key of keys) {
             const val = text(pin[key],max)
             if (val) return val
         }
         return ''
     }
-    const author = exact.map(pin => object(pin.pinner)).map(pinner => text(pinner?.fullName,200)||text(pinner?.username,200)).find(Boolean)
+    const author = exact.map(({pin}) => object(pin.pinner)).map(pinner => text(pinner?.fullName,200)||text(pinner?.username,200)).find(Boolean)
     const title = firstText(['title','gridTitle','seoTitle'],300) || `Pinterest ${id}`
     const description = firstText(['description','gridDescription','seoDescription'],50_000)
     return {
