@@ -24,6 +24,7 @@
         "copyrightBilibiliRestriction": "⚠️ 著作権、有料、または会員限定の制限付きコンテンツのダウンロードには対応していません。"
     },
     "form": {
+        "preparing": "入力の準備中…",
         "pasteButton": "貼り付け",
         "downloadButton": "解析",
         "downloading": "解析中..."

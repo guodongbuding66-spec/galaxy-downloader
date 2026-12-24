@@ -24,6 +24,7 @@
         "copyrightBilibiliRestriction": "⚠️ Контент с авторскими ограничениями, платный или только для участников не поддерживается."
     },
     "form": {
+        "preparing": "Подготовка ввода…",
         "pasteButton": "Вставить",
         "downloadButton": "Анализировать",
         "downloading": "Анализ..."

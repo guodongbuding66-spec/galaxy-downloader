@@ -1,6 +1,6 @@
 'use client';
 
-import { startTransition, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -112,6 +112,12 @@ function resolveWorkbenchCopy(pathname: string | null): WorkbenchCopy {
     return WORKBENCH_COPY[locale] || WORKBENCH_COPY.en;
 }
 
+// The server-rendered form is visible before its React event handlers exist.
+// Keep it non-editable until this hydration snapshot changes on the client.
+const subscribeToHydration = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
+
 export function UnifiedDownloader({
     leftRail,
     rightRail,
@@ -124,6 +130,7 @@ export function UnifiedDownloader({
     const pathname = usePathname();
     const workbenchCopy = resolveWorkbenchCopy(pathname);
     const searchParams = useSearchParams();
+    const formReady = useSyncExternalStore(subscribeToHydration, getClientSnapshot, getServerSnapshot);
     const [url, setUrl] = useState('');
     const [loading, setLoading] = useState(false);
     const [isCoolingDown, setIsCoolingDown] = useState(false);
@@ -224,7 +231,7 @@ export function UnifiedDownloader({
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
 
-        if (loading) return;
+        if (!formReady || loading) return;
         if (!url.trim()) {
             setError(dict.errors.emptyUrl);
             return;
@@ -496,7 +503,7 @@ export function UnifiedDownloader({
                             <LocalEngineSetupHint className="border-t pt-3" />
                         </div>
 
-                        <form onSubmit={handleSubmit} className="mt-3">
+                        <form onSubmit={handleSubmit} aria-busy={!formReady} className="mt-3">
                             <label htmlFor="url" className="sr-only">
                                 {workbenchCopy.inputLabel}
                             </label>
@@ -506,8 +513,9 @@ export function UnifiedDownloader({
                                         id="url"
                                         ref={urlInputRef}
                                         value={url}
+                                        disabled={!formReady}
                                         onChange={(e) => setUrl(e.target.value)}
-                                        placeholder={dict.unified.placeholder}
+                                        placeholder={formReady ? dict.unified.placeholder : dict.form.preparing}
                                         required
                                         className="min-h-[52px] resize-none border-0 bg-transparent py-2.5 pe-11 ps-3 text-sm leading-5 shadow-none focus-visible:ring-0"
                                     />
@@ -518,6 +526,7 @@ export function UnifiedDownloader({
                                         className="absolute end-1.5 top-1.5 h-8 w-8 rounded-md text-muted-foreground hover:text-foreground"
                                         aria-label={dict.form.pasteButton}
                                         title={dict.form.pasteButton}
+                                        disabled={!formReady}
                                         onClick={async () => {
                                             try {
                                                 const text = await navigator.clipboard.readText();
@@ -540,7 +549,7 @@ export function UnifiedDownloader({
                                         size="lg"
                                         variant="outline"
                                         className="h-[52px] min-w-0 gap-1.5 whitespace-normal rounded-lg px-2"
-                                        disabled={!url.length}
+                                        disabled={!formReady || !url.length}
                                         onClick={() => {
                                             setUrl('');
                                             setError('');
@@ -554,14 +563,14 @@ export function UnifiedDownloader({
                                         type="submit"
                                         size="lg"
                                         className="h-[52px] min-w-0 gap-2 whitespace-normal rounded-lg px-3"
-                                        disabled={loading || isCoolingDown || !url.trim()}
+                                        disabled={!formReady || loading || isCoolingDown || !url.trim()}
                                     >
-                                        {loading ? (
+                                        {(!formReady || loading) ? (
                                             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                                         ) : (
                                             <PackageCheck className="h-4 w-4" aria-hidden="true" />
                                         )}
-                                        {loading ? dict.form.downloading : dict.form.downloadButton}
+                                        {!formReady ? dict.form.preparing : loading ? dict.form.downloading : dict.form.downloadButton}
                                     </Button>
                                 </div>
                             </div>
