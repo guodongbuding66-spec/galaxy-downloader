@@ -7,10 +7,6 @@ import { usePathname } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/lib/deferred-toast'
 import { sanitizeFilename } from '@/lib/utils'
-import { collectionLabels } from '@/lib/collection-labels'
-import type { Locale } from '@/lib/i18n/config'
-import type { DocumentTextScope } from '@/lib/types'
-import { escapeDocumentMarkdownLiteral } from '@/lib/document-source-url'
 
 const COPY: Record<string, { label: string; copy: string; download: string; markdown: string; copied: string }> = {
     zh: { label: '文案 / 正文', copy: '复制文案', download: '下载文本', markdown: 'Markdown', copied: '已复制文案' },
@@ -52,7 +48,6 @@ export function DocumentTextActions({
     author,
     publishedAt,
     sourceUrl,
-    textScope,
 }: {
     title: string
     text?: string | null
@@ -60,13 +55,10 @@ export function DocumentTextActions({
     author?: string | null
     publishedAt?: string | null
     sourceUrl?: string | null
-    textScope?: DocumentTextScope
 }) {
     const pathname = usePathname() || ''
     const locale = pathname.split('/').filter(Boolean)[0] || 'en'
     const copy = COPY[locale] || COPY.en
-    const scopeCopy=collectionLabels[locale as Locale]||collectionLabels.en
-    const scopeLabel=textScope==='body'?scopeCopy.documentBodyScope:textScope==='summary'?scopeCopy.documentSummaryScope:''
     const [expanded, setExpanded] = useState(false)
     const cleanedText = text?.trim() || ''
     const cleanedMarkdown = markdown?.trim() || ''
@@ -74,17 +66,13 @@ export function DocumentTextActions({
 
     const exportText = [
         title.trim(),
-        scopeLabel,
         author ? `Author: ${author}` : '',
         publishedAt ? `Published: ${publishedAt}` : '',
         sourceUrl ? `Source: ${sourceUrl}` : '',
         '',
         cleanedText,
     ].filter((line, index, all) => line || (index > 0 && all[index - 1])).join('\n')
-    const safe=escapeDocumentMarkdownLiteral
-    const prefix=textScope?metadataPrefix(safe(title),author?safe(author):author,publishedAt?safe(publishedAt):publishedAt,sourceUrl?safe(sourceUrl):sourceUrl):metadataPrefix(title,author,publishedAt,sourceUrl)
-    const exportedBody=textScope==='summary'?safe(cleanedText):cleanedMarkdown || (textScope?safe(cleanedText):cleanedText)
-    const exportMarkdown=`${prefix}\n${scopeLabel?safe(scopeLabel)+'\n\n':''}${exportedBody}\n`
+    const exportMarkdown = `${metadataPrefix(title, author, publishedAt, sourceUrl)}\n${cleanedMarkdown || cleanedText}\n`
 
     const handleCopy = async () => {
         const copyValue = cleanedText || cleanedMarkdown
@@ -107,7 +95,6 @@ export function DocumentTextActions({
 
     return (
         <div className="border-y py-2">
-            {scopeLabel&&<p className="text-xs text-muted-foreground break-words">{scopeLabel}</p>}
             <div className="flex flex-wrap items-center gap-1.5">
                 <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <button

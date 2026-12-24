@@ -62,8 +62,6 @@ const en = {
   "subtitles": "Include platform subtitles (SRT / VTT / TXT, up to 10 tracks)",
   "notice": "Source watermark status is unverified. Failures are recorded in the archive report. Stop cancels the current collection request and keeps completed entries.",
   "noCaption": "No caption provided",
-  "documentBodyScope": "Public static main/article text extracted (dynamic content not verified)",
-  "documentSummaryScope": "Summary only — full article body not confirmed",
   "images": "source images",
   "archivingImages": "Archiving images",
   "archivingSubtitles": "Archiving subtitles"
@@ -134,8 +132,6 @@ export const collectionLabels = {
     "subtitles": "归档平台字幕（SRT / VTT / TXT，最多 10 轨）",
     "notice": "原图水印状态未验证；失败资源写入归档报告。停止会取消当前采集请求，并保留已完成的条目。",
     "noCaption": "未提供正文",
-    "documentBodyScope": "已提取公开静态正文（main/article），未核验动态内容",
-    "documentSummaryScope": "仅摘要，未确认完整正文",
     "images": "张源图片",
     "archivingImages": "正在归档图片",
     "archivingSubtitles": "正在归档字幕"
@@ -202,8 +198,6 @@ export const collectionLabels = {
     "subtitles": "包含平臺字幕（SRT / VTT / TXT，最多 10 軌）",
     "notice": "尚未驗證來源浮水印；失敗項目會列入封存報告。停止會取消目前的擷取請求，保留已完成的項目。",
     "noCaption": "未提供文案",
-    "documentBodyScope": "已擷取公開靜態正文（main/article），未核驗動態內容",
-    "documentSummaryScope": "僅摘要，未確認完整正文",
     "images": "張來源圖片",
     "archivingImages": "正在封存圖片",
     "archivingSubtitles": "正在封存字幕"
@@ -270,8 +264,6 @@ export const collectionLabels = {
     "subtitles": "配信元の字幕を含める（SRT / VTT / TXT、最大 10 トラック）",
     "notice": "元画像の透かしは未確認です。失敗した項目はアーカイブのレポートに記録されます。停止すると現在の収集リクエストがキャンセルされ、処理済み項目は保持されます。",
     "noCaption": "キャプションはありません",
-    "documentBodyScope": "公開静的ページの main/article 本文を抽出（動的内容は未確認）",
-    "documentSummaryScope": "要約のみ — 記事の全文は未確認",
     "images": "件の元画像",
     "archivingImages": "画像をアーカイブ中",
     "archivingSubtitles": "字幕をアーカイブ中"
@@ -338,8 +330,6 @@ export const collectionLabels = {
     "subtitles": "Incluir subtítulos (SRT / VTT / TXT, hasta 10 pistas)",
     "notice": "No se ha verificado la marca de agua de los originales. El informe del archivo registra los errores. Detener cancela la solicitud actual y conserva las entradas procesadas.",
     "noCaption": "No se proporcionó texto",
-    "documentBodyScope": "Texto público estático main/article extraído (contenido dinámico sin verificar)",
-    "documentSummaryScope": "Solo resumen — no se confirmó el texto completo",
     "images": "imágenes de origen",
     "archivingImages": "Archivando imágenes",
     "archivingSubtitles": "Archivando subtítulos"
@@ -406,8 +396,6 @@ export const collectionLabels = {
     "subtitles": "Включать субтитры платформы (SRT / VTT / TXT, до 10 дорожек)",
     "notice": "Водяные знаки в исходных файлах не проверялись. Ошибки записываются в отчёт архива. Остановка отменяет текущий запрос и сохраняет обработанные записи.",
     "noCaption": "Текст не предоставлен",
-    "documentBodyScope": "Извлечён открытый статический текст main/article (динамическое содержимое не проверено)",
-    "documentSummaryScope": "Только краткое описание — полный текст не подтверждён",
     "images": "исходных изображений",
     "archivingImages": "Архивация изображений",
     "archivingSubtitles": "Архивация субтитров"

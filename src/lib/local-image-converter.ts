@@ -4,7 +4,7 @@ import { decodeStaticGif, paintStaticGif, GifDecodeError, GIF_DECODE_BUDGET_MS }
 export const FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'] as const
 export type ImageFormat = (typeof FORMATS)[number]
 export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
-export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings' | 'complex' | 'coverTooSmall'
+export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings' | 'complex'
 export class ImageConversionError extends Error {
     constructor(readonly reason: Failure) { super(reason) }
 }
@@ -28,20 +28,7 @@ export function parseMaximumSide(input: string): number | null | undefined {
     return Number.isSafeInteger(value) && value >= 1 && value <= IMAGE_LIMITS.side ? value : undefined
 }
 export const DEFAULT_IMAGE_QUALITY = 92
-export type ExactImageLayout = {
-    width: number
-    height: number
-    mode: 'contain' | 'cover'
-    allowUpscale: boolean
-}
-export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout }
-
-/** Both dimensions are required and output allocation has the same pixel cap as input. */
-export function parseExactImageSize(width: string, height: string) {
-    const w = parseMaximumSide(width), h = parseMaximumSide(height)
-    if (!w || !h || w * h > IMAGE_LIMITS.pixels) return undefined
-    return { width: w, height: h }
-}
+export type ImageConversionOptions = { maximumSide: number | null; quality: number }
 export function scaledImageSize(width: number, height: number, maximumSide: number | null) {
     const size = dimensions(width, height)
     if (maximumSide === null) return size
@@ -51,43 +38,6 @@ export function scaledImageSize(width: number, height: number, maximumSide: numb
     // Round the shorter edge to the nearest pixel, never down to zero.
     return {width: Math.max(1, Math.round(width * maximumSide / longest)),
         height: Math.max(1, Math.round(height * maximumSide / longest))}
-}
-
-type ImagePlacement = {
-    width: number; height: number
-    sx: number; sy: number; sw: number; sh: number
-    dx: number; dy: number; dw: number; dh: number
-}
-
-function validateExactLayout(exact: ExactImageLayout) {
-    if (!Number.isSafeInteger(exact.width) || !Number.isSafeInteger(exact.height) ||
-        exact.width <= 0 || exact.height <= 0 || exact.width > IMAGE_LIMITS.side ||
-        exact.height > IMAGE_LIMITS.side || exact.width * exact.height > IMAGE_LIMITS.pixels ||
-        (exact.mode !== 'contain' && exact.mode !== 'cover') || typeof exact.allowUpscale !== 'boolean') fail('settings')
-}
-
-/**
- * Plan source and destination rectangles without allocating an intermediate image.
- * Contain rounds the scaled edges to whole pixels (at least one), placing an odd
- * spare pixel on the bottom/right. Cover crops symmetrically in source coordinates
- * and scales once to the exact output; no enlarged intermediate canvas is needed.
- */
-export function exactImagePlacement(sourceWidth: number, sourceHeight: number, exact: ExactImageLayout): ImagePlacement {
-    dimensions(sourceWidth, sourceHeight)
-    validateExactLayout(exact)
-    const {width, height, mode, allowUpscale} = exact
-    if (mode === 'contain') {
-        const scale = Math.min(width / sourceWidth, height / sourceHeight, allowUpscale ? Infinity : 1)
-        const dw = Math.max(1, Math.min(width, Math.round(sourceWidth * scale)))
-        const dh = Math.max(1, Math.min(height, Math.round(sourceHeight * scale)))
-        return {width,height,sx:0,sy:0,sw:sourceWidth,sh:sourceHeight,
-            dx:Math.floor((width-dw)/2),dy:Math.floor((height-dh)/2),dw,dh}
-    }
-    if (!allowUpscale && (width > sourceWidth || height > sourceHeight)) fail('coverTooSmall')
-    const wider = sourceWidth * height > width * sourceHeight
-    const sw = wider ? sourceHeight * width / height : sourceWidth
-    const sh = wider ? sourceHeight : sourceWidth * height / width
-    return {width,height,sx:(sourceWidth-sw)/2,sy:(sourceHeight-sh)/2,sw,sh,dx:0,dy:0,dw:width,dh:height}
 }
 
 const BMP_HEADER_BYTES = 54
@@ -267,25 +217,10 @@ export function inspectLocalImage(bytes: Uint8Array) {
 export function nextImageName(name: string, format: ImageFormat, used: Set<string>) {
     const clean = name.split(/[\\/]/).pop()?.replace(/\.[^.]*$/, '').replace(/[<>:"|?*\p{Cc}\p{Cf}]/gu, '-').replace(/[. ]+$/, '').trim()
     let stem = Array.from(clean || 'image').slice(0, 100).join('')
-    if (/^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.| *$)/i.test(stem)) stem = '_' + stem
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem)) stem = '_' + stem
     const ext = rasterExtension(format)!
-    // Keep each exported component portable to byte-limited file systems.
-    // Reserve the actual extension and duplicate suffix, and account for
-    // canonical decomposition used by some file systems without splitting
-    // surrogate pairs. Preserve the original spelling of retained characters.
-    const encoder = new TextEncoder()
-    const portableName = (suffix: string) => {
-        const tail = suffix + '.' + ext
-        let prefix = ''
-        for (const character of stem) {
-            const candidate = prefix + character + tail
-            if (Math.max(encoder.encode(candidate).length, encoder.encode(candidate.normalize('NFD')).length) > 255) break
-            prefix += character
-        }
-        return (prefix || 'image') + tail
-    }
-    let result = portableName('')
-    for (let n = 2; used.has(result.normalize('NFC').toLowerCase()); ++n) result = portableName(' (' + n + ')')
+    let result = stem + '.' + ext
+    for (let n = 2; used.has(result.normalize('NFC').toLowerCase()); ++n) result = stem + ' (' + n + ').' + ext
     used.add(result.normalize('NFC').toLowerCase())
     return result
 }
@@ -294,11 +229,8 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     options: ImageConversionOptions = {maximumSide: null, quality: DEFAULT_IMAGE_QUALITY}) {
     signal.throwIfAborted()
     if (!FORMATS.includes(format) || !Number.isSafeInteger(options.quality) || options.quality < 1 || options.quality > 100) fail('settings')
-    // Reject invalid/conflicting size options before touching the source file.
-    if (options.exact) {
-        if (options.maximumSide !== null) fail('settings')
-        validateExactLayout(options.exact)
-    } else scaledImageSize(1, 1, options.maximumSide)
+    // Reject invalid size settings even before touching the source file.
+    scaledImageSize(1, 1, options.maximumSide)
     if (file.size > IMAGE_LIMITS.fileBytes) fail('large')
     const bytes = new Uint8Array(await file.arrayBuffer())
     signal.throwIfAborted()
@@ -330,9 +262,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
                 !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
             source=img
         }
-        const placement = options.exact ? exactImagePlacement(original.width, original.height, options.exact) : undefined
-        const size = placement ? {width:placement.width,height:placement.height} :
-            scaledImageSize(original.width, original.height, options.maximumSide)
+        const size = scaledImageSize(original.width, original.height, options.maximumSide)
         canvas.width = size.width
         canvas.height = size.height
         const ctx = canvas.getContext('2d')
@@ -340,10 +270,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         if (format === 'image/jpeg' || format === 'image/bmp') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
         ctx.imageSmoothingEnabled = true
         ctx.imageSmoothingQuality = 'high'
-        if (placement) {
-            const {sx,sy,sw,sh,dx,dy,dw,dh} = placement
-            ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh)
-        } else ctx.drawImage(source, 0, 0, size.width, size.height)
+        ctx.drawImage(source, 0, 0, size.width, size.height)
         // The validated GIF source is no longer needed during output encoding.
         if (gifCanvas) gifCanvas.width=gifCanvas.height=0
         const blob = format === 'image/bmp' ? await encodeBmp24(ctx, size.width, size.height, signal) :

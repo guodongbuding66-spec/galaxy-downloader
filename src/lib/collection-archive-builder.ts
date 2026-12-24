@@ -8,7 +8,6 @@ import { buildOfflineReader, offlineCollectionMarkdown, type ReaderEntry } from 
 import { matchesArchiveRasterEnvelope } from './archive-raster-envelope'
 import { createIntegrityWriter, type IntegrityWriter } from './collection-integrity'
 import { buildIntegrityVerifier } from './collection-integrity-verifier'
-import { escapeDocumentMarkdownLiteral } from './document-source-url'
 type Status = (value: string) => void
 type ArchiveOptions = {
   task: AbortController
@@ -104,9 +103,6 @@ async function archiveSubtitles({ data, n, total, prefix, writer, task, entry, s
 }
 
 async function archiveVideo({ data, n, prefix, writer, task, entry, stats }: ArchiveItem, media: boolean) {
-  // Confirmed static-text/summary records deliberately do not advertise
-  // downloadable video, even when the batch option includes accessible clips.
-  if(data.textScope==='body'||data.textScope==='summary')return
   if(media && data.videoAudioMode==='muxed' && (data.originDownloadVideoUrl || data.downloadVideoUrl)) {
     try {
       const url=new URL((data.originDownloadVideoUrl || data.downloadVideoUrl)!,location.origin)
@@ -141,17 +137,14 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
     const priorSkipped = stats.skipped.length
     if (!data) { const detail=row.url + ': ' + (row.error || copy.failed); stats.failures.push(detail); entry.failures=1; entry.failureDetails=[detail]; continue }
     const prefix=String(n+1).padStart(3,'0')+'/'
-    await writer.add(prefix+'caption.txt',(data.textScope==='summary'?copy.documentSummaryScope+'\n\n':'')+collectionText(data))
-    await writer.add(prefix+'metadata.json',JSON.stringify({title:data.title,author:data.author,publishedAt:data.publishedAt,source:row.url,platform:data.platform,textScope:data.textScope,images:imageSources(data),video:data.downloadVideoUrl || data.originDownloadVideoUrl,watermarkStatus:'unverified'},null,2))
+    await writer.add(prefix+'caption.txt',collectionText(data))
+    await writer.add(prefix+'metadata.json',JSON.stringify({title:data.title,author:data.author,publishedAt:data.publishedAt,source:row.url,platform:data.platform,images:imageSources(data),video:data.downloadVideoUrl || data.originDownloadVideoUrl,watermarkStatus:'unverified'},null,2))
     entry.files.push('caption.txt','caption.md','metadata.json')
     const item = {entry, row, n, total: rows.length, data, prefix, writer, task, stats, copy, setMessage}
     await archiveImages(item)
     if (subtitles) await archiveSubtitles(item)
     await archiveVideo(item, media)
-    const fallbackMarkdown=data.textScope==='summary'
-      ? '# '+escapeDocumentMarkdownLiteral(data.title||row.url)+'\n\n'+escapeDocumentMarkdownLiteral(copy.documentSummaryScope)+'\n\n'+escapeDocumentMarkdownLiteral(collectionText(data))
-      : '# '+data.title+'\n\n'+collectionText(data)
-    await writer.add(prefix+'caption.md',data.markdownContent && data.textScope!=='summary' ? offlineCollectionMarkdown(data.markdownContent,entry.images) : fallbackMarkdown)
+    await writer.add(prefix+'caption.md',data.markdownContent ? offlineCollectionMarkdown(data.markdownContent,entry.images) : ('# '+data.title+'\n\n'+collectionText(data)))
     entry.failureDetails=stats.failures.slice(priorFailures)
     entry.failures=entry.failureDetails.length
     entry.skippedDetails=stats.skipped.slice(priorSkipped)

@@ -141,7 +141,6 @@ async def smoke_locale(browser, origin, locale, sem, screenshots):
             await first_result("Bluesky","bluesky","downloadVerified",COPY[locale][3])
             await first_result("https://images.nasa.gov/details/GSFC_20171208_Archive_e001788","nasa-image-library","downloadVerified")
             await first_result("https://www.loc.gov/item/2004664519/","library-of-congress","downloadVerified")
-            await first_result("https://www.clevelandart.org/art/1974.1","cleveland-museum-of-art","downloadVerified")
             await first_result("TED","extractor:ted","attemptOnly")
             # Clear with a keyboard-accessible button. All 39 curated entries
             # and the extended index are searchable but only 12 DOM rows render.

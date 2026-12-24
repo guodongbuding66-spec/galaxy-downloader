@@ -5,8 +5,6 @@ are blocked; the parser and images are fulfilled with deterministic fixtures.
 """
 import argparse
 import asyncio
-import csv
-import io
 import hashlib
 import json
 from pathlib import Path
@@ -31,12 +29,8 @@ async def smoke(origin, chromium):
         browser = await pw.chromium.launch(executable_path=chromium, args=["--disable-dev-shm-usage"])
         try:
             for lang,width,labels in [
-                ("en", 1280, ("Batch captions & media collection", "Collect", "Export ZIP", "Offline collection", "Public static main/article text extracted (dynamic content not verified)", "Summary only — full article body not confirmed")),
-                ("zh", 320, ("批量文案与图文采集", "开始采集", "整套 ZIP 归档", "离线图文集", "已提取公开静态正文（main/article），未核验动态内容", "仅摘要，未确认完整正文")),
-                ("zh-tw", 320, ("批次擷取文案與媒體", "開始擷取", "匯出 ZIP", "離線圖文集", "已擷取公開靜態正文（main/article），未核驗動態內容", "僅摘要，未確認完整正文")),
-                ("ja", 320, ("キャプションとメディアの一括収集", "収集開始", "ZIP で書き出す", "オフラインコレクション", "公開静的ページの main/article 本文を抽出（動的内容は未確認）", "要約のみ — 記事の全文は未確認")),
-                ("es", 320, ("Recopilación de textos y archivos por lotes", "Recopilar", "Exportar ZIP", "Colección sin conexión", "Texto público estático main/article extraído (contenido dinámico sin verificar)", "Solo resumen — no se confirmó el texto completo")),
-                ("ru", 320, ("Пакетный сбор текстов и медиафайлов", "Начать сбор", "Экспорт ZIP", "Офлайн-коллекция", "Извлечён открытый статический текст main/article (динамическое содержимое не проверено)", "Только краткое описание — полный текст не подтверждён")),
+                ("en", 1280, ("Batch captions & media collection", "Collect", "Export ZIP", "Offline collection")),
+                ("zh", 320, ("批量文案与图文采集", "开始采集", "整套 ZIP 归档", "离线图文集")),
             ]:
                 data=make_png()
                 post="https://fixture.invalid/article"
@@ -63,7 +57,6 @@ async def smoke(origin, chromium):
                             "platform":"generic", "kind":"image","url":source,"title":"Offline A" if source==post else "Offline B",
                             "textContent":("Plain <literal> & proof. <script>window.fixtureMutation=1</script> " + "長文" * 1800 + " Alpha Pepper") if source==post else "ＢＥＴＡ 档案 Unique Apple",
                             "author":"Fixture writer" if source==second else None,
-                            "textScope":"body" if source==post else "summary",
                             "markdownContent":"![proof]("+preview+")\n![missing]("+missing+")\n[source]("+preview+")",
                             "images":[{"url":preview,"downloadUrl":original},{"url":missing}] if source==post else [],
                         }})
@@ -88,17 +81,6 @@ async def smoke(origin, chromium):
                 await page.get_by_text(labels[0],exact=True).click()
                 await page.locator("#collection-links").fill(post+'\n'+second+'\n'+third)
                 await page.get_by_role("button",name=labels[1],exact=True).click()
-                rows=page.locator("[data-collection-row]")
-                await expect(rows).to_have_count(3)
-                await expect(rows.nth(0).get_by_text(labels[4],exact=True)).to_be_visible()
-                await expect(rows.nth(1).get_by_text(labels[5],exact=True)).to_be_visible()
-                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                async with page.expect_download(timeout=30000) as csv_event:
-                    await page.get_by_role("button",name="CSV",exact=True).click(timeout=20000)
-                csv_download=await csv_event.value
-                assert csv_download.suggested_filename=="galaxy-collection.csv"
-                csv_rows=list(csv.DictReader(io.StringIO(Path(await csv_download.path()).read_text(encoding="utf-8-sig"))))
-                assert [row["text_scope"] for row in csv_rows]==["body","summary",""]
                 zip_button=page.get_by_role("button",name=labels[2],exact=True)
                 async with page.expect_download(timeout=30000) as event:
                     await zip_button.click(timeout=20000)
@@ -112,11 +94,6 @@ async def smoke(origin, chromium):
                         assert archive.read("001/caption.md").decode()=="![proof](./image-001.png)\n[missing]("+missing+")\n[source]("+preview+")"
                         reader=archive.read("index.html").decode()
                         assert labels[3] in reader and 'src="./001/image-001.png"' in reader
-                        assert labels[4] in reader and labels[5] in reader
-                        assert json.loads(archive.read("001/metadata.json"))["textScope"]=="body"
-                        assert json.loads(archive.read("002/metadata.json"))["textScope"]=="summary"
-                        assert archive.read("002/caption.txt").decode().startswith(labels[5]+"\n\n")
-                        assert [row["text_scope"] for row in csv.DictReader(io.StringIO(archive.read("collection.csv").decode("utf-8-sig")))]==["body","summary",""]
                         assert "002/caption.md" in archive.namelist()
                         report=json.loads(archive.read("archive-report.json"))
                         assert report["savedAssets"]==1 and len(report["failures"])==2,report
@@ -131,18 +108,7 @@ async def smoke(origin, chromium):
                     reader_page.on("pageerror",lambda err: errors.append(str(err)))
                     await reader_page.goto((Path(folder.name)/'index.html').as_uri())
                     await expect(reader_page.locator("#offline-filters")).to_be_visible()
-                    await expect(reader_page.locator("#entry-1").get_by_text(labels[4],exact=True)).to_be_visible()
-                    await expect(reader_page.locator("#entry-2").get_by_text(labels[5],exact=True)).to_be_visible()
-                    assert await reader_page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                     assert await reader_page.evaluate("window.fixtureMutation===undefined")
-                    # English and simplified Chinese retain the exhaustive
-                    # keyboard/search/CSP checks; the other four locales cover
-                    # actual workbench, CSV, ZIP and narrow offline scope.
-                    if lang not in ("en","zh"):
-                        assert not communications and not errors and images==[original] and failed==[missing]
-                        print(json.dumps({"lang":lang,"width":width,"scopeRows":3,"csvZipAndOfflineScope":True,"offlineNetworkRequests":0,"horizontalOverflow":0}),flush=True)
-                        await offline.close()
-                        continue
                     assert await reader_page.locator("#offline-visible-count").text_content()=="3"
                     query=reader_page.locator("#offline-query")
                     visible=reader_page.locator("#reader-entries > article:visible")

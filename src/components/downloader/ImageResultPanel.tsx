@@ -64,7 +64,7 @@ export function ImageResultPanel({
                 <DocumentTextActions
                     title={result.title}
                     text={documentText}
-                    markdown={result.markdownContent} textScope={result.textScope}
+                    markdown={result.markdownContent}
                     author={result.author}
                     publishedAt={result.publishedAt}
                     sourceUrl={result.url}

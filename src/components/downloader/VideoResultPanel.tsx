@@ -375,7 +375,7 @@ export function VideoResultPanel({
             />
 
             <div className="space-y-2 p-2 sm:p-2.5">
-                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} textScope={result.textScope} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
+                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                 <SubtitleExportPanel key={effectiveResult.url + String(previewItem || "")} tracks={effectiveResult.subtitles} title={effectiveResult.title} />
                 {isImageNote ? (
                     <ImageNoteGrid images={displayImages} downloadImages={downloadImages} title={displayTitle} />

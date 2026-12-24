@@ -3,22 +3,19 @@ import { declaredContentLength, limitReadableStream } from './stream-byte-limit'
 import type { UnifiedParseResult } from './types'
 
 const METADATA_LIMIT = 4 * 1024 * 1024
-type PhotoSource = { catalog: 'nasa' | 'loc' | 'cleveland'; id: string }
+type PhotoSource = { catalog: 'nasa' | 'loc'; id: string }
 type Photo = { url: string; width: number; height: number; size: number }
 
 export function isPublicPhotoItemRoute(url: URL): boolean {
     return (url.hostname === 'images.nasa.gov' && /^\/details(?:\/|$)/.test(url.pathname))
         || (['www.loc.gov','loc.gov'].includes(url.hostname) && /^\/item(?:\/|$)/.test(url.pathname))
-        || (['www.clevelandart.org','clevelandart.org'].includes(url.hostname) && /^\/art\/.+/.test(url.pathname))
 }
 export function publicPhotoSource(url: URL): PhotoSource | null {
     if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return null
     const nasa = url.hostname === 'images.nasa.gov' && /^\/details\/([A-Za-z0-9_-]{1,100})\/?$/.exec(url.pathname)
     if (nasa) return { catalog: 'nasa', id: nasa[1] }
     const loc = ['www.loc.gov', 'loc.gov'].includes(url.hostname) && /^\/item\/([A-Za-z0-9_-]{1,64})\/?$/.exec(url.pathname)
-    if (loc) return { catalog: 'loc', id: loc[1] }
-    const cma = ['www.clevelandart.org','clevelandart.org'].includes(url.hostname) && /^\/art\/([0-9]{4}\.[0-9]{1,12}(?:\.[A-Za-z0-9]{1,12}){0,4})\/?$/.exec(url.pathname)
-    return cma ? { catalog: 'cleveland', id: cma[1] } : null
+    return loc ? { catalog: 'loc', id: loc[1] } : null
 }
 function record(value: unknown): Record<string, unknown> {
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -110,65 +107,29 @@ function locPhoto(source: PhotoSource, data: unknown) {
     const rights = plain(item.rights_information, 400)
     return { title: plain(item.title, 400), description: [desc, rights].filter(Boolean).join('\n'), date: plain(item.date, 80), photos: [...new Map(photos.map(p => [p.url,p])).values()].slice(0, 100) }
 }
-// CMA metadata dimensions and byte lengths are decimal strings. Use only
-// bounded JPEG catalog renditions, not the separate master TIFF or videos.
-function catalogInteger(value: unknown): number {
-    return typeof value === 'string' && /^\d{1,12}$/.test(value) ? Number(value) : positive(value) ? value : 0
-}
-function clevelandPhoto(source: PhotoSource, data: unknown) {
-    const row = record(record(data).data)
-    let identity: PhotoSource | null = null
-    try { if (typeof row.url === 'string') identity=publicPhotoSource(new URL(row.url)) } catch { return null }
-    if (identity?.catalog !== 'cleveland' || identity.id !== source.id || row.accession_number !== source.id
-        || row.share_license_status !== 'CC0'
-        || !['Painting','Drawing','Print','Photograph','Sculpture','Textile','Ceramic','Vessel','Metalwork','Woodwork','Glass'].includes(String(row.type))) return null
-    const images = record(row.images)
-    const best = largest(['print','web'].map(rendition => {
-        const r = record(images[rendition])
-        const filename = source.id + '_' + rendition + '.jpg'
-        if (r.filename !== filename) return null
-        return photo({width:catalogInteger(r.width),height:catalogInteger(r.height),size:catalogInteger(r.filesize)}, r.url,
-            'openaccess-cdn.clevelandart.org', path => path === '/' + source.id + '/' + filename)
-    }))
-    if (!best) return null
-    const creators=list(row.creators).map(record).map(r=>plain(r.description||r.name,200)).filter(Boolean).slice(0,5).join('; ')
-    return { title:plain(row.title,400), description:[creators,plain(row.creation_date,80),'The Cleveland Museum of Art · CC0',plain(row.wall_description,3000)].filter(Boolean).join('\n'), date:plain(row.creation_date,80), photos:[best] }
-}
 export async function resolvePublicPhoto(source: PhotoSource, url: string, signal: AbortSignal): Promise<UnifiedParseResult> {
-    const siteName = source.catalog === 'nasa' ? 'NASA Image and Video Library' : source.catalog === 'loc' ? 'Library of Congress' : 'The Cleveland Museum of Art'
-    const target = source.catalog === 'nasa' ? new URL('https://images-api.nasa.gov/search') : source.catalog === 'loc' ? new URL('https://www.loc.gov/item/' + source.id + '/') : new URL('https://openaccess-api.clevelandart.org/api/artworks/' + source.id)
+    const siteName = source.catalog === 'nasa' ? 'NASA Image and Video Library' : 'Library of Congress'
+    const target = source.catalog === 'nasa' ? new URL('https://images-api.nasa.gov/search') : new URL('https://www.loc.gov/item/' + source.id + '/')
     if (source.catalog === 'nasa') {
         target.searchParams.set('nasa_id', source.id)
         target.searchParams.set('media_type','image')
-    } else if (source.catalog === 'loc') target.searchParams.set('fo','json')
+    } else target.searchParams.set('fo','json')
     const fail = (status: number, code: string, error: string, noFallback = false): UnifiedParseResult => ({ success: false, status, code, error, url, details: { parser: 'public-photo-catalog', noFallback } })
     let response: Response
     try {
         response = await fetch(target, { redirect: 'manual', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]), headers: { Accept: 'application/json' } })
     } catch { return fail(502,'UPSTREAM_ERROR','The catalog metadata request failed or timed out.',true) }
-    const rawLength = response.headers.get('content-length')?.trim()
-    const declaredLength = declaredContentLength(response.headers)
-    const encoding = response.headers.get('content-encoding')?.trim().toLowerCase()
-    const knownEncoding = !encoding || encoding.split(',').every(value => /^(?:identity|gzip|x-gzip|deflate|br|zstd)$/.test(value.trim()))
-    const identityEncoding = !encoding || encoding.split(',').every(value=>value.trim()==='identity')
     if (!response.ok || response.status !== 200 || !response.body
-        || response.headers.has('content-range')
-        || (rawLength !== undefined && (!/^\d+$/.test(rawLength) || declaredLength === null))
-        || !knownEncoding
         || !/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') || '')
-        || (declaredLength ?? 0) > METADATA_LIMIT) {
+        || (declaredContentLength(response.headers) ?? 0) > METADATA_LIMIT) {
         void response.body?.cancel().catch(() => undefined)
-        if (response.status === 401 || response.status === 403) return fail(401,'AUTH_REQUIRED','The catalog denied access.',true)
+        if (response.status === 401 || response.status === 403) return fail(401,'AUTH_REQUIRED','The catalog denied access.')
         if (response.status === 429) return fail(429,'RATE_LIMITED','The catalog is rate limiting requests.',true)
         return fail(422,'UNSUPPORTED_PLATFORM','No matching public photo catalog metadata.',true)
     }
     let data: unknown
     try {
-        const raw = await new Response(limitReadableStream(response.body, METADATA_LIMIT)).arrayBuffer()
-        if (identityEncoding && declaredLength !== null && raw.byteLength !== declaredLength) {
-            throw new Error('Incomplete catalog metadata')
-        }
-        data = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw))
+        data = await new Response(limitReadableStream(response.body, METADATA_LIMIT)).json()
     } catch {
         return fail(502,'UPSTREAM_ERROR','The catalog returned invalid or oversized metadata.',true)
     }
@@ -178,12 +139,7 @@ export async function resolvePublicPhoto(source: PhotoSource, url: string, signa
             return fail(401,'AUTH_REQUIRED','The catalog restricts access to this item.',true)
         }
     }
-    if (source.catalog === 'cleveland') {
-        const license=record(record(data).data).share_license_status
-        if (typeof license !== 'string' || !license) return fail(422,'UNSUPPORTED_PLATFORM','No confirmed public image license was returned by the catalog.',true)
-        if (license !== 'CC0') return fail(401,'AUTH_REQUIRED','The catalog does not designate this item as an open CC0 image.',true)
-    }
-    const parsed = source.catalog === 'nasa' ? nasaPhoto(source, data) : source.catalog === 'loc' ? locPhoto(source, data) : clevelandPhoto(source,data)
+    const parsed = source.catalog === 'nasa' ? nasaPhoto(source, data) : locPhoto(source, data)
     if (!parsed || !parsed.title) {
         // Only a clear non-photo response may continue through existing
         // generic parsers. Confirmed photo metadata with no valid image must
@@ -196,7 +152,7 @@ export async function resolvePublicPhoto(source: PhotoSource, url: string, signa
                 const identity = typeof item.id === 'string' ? publicPhotoSource(new URL(item.id)) : null
                 nonPhoto = identity?.catalog === 'loc' && identity.id === source.id && formats.length > 0 && !formats.includes('photo, print, drawing')
             } catch { /* ambiguous identity is not a non-photo result */ }
-        } else if (source.catalog === 'nasa') {
+        } else {
             const rawItems = record(record(data).collection).items
             const items = list(rawItems)
             const exact = items.flatMap(item => list(record(item).data)).map(record).filter(row => row.nasa_id === source.id)

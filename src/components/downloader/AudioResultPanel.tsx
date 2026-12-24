@@ -84,7 +84,7 @@ export function AudioResultPanel({
                 onClose={onClose}
             />
             <div className="space-y-2 p-2 sm:p-2.5">
-                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} textScope={result.textScope} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
+                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
                 <SubtitleExportPanel key={result.url} tracks={result.subtitles} title={result.title} />
                 <div className={coverSrc ? 'grid gap-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(300px,380px)] lg:items-start' : 'space-y-2.5'}>
                     <div className="min-w-0 space-y-2">

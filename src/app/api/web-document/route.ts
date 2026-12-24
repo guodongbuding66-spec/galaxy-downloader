@@ -188,10 +188,6 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
             discardBody(response)
             throw new Error(`Unsupported document content type: ${contentType}`)
         }
-        if(response.status!==200||response.headers.has('content-range')){
-            discardBody(response)
-            throw new Error('Incomplete document response')
-        }
         if (size !== null && size > MAX_HTML_BYTES) {
             discardBody(response)
             throw new Error('Document is too large to parse safely')
@@ -200,8 +196,6 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
         // Enforce the ceiling while reading, not after arrayBuffer has
         // already buffered a lying/chunked upstream response.
         const buffer = await new Response(limitReadableStream(response.body, MAX_HTML_BYTES)).arrayBuffer()
-        const encoding=response.headers.get('content-encoding')?.trim().toLowerCase()
-        if(size!==null&&(!encoding||encoding==='identity')&&buffer.byteLength!==size)throw new Error('Incomplete document body')
         return { kind: 'document', html: new TextDecoder().decode(buffer), finalUrl: current }
     }
     throw new Error('Too many redirects')
@@ -276,7 +270,6 @@ function hasMeaningfulDocumentSignal(document: ParsedWebDocument, markdownConten
     const text = (document.textContent || document.description || '').trim()
     const images = document.images.length
     const videos = document.videos.length
-    if (document.textScope==='body' && markdownContent && text.length) return true
     if (document.documentType === 'product') return images >= 1 || videos >= 1 || text.length >= 20
     if (document.documentType === 'article') return Boolean(markdownContent) || text.length >= 20 || images >= 2 || videos >= 1
     if (document.platform === 'threads' && document.documentType === 'post') return images >= 1 || videos >= 1 || text.length > 0
@@ -362,10 +355,7 @@ export async function GET(request: NextRequest) {
         if (!document || isKuaishouMarketingShell(sourceUrl, document)) {
             return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'No downloadable document media found', url: sourceUrl }, 422)
         }
-        if(document.publicBodyRestricted){
-            return noStoreJson({success:false,code:'AUTH_REQUIRED',status:401,error:'The page explicitly restricts access to the article body.',details:{parser:'web-document',documentChallenge:true},url:sourceUrl},401)
-        }
-        const markdownContent = targetedSocial || socialFallback ? '' : document.markdownContent || extractDocumentMarkdown(finalUrl.toString(), html, document.platform)
+        const markdownContent = targetedSocial || socialFallback ? '' : extractDocumentMarkdown(finalUrl.toString(), html, document.platform)
         if (!hasMeaningfulDocumentSignal(document, markdownContent)) {
             return noStoreJson({
                 success: false,
@@ -386,7 +376,6 @@ export async function GET(request: NextRequest) {
                 title: document.title,
                 desc: document.description || document.textContent.slice(0, 1200),
                 textContent: document.textContent,
-                ...(document.textScope ? {textScope:document.textScope} : {}),
                 markdownContent: markdownContent || undefined,
                 author: document.author,
                 publishedAt: document.publishedAt,
