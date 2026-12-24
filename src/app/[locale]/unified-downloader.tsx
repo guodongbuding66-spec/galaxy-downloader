@@ -58,6 +58,8 @@ type WorkbenchCopy = {
     inputLabel: string;
     clearInput: string;
     pageDescription: string;
+    recoveryMessage: string;
+    recoveryAction: string;
     helperTitle: string;
     helperDescription: string;
 };
@@ -66,42 +68,54 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
     zh: {
         inputLabel: '媒体链接或分享文本',
         clearInput: '清空链接',
-        pageDescription: '首次使用请先下载并打开 Galaxy Local Engine，再粘贴链接解析；支持视频、音频、纯音乐、图文以及 M3U8/HLS 流媒体。',
+        pageDescription: '直接粘贴公开链接即可尝试在线解析视频、音频、图文及 M3U8/HLS；部分平台和本机下载功能可配合 Galaxy Local Engine 使用。',
+        recoveryMessage: '页面脚本正在加载。若长时间停在准备输入状态，请重新加载页面；无需先安装本地引擎。',
+        recoveryAction: '重新加载页面',
         helperTitle: '工具与平台说明',
         helperDescription: '历史记录、平台说明和辅助工具按需展开。',
     },
     'zh-tw': {
         inputLabel: '媒體連結或分享文字',
         clearInput: '清空連結',
-        pageDescription: '首次使用請先下載並開啟 Galaxy Local Engine，再貼上連結解析；支援影片、音訊、純音樂、圖文以及 M3U8/HLS 串流媒體。',
+        pageDescription: '直接貼上公開連結即可嘗試線上解析影片、音訊、圖文及 M3U8/HLS；部分平台與本機下載功能可搭配 Galaxy Local Engine 使用。',
+        recoveryMessage: '頁面程式正在載入。若長時間停在準備輸入狀態，請重新載入頁面；無需先安裝本機引擎。',
+        recoveryAction: '重新載入頁面',
         helperTitle: '工具與平台說明',
         helperDescription: '歷史記錄、平台說明與輔助工具按需展開。',
     },
     en: {
         inputLabel: 'Media URL or shared text',
         clearInput: 'Clear link',
-        pageDescription: 'First download and open Galaxy Local Engine, then paste a link to parse video, audio, music, image posts, and M3U8/HLS media.',
+        pageDescription: 'Paste a public link to try online parsing for video, audio, image posts, and M3U8/HLS. Galaxy Local Engine is available for platforms and downloads that need it.',
+        recoveryMessage: 'The page is still loading. If the input stays unavailable, reload the page. You do not need to install Local Engine first.',
+        recoveryAction: 'Reload page',
         helperTitle: 'Tools and platform notes',
         helperDescription: 'History, platform notes and secondary tools stay collapsed until needed.',
     },
     ja: {
         inputLabel: 'メディアURLまたは共有テキスト',
         clearInput: 'リンクを消去',
-        pageDescription: '初回は Galaxy Local Engine をダウンロードして起動し、その後リンクを貼り付けて動画・音声・音楽・画像投稿・M3U8/HLS を解析します。',
+        pageDescription: '公開リンクを貼り付けて動画・音声・画像投稿・M3U8/HLS をオンラインで解析できます。一部のサイトやローカル保存には Galaxy Local Engine を利用できます。',
+        recoveryMessage: 'ページを読み込んでいます。入力欄が長時間使えない場合は、ページを再読み込みしてください。先に Local Engine をインストールする必要はありません。',
+        recoveryAction: 'ページを再読み込み',
         helperTitle: 'ツールとプラットフォーム情報',
         helperDescription: '履歴や補助ツールは必要なときだけ展開できます。',
     },
     es: {
         inputLabel: 'URL del medio o texto compartido',
         clearInput: 'Borrar enlace',
-        pageDescription: 'Primero descarga y abre Galaxy Local Engine; después pega un enlace para analizar vídeo, audio, música, publicaciones con imágenes y M3U8/HLS.',
+        pageDescription: 'Pega un enlace público para intentar analizar vídeos, audio, publicaciones con imágenes y M3U8/HLS en línea. Puedes usar Galaxy Local Engine para los sitios y descargas que lo necesiten.',
+        recoveryMessage: 'La página se está cargando. Si el campo sigue inactivo, vuelve a cargar la página. No tienes que instalar Local Engine primero.',
+        recoveryAction: 'Recargar página',
         helperTitle: 'Herramientas y notas de plataformas',
         helperDescription: 'El historial y las herramientas secundarias permanecen plegados hasta que los necesites.',
     },
     ru: {
         inputLabel: 'Ссылка на медиа или текст публикации',
         clearInput: 'Очистить ссылку',
-        pageDescription: 'Сначала скачайте и откройте Galaxy Local Engine, затем вставьте ссылку для разбора видео, аудио, музыки, публикаций с изображениями и M3U8/HLS.',
+        pageDescription: 'Вставьте общедоступную ссылку для онлайн-анализа видео, аудио, изображений и M3U8/HLS. Galaxy Local Engine доступен для платформ и загрузок, которым он нужен.',
+        recoveryMessage: 'Страница загружается. Если поле долго недоступно, перезагрузите страницу. Предварительная установка Local Engine не нужна.',
+        recoveryAction: 'Перезагрузить страницу',
         helperTitle: 'Инструменты и сведения о платформах',
         helperDescription: 'История и вспомогательные инструменты раскрываются только при необходимости.',
     },
@@ -594,6 +608,22 @@ export function UnifiedDownloader({
                                 ) : null}
                             </div>
                         </form>
+
+                        {/* This SSR notice and ordinary anchor are functional even if
+                            a critical client chunk failed or JavaScript is disabled.
+                            An empty native href reloads the browser's current address:
+                            the cached SSR searchParams may omit the actual query.
+                            Never enable controls before their handlers are attached. */}
+                        {!formReady && (
+                            <div data-input-recovery className="mt-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/40 px-3 py-1 text-xs">
+                                <p role="status" className="min-w-0 flex-1 text-muted-foreground">
+                                    {workbenchCopy.recoveryMessage}
+                                </p>
+                                <a href="" className="inline-flex min-h-11 items-center rounded-md px-2 font-medium text-foreground underline underline-offset-2">
+                                    {workbenchCopy.recoveryAction}
+                                </a>
+                            </div>
+                        )}
 
                     </section>
 

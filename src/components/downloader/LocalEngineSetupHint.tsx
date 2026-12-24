@@ -25,7 +25,7 @@ const COPY: Record<string, Copy> = {
   zh: {
     ready: '本地引擎已连接 · 原图、大文件和批量打包优先在本机完成',
     upgrade: '本地引擎需要升级到 0.7.0+，才能启用原图和批量本机下载',
-    offline: '首次使用请先下载并打开本地引擎，再粘贴链接解析',
+    offline: '可直接在线解析公开链接；部分平台、原图、大文件与批量下载可配合本地引擎',
     download: '下载引擎',
     open: '打开引擎',
     retry: '重新检测',
@@ -33,7 +33,7 @@ const COPY: Record<string, Copy> = {
   'zh-tw': {
     ready: '本機引擎已連線 · 原圖、大檔案與批次打包優先在本機完成',
     upgrade: '本機引擎需升級至 0.7.0+，才能啟用原圖與批次本機下載',
-    offline: '首次使用請先下載並開啟本機引擎，再貼上連結解析',
+    offline: '可直接線上解析公開連結；部分平台、原圖、大檔案與批次下載可搭配本機引擎',
     download: '下載引擎',
     open: '開啟引擎',
     retry: '重新檢測',
@@ -41,7 +41,7 @@ const COPY: Record<string, Copy> = {
   en: {
     ready: 'Local Engine connected · originals, large files and batch archives stay on this device',
     upgrade: 'Upgrade Local Engine to 0.7.0+ for direct original-image and batch downloads',
-    offline: 'First use: download and open Local Engine before pasting a link',
+    offline: 'Try public links online. Local Engine helps with supported platforms, originals, large files and batch downloads.',
     download: 'Download engine',
     open: 'Open engine',
     retry: 'Check again',
@@ -49,7 +49,7 @@ const COPY: Record<string, Copy> = {
   ja: {
     ready: 'Local Engine 接続済み · 原画像・大容量・一括保存はこのPCで処理します',
     upgrade: '原画像と一括ローカル保存には Local Engine 0.7.0+ が必要です',
-    offline: '初回は Local Engine をダウンロードして起動してからリンクを貼り付けてください',
+    offline: '公開リンクはオンラインで解析できます。一部のサイト、原画像、大容量、一括保存には Local Engine を利用できます。',
     download: 'エンジンを取得',
     open: 'エンジンを開く',
     retry: '再確認',
@@ -57,7 +57,7 @@ const COPY: Record<string, Copy> = {
   es: {
     ready: 'Local Engine conectado · originales, archivos grandes y lotes se procesan en este equipo',
     upgrade: 'Actualiza Local Engine a 0.7.0+ para originales y descargas por lotes locales',
-    offline: 'Primer uso: descarga y abre Local Engine antes de pegar un enlace',
+    offline: 'Prueba los enlaces públicos en línea. Local Engine ayuda con algunos sitios, archivos originales, grandes y por lotes.',
     download: 'Descargar motor',
     open: 'Abrir motor',
     retry: 'Comprobar',
@@ -65,7 +65,7 @@ const COPY: Record<string, Copy> = {
   ru: {
     ready: 'Local Engine подключён · оригиналы, большие файлы и архивы скачиваются на этом ПК',
     upgrade: 'Обновите Local Engine до 0.7.0+ для оригиналов и пакетной загрузки',
-    offline: 'При первом запуске скачайте и откройте Local Engine, затем вставьте ссылку',
+    offline: 'Общедоступные ссылки можно анализировать онлайн. Local Engine помогает с некоторыми платформами, оригиналами, большими файлами и пакетными загрузками.',
     download: 'Скачать',
     open: 'Открыть',
     retry: 'Проверить',

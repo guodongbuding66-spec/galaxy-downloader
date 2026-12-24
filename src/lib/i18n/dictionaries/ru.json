@@ -353,7 +353,7 @@
                 ]
             },
             "telegram": {
-                "name": "Телеграмма",
+                "name": "Telegram",
                 "summary": "Ссылка на видео/сообщение",
                 "features": [
                     "Видео",
@@ -403,7 +403,7 @@
                 ]
             },
             "x": {
-                "name": "Х",
+                "name": "X",
                 "summary": "Видео / Аудио",
                 "features": [
                     "Видео",
@@ -411,7 +411,7 @@
                 ]
             },
             "threads": {
-                "name": "Темы",
+                "name": "Threads",
                 "summary": "Видео/изображение",
                 "features": [
                     "Видео",
@@ -435,14 +435,14 @@
                 ]
             },
             "dailymotion": {
-                "name": "Ежедневное движение",
+                "name": "Dailymotion",
                 "summary": "Загрузка контента",
                 "features": [
                     "Загрузка контента"
                 ]
             },
             "streamable": {
-                "name": "Потоковое",
+                "name": "Streamable",
                 "summary": "Загрузка контента",
                 "features": [
                     "Загрузка контента"

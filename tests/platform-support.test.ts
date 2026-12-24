@@ -79,3 +79,26 @@ describe('getPlatformSupportItems', () => {
         expect(items.slice(-4).map((item) => item.key)).toEqual(['coub', 'imgur', 'odysee', 'rutube']);
     });
 });
+
+describe('localized platform brand names', () => {
+    it('does not translate Spanish brand names into unrelated ordinary words', async () => {
+        const { default: es } = await import('../src/lib/i18n/dictionaries/es.json');
+        const items = getPlatformSupportItems(es as unknown as Pick<Dictionary, 'guide'>);
+        const names = Object.fromEntries(items.map(({ key, name }) => [key, name]));
+        expect(names).toMatchObject({
+            telegram: 'Telegram', tiktok: 'TikTok', x: 'X', threads: 'Threads',
+            dailymotion: 'Dailymotion', streamable: 'Streamable', tumblr: 'Tumblr',
+            twitch: 'Twitch', soundcloud: 'SoundCloud',
+        });
+        expect(es.guide.platformSupport.newgrounds.name).toBe('Newgrounds');
+    });
+
+    it('preserves recognizable Russian labels for previously mistranslated brands', async () => {
+        const { default: ru } = await import('../src/lib/i18n/dictionaries/ru.json');
+        const names = Object.fromEntries(getPlatformSupportItems(ru as unknown as Pick<Dictionary, 'guide'>).map(({ key, name }) => [key, name]));
+        expect(names).toMatchObject({
+            telegram: 'Telegram', x: 'X', threads: 'Threads',
+            dailymotion: 'Dailymotion', streamable: 'Streamable',
+        });
+    });
+});

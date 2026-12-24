@@ -176,6 +176,31 @@ jobs:
       - name: Build production bundle
         run: pnpm build
 
+      - name: Install Chromium for viewport regression
+        run: |
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps chromium
+
+      - name: Validate platform catalog across responsive layouts
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > /tmp/galaxy-layout-worker.log 2>&1 &
+          worker=$!
+          trap 'kill "$worker" 2>/dev/null || true; tail -n 30 /tmp/galaxy-layout-worker.log' EXIT
+          ready=false
+          for attempt in $(seq 1 90); do
+            if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8787/build-info.json; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = true
+          python3 scripts/platform-grid-layout-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
+
   codeql:
     name: CodeQL (${{ matrix.language }})
     runs-on: ubuntu-latest
