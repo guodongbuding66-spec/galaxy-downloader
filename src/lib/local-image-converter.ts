@@ -3,7 +3,7 @@ import { rasterExtension, sniffRasterType } from './raster-image-file'
 export const FORMATS = ['image/png', 'image/jpeg', 'image/webp'] as const
 export type ImageFormat = (typeof FORMATS)[number]
 export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
-export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output'
+export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings'
 export class ImageConversionError extends Error {
     constructor(readonly reason: Failure) { super(reason) }
 }
@@ -16,6 +16,27 @@ function dimensions(width: number, height: number) {
     if (!width || !height) fail('invalid')
     if (width > IMAGE_LIMITS.side || height > IMAGE_LIMITS.side || width * height > IMAGE_LIMITS.pixels) fail('large')
     return { width, height }
+}
+
+/** Empty text keeps dimensions; undefined means an invalid input, not a default. */
+export function parseMaximumSide(input: string): number | null | undefined {
+    const text = input.trim()
+    if (!text) return null
+    if (!/^[0-9]+$/.test(text)) return undefined
+    const value = Number(text)
+    return Number.isSafeInteger(value) && value >= 1 && value <= IMAGE_LIMITS.side ? value : undefined
+}
+export const DEFAULT_IMAGE_QUALITY = 92
+export type ImageConversionOptions = { maximumSide: number | null; quality: number }
+export function scaledImageSize(width: number, height: number, maximumSide: number | null) {
+    const size = dimensions(width, height)
+    if (maximumSide === null) return size
+    if (!Number.isSafeInteger(maximumSide) || maximumSide < 1 || maximumSide > IMAGE_LIMITS.side) fail('settings')
+    const longest = Math.max(width, height)
+    if (longest <= maximumSide) return size // a maximum is not a target to upscale to
+    // Round the shorter edge to the nearest pixel, never down to zero.
+    return {width: Math.max(1, Math.round(width * maximumSide / longest)),
+        height: Math.max(1, Math.round(height * maximumSide / longest))}
 }
 
 const PNG_CRC_TABLE = Uint32Array.from({length:256}, (_,n) => {
@@ -133,8 +154,12 @@ export function nextImageName(name: string, format: ImageFormat, used: Set<strin
     return result
 }
 
-export async function convertLocalImage(file: File, format: ImageFormat, signal: AbortSignal) {
+export async function convertLocalImage(file: File, format: ImageFormat, signal: AbortSignal,
+    options: ImageConversionOptions = {maximumSide: null, quality: DEFAULT_IMAGE_QUALITY}) {
     signal.throwIfAborted()
+    if (!FORMATS.includes(format) || !Number.isSafeInteger(options.quality) || options.quality < 1 || options.quality > 100) fail('settings')
+    // Reject invalid size settings even before touching the source file.
+    scaledImageSize(1, 1, options.maximumSide)
     if (file.size > IMAGE_LIMITS.fileBytes) fail('large')
     const bytes = new Uint8Array(await file.arrayBuffer())
     const info = inspectLocalImage(bytes)
@@ -147,20 +172,25 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         img.src = url
         await img.decode()
         signal.throwIfAborted()
-        const size = dimensions(img.naturalWidth, img.naturalHeight)
+        const original = dimensions(img.naturalWidth, img.naturalHeight)
         // JPEG/WebP EXIF orientation can swap the displayed axes.
-        if (!((size.width === info.width && size.height === info.height) || (size.height === info.width && size.width === info.height))) fail('invalid')
+        if (!((original.width === info.width && original.height === info.height) || (original.height === info.width && original.width === info.height))) fail('invalid')
+        const size = scaledImageSize(original.width, original.height, options.maximumSide)
         canvas.width = size.width
         canvas.height = size.height
         const ctx = canvas.getContext('2d')
         if (!ctx) fail('unsupported')
         if (format === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
-        ctx.drawImage(img, 0, 0)
-        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, format, 0.92))
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(img, 0, 0, size.width, size.height)
+        const blob = await new Promise<Blob | null>(resolve =>
+            canvas.toBlob(resolve, format, format === 'image/png' ? undefined : options.quality / 100))
         signal.throwIfAborted()
         // Unsupported encoders can silently substitute PNG. Never mislabel that file.
         if (!blob || !blob.size || blob.type !== format || blob.size > IMAGE_LIMITS.batchBytes) fail('output')
         if (sniffRasterType(new Uint8Array(await blob.slice(0, 64).arrayBuffer())) !== format) fail('output')
+        signal.throwIfAborted()
         return { blob, ...size }
     } finally {
         URL.revokeObjectURL(url)

@@ -1,9 +1,12 @@
+import {createHash} from 'node:crypto'
 import JSZip from 'jszip'
 import {afterEach, expect, it, vi} from 'vitest'
 import {buildCollectionArchive} from '@/lib/collection-archive-builder'
 import {collectionLabels} from '@/lib/collection-labels'
 import {collectionImages, type ContentData} from '@/lib/content-collection'
-import {offlineCollectionMarkdown} from '@/lib/collection-offline-reader'
+import {buildOfflineReader,offlineCollectionMarkdown} from '@/lib/collection-offline-reader'
+import {i18n} from '@/lib/i18n/config'
+import {READER_SEARCH_SCRIPT,READER_SEARCH_SCRIPT_HASH} from '@/lib/collection-reader-search'
 
 const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=','base64'))
 const url='https://sample.invalid/1'
@@ -57,4 +60,33 @@ it('does not rebind a shared thumbnail or change signed URLs, normal links, pros
  const md='![1]('+src+')\n![2]('+second+')\n![3]('+preview+')\n[source]('+src+')\n```md\n![1]('+src+')\n```'
  const got=offlineCollectionMarkdown(md,[{filename:'1.png',aliases:imgs[0]!.aliases}])
  expect(got).toBe(md.replace('![1]('+src+')','![1](./1.png)').replace('![2](','[2](').replace('![3](','[3]('))
+})
+
+it('keeps one fixed CSP-hashed script and escapes all per-row text across every locale',()=>{
+  const payload='<script>document.body.dataset.fixture="oops"</script><img src="https://fixture.invalid/unsafe">'
+  for (const locale of i18n.locales) {
+    const copy=collectionLabels[locale]
+    const html=buildOfflineReader([{row:{url, data:{title:payload,textContent:payload,author:payload,publishedAt:payload} as ContentData},images:[],files:['caption.md'],failures:1,failureDetails:[payload]}],locale,copy)
+    const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0]![1]).toBe(READER_SEARCH_SCRIPT)
+    const digest='sha256-'+createHash('sha256').update(scripts[0]![1]!).digest('base64')
+    expect(digest).toBe(READER_SEARCH_SCRIPT_HASH)
+    expect(html).toContain('script-src &#39;'+digest+'&#39;')
+    expect(html).toContain('connect-src &#39;none&#39;')
+    expect(html).not.toContain(payload)
+    expect(html).not.toContain('<img src=') // No active user-provided external image.
+    expect(html).toContain('id="offline-filters" hidden') // A no-JS viewer stays readable.
+    expect(html).toContain('id="offline-visible-count">1</span> / 1')
+    expect(html).toContain('data-failed="true"')
+    expect(html).toContain(copy.offlineSearch)
+    expect(html).toContain(copy.offlineOnlyFailed)
+  }
+})
+
+it('omits malformed optional author/date metadata without breaking the readable archive',()=>{
+  const html=buildOfflineReader([{row:{url,data:{title:'Fixture',textContent:'Original text',author:{malformed:true},publishedAt:12345} as unknown as ContentData},images:[],files:[],failures:0,failureDetails:[]}],'en',collectionLabels.en)
+  expect(html).toContain('Original text')
+  expect(html).not.toContain('[object Object]')
+  expect(html).not.toContain('12345')
 })
