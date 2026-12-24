@@ -1,0 +1,66 @@
+import type { Locale } from './i18n/config'
+
+const en = {
+  heading: 'Compare collection snapshots', intro: 'Choose two Galaxy collection CSV exports, or collection.csv from two extracted ZIPs. Files stay in this browser. Limit: 4 MiB and 20 sources per file.',
+  before: 'Earlier snapshot', after: 'Later snapshot', compare: 'Compare files', clear: 'Clear files', working: 'Comparing…',
+  changed: 'Changed', unchanged: 'Unchanged', beforeOnly: 'Earlier only', afterOnly: 'Later only',
+  scope: 'Matched by exact source URL. Only exported fields are compared: a missing row does not mean a page was deleted. Media bytes are not checked.',
+  size: 'File exceeds 4 MiB.', format: 'Expected a UTF-8 Galaxy collection CSV with the current 11 columns and at most 20 valid sources.', duplicate: 'Duplicate source URL; comparison would be ambiguous.', read: 'Could not read the file.',
+  report: 'Save full comparison (JSON)', preview: 'Long values show an excerpt near the first difference. The JSON report contains the full changed fields.', empty: '(empty field)',
+  ok:'Collected', failed:'Collection failed', failureScope:'A failed capture is not a fresh copy of the source. Empty fields on that side do not prove that the original content was removed.',
+  labels: ['Source','Platform','Title','Author','Published','Caption','Image count','Video URL','Collection status','Error','Text scope'],
+}
+type Copy = typeof en
+export const snapshotCopy: Record<Locale, Copy> = {
+  en,
+  zh: {
+    heading:'比较两次采集结果', intro:'选择两次由 Galaxy 导出的采集 CSV，也可以从两个 ZIP 中分别取出 collection.csv。仅在当前浏览器比较；每份限 4 MiB、20 个来源。',
+    before:'早期快照',after:'后期快照',compare:'比较文件',clear:'清空文件',working:'正在比较…',
+    changed:'字段有变化',unchanged:'未变化',beforeOnly:'仅早期有',afterOnly:'仅后期有',
+    scope:'按完整来源网址配对，只比较已导出字段。缺少一行不代表网页已删除，也不校验媒体文件本身。',
+    size:'文件大于 4 MiB。',format:'请选择 UTF-8 编码、含当前 11 列且不超过 20 个有效来源的 Galaxy 采集 CSV。',duplicate:'来源网址重复，无法确定对应关系。',read:'无法读取文件。',
+    report:'保存完整对比（JSON）',preview:'较长字段仅预览首个差异附近的片段；JSON 报告保留变化字段的完整内容。',empty:'（空字段）',
+    ok:'采集成功',failed:'采集失败',failureScope:'失败的快照没有成功获取内容。该侧字段为空不代表原网页内容已删除。',
+    labels:['来源','平台','标题','作者','发布时间','正文','图片数量','视频网址','采集状态','错误','正文范围'],
+  },
+  'zh-tw':{
+    heading:'比較兩次擷取結果',intro:'選擇兩次由 Galaxy 匯出的擷取 CSV，或從兩個 ZIP 中分別取出 collection.csv。僅在此瀏覽器比較；每份上限 4 MiB、20 個來源。',
+    before:'較早快照',after:'較新快照',compare:'比較檔案',clear:'清除檔案',working:'比較中…',
+    changed:'欄位有變更',unchanged:'未變更',beforeOnly:'僅較早版本有',afterOnly:'僅較新版本有',
+    scope:'依完整來源網址配對，只比較已匯出欄位。缺少一列不代表網頁已刪除，亦不驗證媒體檔案本身。',
+    size:'檔案超過 4 MiB。',format:'請選擇 UTF-8 編碼、含目前 11 欄且不超過 20 個有效來源的 Galaxy 擷取 CSV。',duplicate:'來源網址重複，無法確定對應關係。',read:'無法讀取檔案。',
+    report:'儲存完整比較（JSON）',preview:'較長欄位只預覽首個差異附近的片段；JSON 報告會保留變更欄位的完整內容。',empty:'（空白欄位）',
+    ok:'擷取成功',failed:'擷取失敗',failureScope:'失敗的快照未成功擷取內容。該側欄位空白不代表原網頁內容已刪除。',
+    labels:['來源','平台','標題','作者','發佈時間','內文','圖片數量','影片網址','擷取狀態','錯誤','內文範圍'],
+  },
+  ja:{
+    heading:'収集結果を比較',intro:'Galaxy が出力した 2 つの収集 CSV、または展開済み ZIP 内の collection.csv を選択します。このブラウザー内でのみ比較します。各ファイルは 4 MiB、20 件まで。',
+    before:'以前の記録',after:'新しい記録',compare:'ファイルを比較',clear:'選択を解除',working:'比較中…',
+    changed:'変更あり',unchanged:'変更なし',beforeOnly:'以前のみ',afterOnly:'新しい記録のみ',
+    scope:'出典 URL の完全一致で対応付け、出力された項目だけを比較します。行がないことはページの削除を意味しません。メディア本体は照合しません。',
+    size:'4 MiB を超えています。',format:'現行の 11 列を含む UTF-8 の Galaxy 収集 CSV を選んでください（有効な出典 20 件まで）。',duplicate:'出典 URL が重複しているため対応付けできません。',read:'ファイルを読み取れません。',
+    report:'比較結果の詳細を保存（JSON）',preview:'長い値は最初の差異付近を表示します。JSON には変更項目の全文が入ります。',empty:'（空欄）',
+    ok:'取得成功',failed:'取得失敗',failureScope:'取得に失敗した記録は最新の内容を示しません。空欄でも元のページの内容が削除されたとは限りません。',
+    labels:['出典','プラットフォーム','タイトル','著者','公開日','本文','画像数','動画 URL','収集状態','エラー','本文範囲'],
+  },
+  es:{
+    heading:'Comparar dos capturas',intro:'Selecciona dos CSV de colecciones de Galaxy o el archivo collection.csv de dos ZIP descomprimidos. Se comparan en este navegador. Máximo por archivo: 4 MiB y 20 fuentes.',
+    before:'Captura anterior',after:'Captura posterior',compare:'Comparar archivos',clear:'Quitar archivos',working:'Comparando…',
+    changed:'Con cambios',unchanged:'Sin cambios',beforeOnly:'Solo en la anterior',afterOnly:'Solo en la posterior',
+    scope:'Se comparan los campos exportados por URL de origen exacta. Una fila ausente no indica que se haya retirado una página. No se verifican los archivos multimedia.',
+    size:'El archivo supera los 4 MiB.',format:'Se requiere un CSV de Galaxy en UTF-8 con las 11 columnas actuales y hasta 20 fuentes válidas.',duplicate:'URL de origen duplicada; no se puede emparejar.',read:'No se pudo leer el archivo.',
+    report:'Guardar comparación completa (JSON)',preview:'Los valores largos muestran un fragmento cerca de la primera diferencia. El JSON conserva los campos modificados completos.',empty:'(campo vacío)',
+    ok:'Recopilada',failed:'Error al recopilar',failureScope:'Una recopilación fallida no es una copia actual. Los campos vacíos de ese lado no demuestran que se haya eliminado el contenido original.',
+    labels:['Fuente','Plataforma','Título','Autor','Publicación','Texto','Número de imágenes','URL de vídeo','Estado','Error','Alcance del texto'],
+  },
+  ru:{
+    heading:'Сравнить снимки коллекции',intro:'Выберите два CSV, экспортированных из Galaxy, или файлы collection.csv из двух распакованных ZIP. Сравнение выполняется в этом браузере. Каждый файл — до 4 МиБ и 20 источников.',
+    before:'Ранний снимок',after:'Поздний снимок',compare:'Сравнить файлы',clear:'Очистить выбор',working:'Сравнение…',
+    changed:'Изменены',unchanged:'Без изменений',beforeOnly:'Только в раннем',afterOnly:'Только в позднем',
+    scope:'Строки сопоставляются по точному URL источника. Сравниваются лишь экспортированные поля. Отсутствие строки не означает удаление страницы. Содержимое медиафайлов не проверяется.',
+    size:'Файл больше 4 МиБ.',format:'Нужен CSV коллекции Galaxy в UTF-8 с текущими 11 столбцами и не более чем 20 допустимыми источниками.',duplicate:'URL источника повторяется: сопоставление неоднозначно.',read:'Не удалось прочитать файл.',
+    report:'Сохранить полное сравнение (JSON)',preview:'Для длинных значений показан фрагмент возле первого отличия; JSON содержит изменённые поля целиком.',empty:'(пустое поле)',
+    ok:'Собрано',failed:'Сбой сбора',failureScope:'Неудачная попытка не даёт новой копии источника. Пустые поля не означают, что исходное содержимое удалено.',
+    labels:['Источник','Платформа','Заголовок','Автор','Опубликовано','Текст','Число изображений','URL видео','Статус сбора','Ошибка','Объём текста'],
+  },
+}
