@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { isSafePublicHttpUrl } from '@/lib/public-url';
+import { DAILYMOTION_HLS_USER_AGENT, DailymotionHlsAccessError, dailymotionHlsAccessError, fetchDailymotionHlsResource, readDailymotionHlsPlaylist, safeDailymotionTarget, selectDailymotionHlsTarget } from '@/lib/dailymotion-hls';
 import type { PodcastEpisodeInfo, UnifiedParseResult, VideoQualityOption } from '@/lib/types';
 import { applePodcastSource, fetchAppleEpisodePage, fetchApplePodcastLookup, isOfficialAppleEpisode, type AppleLookupItem, type ApplePodcastSource } from '@/lib/apple-podcast';
 
@@ -78,6 +79,12 @@ function unsupported(sourceUrl: string) {
 }
 
 function upstreamFailure(sourceUrl: string, platform: string, error: unknown) {
+    if (error instanceof DailymotionHlsAccessError) {
+        return noStoreJson({
+            success: false, code: error.code, status: error.status, error: error.message,
+            details: { platform, parser: 'galaxy-local' }, url: sourceUrl,
+        }, error.status);
+    }
     const message = error instanceof Error ? error.message : String(error);
     console.warn('First-party parser failed', { platform, sourceUrl, error: message });
     return noStoreJson({
@@ -298,20 +305,16 @@ function dailymotionMp4Formats(metadata: DailymotionMetadata): Array<{ quality: 
     return formats.sort((a, b) => Number.parseInt(b.quality, 10) - Number.parseInt(a.quality, 10));
 }
 
-function hasDailymotionHls(metadata: DailymotionMetadata): boolean {
-    return Object.values(metadata.qualities || {}).some((sources) =>
-        Array.isArray(sources) && sources.some((item) =>
-            typeof item?.url === 'string'
-            && item.url.length > 0
-            && (item.type?.toLowerCase().includes('mpegurl') || item.url.includes('.m3u8'))
-        )
-    );
-}
-
-async function parseDailymotion(sourceUrl: string, id: string): Promise<UnifiedParseResult> {
-    const metadata = await fetchJson<DailymotionMetadata>(
-        `https://www.dailymotion.com/player/metadata/video/${encodeURIComponent(id)}`,
-    );
+async function parseDailymotion(sourceUrl: string, id: string, signal: AbortSignal): Promise<UnifiedParseResult> {
+    const response = await fetchDailymotionHlsResource({
+        id, target: new URL(`https://www.dailymotion.com/player/metadata/video/${encodeURIComponent(id)}`),
+        userAgent: DAILYMOTION_HLS_USER_AGENT, signal,
+    });
+    if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw dailymotionHlsAccessError(response.status) || new Error(`Metadata request failed (${response.status})`);
+    }
+    const metadata = await response.json() as DailymotionMetadata;
     const formats = dailymotionMp4Formats(metadata);
     if (formats.length) {
         const qualityOptions: VideoQualityOption[] = formats.map(({ quality }) => {
@@ -345,7 +348,26 @@ async function parseDailymotion(sourceUrl: string, id: string): Promise<UnifiedP
         };
     }
 
-    if (!hasDailymotionHls(metadata)) throw new Error('Dailymotion did not expose a downloadable stream');
+    const master = selectDailymotionHlsTarget(metadata.qualities);
+    if (!master) throw new Error('Dailymotion did not expose an allowed HLS stream');
+    // Metadata can refer to a manifest that the provider refuses to serve.
+    // Inspect only the manifest itself, never children, media bytes or keys,
+    // before advertising its HLS action.
+    const playlist = await fetchDailymotionHlsResource({
+        id, target: master, userAgent: DAILYMOTION_HLS_USER_AGENT, signal,
+    });
+    if (!playlist.ok) {
+        void playlist.body?.cancel();
+        const denial = dailymotionHlsAccessError(playlist.status);
+        if (denial) throw denial;
+        throw new Error(`Dailymotion HLS manifest returned ${playlist.status}`);
+    }
+    const finalTarget = safeDailymotionTarget(playlist.url || master.toString());
+    if (!finalTarget) {
+        void playlist.body?.cancel().catch(() => undefined);
+        throw new Error('Dailymotion HLS final target is not allowed');
+    }
+    await readDailymotionHlsPlaylist(playlist, finalTarget);
     const relay = localMediaUrl({ platform: 'dailymotion', id, mode: 'hls' });
     return {
         success: true,
@@ -491,7 +513,7 @@ export async function GET(request: NextRequest) {
 
     try {
         if (vimeoId) return noStoreJson(await parseVimeo(sourceUrl, vimeoId));
-        if (dailymotionId) return noStoreJson(await parseDailymotion(sourceUrl, dailymotionId));
+        if (dailymotionId) return noStoreJson(await parseDailymotion(sourceUrl, dailymotionId, request.signal));
         if (appleIds) return noStoreJson(await parseApplePodcasts(sourceUrl, appleIds, request.signal));
         return unsupported(sourceUrl);
     } catch (error) {

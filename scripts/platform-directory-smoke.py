@@ -42,7 +42,8 @@ MEASURE = """root=>{
 
 async def smoke_locale(browser, origin, locale, sem, screenshots):
     async with sem:
-        context=await browser.new_context(viewport={"width":1280,"height":900},service_workers="block",color_scheme="light")
+        width,height=(390,844) if locale in ("en","ja","ru") else (1280,900)
+        context=await browser.new_context(viewport={"width":width,"height":height},service_workers="block",color_scheme="light")
         await context.add_init_script("localStorage.setItem('theme','system')")
         pages=[]; parse_calls=[]; index_calls=[]; page_errors=[]
         hold=asyncio.Event()
@@ -69,18 +70,42 @@ async def smoke_locale(browser, origin, locale, sem, screenshots):
             grid=root.locator("[data-platform-support-grid]")
             summary=root.locator("xpath=ancestor::details[1]").locator(":scope > summary")
             await summary.wait_for()
-            await summary.press("Enter")
-            await grid.wait_for(state="visible")
+            details=summary.locator("xpath=..")
             search=root.locator("[data-platform-directory-search]")
             toggle=root.locator("[data-platform-directory-toggle]")
             assert await grid.locator("[data-platform-support-item]").count()==33,locale
             assert not await search.is_enabled() and not await toggle.is_enabled(),(locale,"cold search must be disabled")
+            assert await summary.get_attribute("aria-disabled")=="true"
+            assert await details.get_attribute("aria-busy")=="true"
+            assert await summary.evaluate("(s)=>s.inert")
+            cold_description=await summary.locator("[data-helper-description]").inner_text()
+            assert cold_description and await p.locator("[data-input-recovery] a").is_visible()
+            # Real mouse click (not locator actionability or a synthetic JS click)
+            # and keyboard activation must be honestly unavailable on cold SSR.
+            box=await summary.bounding_box()
+            assert box
+            await p.mouse.click(box["x"]+box["width"]/2,box["y"]+box["height"]/2)
+            assert await details.get_attribute("open") is None,(locale,"cold mouse wrongly opened")
+            await summary.evaluate("(s)=>s.focus()")
+            assert not await summary.evaluate("(s)=>document.activeElement===s")
+            await p.keyboard.press("Enter")
+            assert await details.get_attribute("open") is None,(locale,"cold keyboard wrongly opened")
             assert not index_calls,(locale,"eager index",index_calls)
             hold.set()
-            await search.wait_for(state="attached")
-            await p.wait_for_function("!document.querySelector('[data-platform-directory-search]')?.disabled",timeout=45000)
-            if not await grid.is_visible():await summary.press("Enter")
+            await p.wait_for_function("""()=>{
+                const s=document.querySelector('[data-downloader-helper]>summary'), input=document.querySelector('[data-platform-directory-search]');
+                return s && !s.inert && !s.hasAttribute('aria-disabled') && input && !input.disabled
+            }""",timeout=45000)
+            assert await details.get_attribute("open") is None
+            assert await summary.locator("[data-helper-description]").inner_text()!=cold_description
+            assert await details.get_attribute("aria-busy")=="false"
+            # Exactly one normal activation after readiness must open the guide.
+            # No retry/reopen branch can hide a hydration lost-click regression.
+            if width>=1280:await summary.click()
+            else:await summary.press("Enter")
+            assert await details.get_attribute("open") is not None,(locale,"first user activation after ready failed")
             await grid.wait_for(state="visible")
+            assert await search.is_enabled()
             assert await grid.locator("[data-platform-support-item]").count()==33
             assert not index_calls,(locale,"index loaded before browse",index_calls)
             # Distinguish status of a known exact file, parse-only entry, and attempt-only entry.
@@ -158,7 +183,7 @@ async def smoke_locale(browser, origin, locale, sem, screenshots):
             assert len(index_calls)==1 and not parse_calls and not page_errors,(locale,index_calls,parse_calls,page_errors)
             print(json.dumps({"locale":locale,"widths":pages,"featured":33,"initialPageRows":12,
                 "indexRequests":len(index_calls),"parseRequests":len(parse_calls),"pageErrors":page_errors,
-                "searchFilterPagination":"passed","coldSsrControls":"disabled"},ensure_ascii=False),flush=True)
+                "searchFilterPagination":"passed","coldSsrControls":"disabled","coldGuide":"blocked; visible loading + recovery, first ready activation opened"},ensure_ascii=False),flush=True)
         finally:
             hold.set()
             await context.close()
@@ -193,7 +218,7 @@ async def smoke_service_worker(browser,origin):
         assert not index_requests,("index requested during SW install",index_requests)
         root=page.locator("[data-platform-directory]")
         summary=root.locator("xpath=ancestor::details[1]").locator(":scope > summary")
-        if not await root.is_visible():await summary.press("Enter")
+        if await summary.locator("xpath=..").get_attribute("open") is None:await summary.press("Enter")
         await root.locator("[data-platform-directory-toggle]").press("Enter")
         await root.locator("[data-platform-directory-source]").wait_for(timeout=30000)
         assert index_requests,"opening directory did not request the static extractor index"
