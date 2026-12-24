@@ -2,7 +2,8 @@ yt-dlp[default]>=2026.8.0,<2027
 pyinstaller>=6.16,<7
 websocket-client>=1.8,<2
 pystray>=0.19.5,<0.20
-Pillow>=10,<13
+# Security floor for fixed Pillow advisories; CVE-2026-137940 remains unfixed upstream.
+Pillow>=13.0.0,<14
 qrcode>=8,<9
 pypdfium2==5.13.0
 requests>=2.32,<3

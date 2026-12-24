@@ -17,3 +17,10 @@ No third-party implementation or visual assets were copied. Existing dependency 
 ## Release boundaries
 
 The web frontend and its first-party media/installer relays, the separately deployed container backend, the browser extension package, and the Local Engine desktop installer are distinct release surfaces. GitHub main source version is not proof that every binary or backend deployment is live. The web site's minimum and installer URL stay pinned to the verified published 0.15.2 Windows ZIP; the development source has a different version. Verify the deployed web build's `/build-info.json` commit/tree against the reviewed revision before declaring publication successful.
+
+## Security and verification follow-up
+
+- The production JavaScript lockfile moves Next.js from 16.4.0 to the patched 16.4.1 (GHSA-2464-fhr4-w9xw, GHSA-673q-mjm6-r5xr, GHSA-p3m5-59mp-jv5r). The canonical dependency manager is pnpm, as declared in package.json and used by CI. The older npm lockfile is not the CI build input.
+- Local Engine source moves Pillow to 13.x and removes four Windows build-time downgrades. The dependency audit dropped from 43 findings to one unfixed medium-severity [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9) (ImageMath arithmetic). Keep the audit unsuppressed. No ImageMath call was found in the application or the installed dependency Python sources; synthetic image, QR and document tests passed with ImageMath imports prohibited. This is a reachability observation, not a patch to Pillow or a desktop release clearance. Pillow is not in the hosted website's JavaScript runtime.
+- The automatic container live smoke validates the fixed CC0 flower fixture using actual Docker HTTP parsing and transfer, and marks other platform live checks NOT_TESTED. Local deterministic regressions remain separate. No external third-party streams are used for acceptance.
+- Real Chromium tests cover six locales at 1280×800, 390×844 and 320×568. This is not a real-device or complete deep-page translation audit. Existing non-Chinese collection workbench copy still needs full localization.

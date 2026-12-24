@@ -59,7 +59,6 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install -r local-engine/requirements.txt
-          python -m pip install "pillow>=11,<12"
 
       - name: Generate branded Windows icon
         if: steps.release.outputs.exists != 'true'

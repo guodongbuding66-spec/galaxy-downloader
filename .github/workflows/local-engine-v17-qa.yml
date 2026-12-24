@@ -39,7 +39,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install -r local-engine/requirements.txt
-          python -m pip install "pillow>=11,<12" pyinstaller
 
       - name: Run image, UI, DPI and native self-tests
         shell: pwsh
