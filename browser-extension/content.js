@@ -8,6 +8,7 @@
   let blobObserved = false;
   let currentPageUrl = location.href;
   let scanTimer = 0;
+  let pendingScanRoot = null;
   let host = null;
   let shadow = null;
   let chip = null;
@@ -54,8 +55,12 @@
   function scanDom(root = document) {
     const candidates = [];
     const scope = root?.querySelectorAll ? root : document;
+    // A mutation may itself be an image/video rather than a containing block.
+    const nodes = (selector) => scope.matches?.(selector)
+      ? [scope, ...scope.querySelectorAll(selector)]
+      : scope.querySelectorAll(selector);
 
-    for (const media of scope.querySelectorAll("video, audio")) {
+    for (const media of nodes("video, audio")) {
       const mediaKind = media.tagName.toLowerCase() === "audio" ? "audio" : "video";
       const src = media.currentSrc || media.src;
       if (/^blob:/i.test(String(src || ""))) blobObserved = true;
@@ -78,7 +83,7 @@
       }
     }
 
-    for (const image of scope.querySelectorAll("img")) {
+    for (const image of nodes("img")) {
       addCandidate(candidates, {
         url: image.currentSrc || image.src,
         mediaKind: "image",
@@ -97,7 +102,7 @@
       }
     }
 
-    for (const source of scope.querySelectorAll("picture source[srcset]")) {
+    for (const source of nodes("picture source[srcset]")) {
       for (const url of srcsetUrls(source.srcset)) {
         addCandidate(candidates, {
           url,
@@ -118,7 +123,7 @@
       ["meta[name='twitter:player:stream'][content]", "video"],
     ];
     for (const [selector, mediaKind] of metaSelectors) {
-      for (const meta of scope.querySelectorAll(selector)) {
+      for (const meta of nodes(selector)) {
         addCandidate(candidates, {
           url: meta.content,
           mediaKind,
@@ -128,7 +133,7 @@
       }
     }
 
-    for (const link of scope.querySelectorAll("link[rel='image_src'][href], link[rel='preload'][as='image'][href]")) {
+    for (const link of nodes("link[rel='image_src'][href], link[rel='preload'][as='image'][href]")) {
       addCandidate(candidates, {
         url: link.href,
         mediaKind: "image",
@@ -197,9 +202,16 @@
   }
 
   function scheduleScan(root = document) {
+    // Coalesce without losing the initial document scan or an earlier root.
+    // Adjacent content scripts install their own empty UI hosts at idle;
+    // those mutations must never replace a still-pending full-page scan.
+    if (!pendingScanRoot) pendingScanRoot = root;
+    else if (pendingScanRoot !== root) pendingScanRoot = document;
     window.clearTimeout(scanTimer);
     scanTimer = window.setTimeout(() => {
-      scanDom(root);
+      const scope = pendingScanRoot || document;
+      pendingScanRoot = null;
+      scanDom(scope);
       scanJsonLd();
     }, 120);
   }
@@ -414,18 +426,16 @@
   });
 
   const observer = new MutationObserver((mutations) => {
+    let root = null;
+    const include = (node) => { root = root && root !== node ? document : node; };
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          scheduleScan(node);
-          return;
-        }
+        if (node.nodeType === Node.ELEMENT_NODE) include(node);
       }
-      if (mutation.type === "attributes") {
-        scheduleScan(mutation.target);
-        return;
-      }
+      if (mutation.type === "attributes") include(mutation.target);
+      if (root === document) break;
     }
+    if (root) scheduleScan(root);
   });
 
   installUi();

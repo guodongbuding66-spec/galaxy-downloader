@@ -58,6 +58,7 @@ jobs:
           node --test browser-extension/tests/handoff-policy.test.mjs
           node --test browser-extension/tests/options-page.test.mjs
           node --test browser-extension/tests/background-lifecycle.test.mjs
+          node --test browser-extension/tests/content-scan.test.mjs
           node --test browser-extension/tests/download-center.test.mjs
           node --test browser-extension/tests/media-lab.test.mjs
           node --test browser-extension/tests/post-assets.test.mjs
