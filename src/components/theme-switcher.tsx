@@ -1,11 +1,12 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTheme } from 'next-themes'
 import { Button } from '@/components/ui/button'
 import { Check, ChevronDown, Laptop, Moon, Sun } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAppLocale } from '@/i18n/client'
+import { useHydrated } from '@/lib/use-hydrated'
 
 interface ThemeSwitcherProps {
     compact?: boolean
@@ -58,18 +59,6 @@ function ThemeIcon({ theme }: { theme: ThemeOption }) {
     return <Laptop className="h-4 w-4" aria-hidden="true" />
 }
 
-function subscribeToHydration() {
-    return () => {}
-}
-
-function getClientSnapshot() {
-    return true
-}
-
-function getServerSnapshot() {
-    return false
-}
-
 function normalizeTheme(theme: string | undefined): ThemeOption {
     if (theme === 'light' || theme === 'dark' || theme === 'system') {
         return theme
@@ -81,7 +70,7 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
     const locale = useAppLocale()
     const labels = THEME_LABELS[locale]
     const [isOpen, setIsOpen] = useState(false)
-    const mounted = useSyncExternalStore(subscribeToHydration, getClientSnapshot, getServerSnapshot)
+    const mounted = useHydrated()
     const containerRef = useRef<HTMLDivElement>(null)
     const triggerRef = useRef<HTMLButtonElement>(null)
     const dropdownRef = useRef<HTMLDivElement>(null)
@@ -205,6 +194,8 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
             <Button
                 ref={triggerRef}
                 data-theme-trigger
+                disabled={!mounted}
+                aria-busy={!mounted}
                 type="button"
                 variant="ghost"
                 size={compact ? 'icon' : 'sm'}

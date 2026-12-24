@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import dynamic from 'next/dynamic'
+import { useHydrated } from '@/lib/use-hydrated'
 import { Globe, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -27,6 +28,7 @@ export function DeferredLanguageSwitcher({
     const currentLocale = useAppLocale()
     const dict = useDictionary()
     const [mounted, setMounted] = useState(false)
+    const hydrated = useHydrated()
 
     if (mounted) {
         return (
@@ -44,6 +46,8 @@ export function DeferredLanguageSwitcher({
             variant="ghost"
             size="sm"
             onClick={() => setMounted(true)}
+            disabled={!hydrated}
+            aria-busy={!hydrated}
             className={cn(
                 'flex min-h-10 items-center gap-2 text-sm',
                 compact && 'h-10 max-w-[8rem] gap-1.5 px-2.5',
