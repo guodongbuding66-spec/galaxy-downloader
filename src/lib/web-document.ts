@@ -2,6 +2,7 @@ import type { EmbeddedVideoInfo, UnifiedParseResultImage } from '@/lib/types'
 import { extractGutenbergBookFragment, isGutenbergBookSource } from '@/lib/document-markdown'
 import { extractPinterestPin, isPinterestSource } from '@/lib/pinterest-pin'
 import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
+import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 
 export type WebDocumentType = 'post' | 'article' | 'product' | 'gallery' | 'webpage'
 
@@ -106,6 +107,30 @@ function pageTitle(html: string): string {
     const meta = firstMeta(html, ['og:title', 'twitter:title'])
     if (meta) return meta
     return cleanText(html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
+}
+
+// Odysee serves OpenGraph poster cards for audio and video claims too.
+// When the page explicitly declares playable media, defer to the dedicated
+// parser rather than returning only the poster as a successful image note.
+// Image and text claims without a playback declaration still use documents.
+function isOdyseePlaybackDocument(base: URL, html: string): boolean {
+    if (!hostMatches(base.hostname.toLowerCase(), 'odysee.com')) return false
+    if (metaValues(html, 'og:type').some(value => /^(?:music|audio|video)(?:[.:]|$)/i.test(value.trim()))) return true
+    if (['og:audio:type', 'og:video:type', 'twitter:player:stream:content_type'].some(key =>
+        metaValues(html, key).some(value => /^(?:audio|video)\//i.test(value.trim())))) return true
+    if (['og:audio', 'og:audio:url', 'og:audio:secure_url'].some(key =>
+        metaValues(html, key).some(value => absoluteHttpUrl(value, base) !== null))) return true
+    // A real-duration Odysee player embed may declare only text/html.
+    const player = metaValues(html, 'twitter:card').some(value => value.trim().toLowerCase() === 'player')
+    const duration = metaValues(html, 'og:video:duration').some(value => /^\d+(?:\.\d+)?$/.test(value.trim()) && Number(value) > 0)
+    const embed = ['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player'].some(key =>
+        metaValues(html, key).some(value => {
+            try {
+                const url = new URL(value, base)
+                return hostMatches(url.hostname.toLowerCase(), 'odysee.com') && /^\/\$\/embed\//.test(decodeURIComponent(url.pathname))
+            } catch { return false }
+        }))
+    return player && duration && embed
 }
 
 function uniquePush(list: string[], seen: Set<string>, value: string | null, limit: number) {
@@ -642,6 +667,7 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
     }
 
     if (isPinterestSource(base)) return extractPinterestPin(base, html)
+    if (isOdyseePlaybackDocument(base, html)) return null
     const threadsIdentity = threadsPostIdentity(base)
     if (threadsIdentity) return extractThreadsPost(base, html, threadsIdentity)
     if (['threads.com', 'www.threads.com', 'threads.net', 'www.threads.net'].includes(base.hostname.toLowerCase())) return null
@@ -710,6 +736,7 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
     const usefulVideos = videos.filter((url) => VIDEO_EXT_RE.test(url) || /(?:video|vod|media)/i.test(url)).slice(0, MAX_VIDEOS)
 
     if (isTikTokPhotoPlaceholder(base.toString(), { title, desc: description, textContent, images: usefulImages })) return null
+    if (isKuaishouMarketingShell(base.toString(), { title, description, textContent, images: usefulImages, videos: usefulVideos })) return null
 
     // A post URL can contain either a gallery or a normal video. If the page
     // explicitly declares video and exposes no meaningful gallery, hand it back

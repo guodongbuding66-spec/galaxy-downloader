@@ -7,6 +7,7 @@ import {
 import { normalizeParserCapabilities } from '@/lib/parser-capabilities'
 import { isMislabelledSharedImageDownload } from '@/lib/image-download-source'
 import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
+import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { notifyTodayParseStatsChanged } from '@/lib/parse-stats'
 import type { UnifiedParseResult } from '@/lib/types'
 
@@ -106,7 +107,9 @@ async function requestParseCandidate(endpoint: string, params: URLSearchParams):
     }
 
     const normalized = normalizeSuccessPayload(payload)
-    if (isEmptyImagePlaceholder(normalized.data) || isTikTokPhotoPlaceholder(params.get('url') || normalized.data.url, normalized.data)) {
+    const source = params.get('url') || normalized.data.url
+    if (isEmptyImagePlaceholder(normalized.data) || isTikTokPhotoPlaceholder(source, normalized.data)
+        || isKuaishouMarketingShell(source, normalized.data)) {
         throw new ApiRequestError({
             code: 'PARSE_FAILED',
             fallbackMessage: 'The parser did not return any post content or downloadable media',
@@ -184,7 +187,8 @@ export async function requestUnifiedParse(videoUrl: string): Promise<UnifiedPars
         const localPayload = await parseWithLocalEngine(videoUrl)
         if (localPayload?.success && localPayload.data) {
             const normalized = normalizeSuccessPayload(localPayload)
-            if (!isEmptyImagePlaceholder(normalized.data) && !isTikTokPhotoPlaceholder(videoUrl, normalized.data)) {
+            if (!isEmptyImagePlaceholder(normalized.data) && !isTikTokPhotoPlaceholder(videoUrl, normalized.data)
+                && !isKuaishouMarketingShell(videoUrl, normalized.data)) {
                 notifyTodayParseStatsChanged()
                 return normalized
             }
