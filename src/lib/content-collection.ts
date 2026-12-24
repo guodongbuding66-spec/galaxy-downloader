@@ -37,11 +37,35 @@ export function collectionAssetUrl(value: unknown): string | null {
     return raw
   } catch { return null }
 }
+/** Pair the URL that is actually saved with its preview URL. Signed URLs are
+ * opaque: never strip, decode or swap query parameters to guess identity. */
+export function collectionImages(data: ContentData): {url: string; aliases: string[]}[] {
+  const imageMap = new Map<string, Set<string>>()
+  for (const input of data.images || []) {
+    const item = repairSharedImageEntry(input)
+    if (!item) continue
+    const preview = collectionAssetUrl(typeof item === 'string' ? item : item.url)
+    const url = (typeof item === 'object' && collectionAssetUrl(item.downloadUrl)) || preview
+    if (!url) continue
+    const aliases = imageMap.get(url) ?? new Set<string>()
+    aliases.add(url)
+    if (preview) aliases.add(preview)
+    imageMap.set(url, aliases)
+  }
+  const cover = !isMislabelledSharedImageDownload(data.cover) && collectionAssetUrl(data.cover)
+  if (!imageMap.size && cover) imageMap.set(cover, new Set([cover]))
+  // If two downloads share a preview, the preview alone cannot identify the
+  // correct file (even if only one download later succeeds).
+  const owner = new Map<string,string | null>()
+  for (const [url, aliases] of imageMap) for (const alias of aliases) {
+    if (!owner.has(alias)) owner.set(alias, url)
+    else if (owner.get(alias) !== url) owner.set(alias, null)
+  }
+  return Array.from(imageMap, ([url, aliases]) => ({url, aliases: [...aliases].filter(alias =>
+    alias === url || !imageMap.has(alias) && owner.get(alias) === url)}))
+}
 export function imageSources(data: ContentData): string[] {
-  const images = (data.images || []).map(repairSharedImageEntry).map(x => !x ? null : typeof x === 'string' ? collectionAssetUrl(x) : collectionAssetUrl(x.downloadUrl) || collectionAssetUrl(x.url)).filter((x): x is string => Boolean(x))
-  // The cover may be a resized copy of the first gallery image.
-  const cover = isMislabelledSharedImageDownload(data.cover) ? null : collectionAssetUrl(data.cover)
-  return [...new Set(images.length ? images : cover ? [cover] : [])]
+  return collectionImages(data).map(image => image.url)
 }
 export function collectionText(data: ContentData): string {
   return data.textContent?.trim() || data.desc?.trim() || data.markdownContent?.trim() || ''

@@ -1,6 +1,8 @@
 import type { Locale } from './i18n/config'
 
 const en = {
+  "offlineTitle": "Offline collection",
+  "offlineHint": "Extract the ZIP and open index.html to read offline.",
   "tooLong": "Up to 100,000 characters per batch",
   "valid": "Enter valid links",
   "parsing": "Parsing",
@@ -28,6 +30,8 @@ export type CollectionLabels = Record<keyof typeof en, string>
 export const collectionLabels = {
   en,
   "zh": {
+    "offlineTitle": "离线图文集",
+    "offlineHint": "解压 ZIP，打开 index.html 即可离线阅读。",
     "tooLong": "每批最多输入 100,000 个字符",
     "valid": "请输入有效链接",
     "parsing": "正在解析",
@@ -51,6 +55,8 @@ export const collectionLabels = {
     "archivingSubtitles": "正在归档字幕"
   },
   "zh-tw": {
+    "offlineTitle": "離線圖文集",
+    "offlineHint": "解壓縮 ZIP，開啟 index.html 即可離線閱讀。",
     "tooLong": "每批最多可輸入 100,000 個字元",
     "valid": "請輸入有效連結",
     "parsing": "正在解析",
@@ -74,6 +80,8 @@ export const collectionLabels = {
     "archivingSubtitles": "正在封存字幕"
   },
   "ja": {
+    "offlineTitle": "オフラインコレクション",
+    "offlineHint": "ZIP を展開し、index.html を開くとオフラインで閲覧できます。",
     "tooLong": "一度に入力できるのは最大 100,000 文字です",
     "valid": "有効なリンクを入力してください",
     "parsing": "解析中",
@@ -97,6 +105,8 @@ export const collectionLabels = {
     "archivingSubtitles": "字幕をアーカイブ中"
   },
   "es": {
+    "offlineTitle": "Colección sin conexión",
+    "offlineHint": "Extrae el ZIP y abre index.html para leer sin conexión.",
     "tooLong": "Máximo 100.000 caracteres por lote",
     "valid": "Introduce enlaces válidos",
     "parsing": "Analizando",
@@ -120,6 +130,8 @@ export const collectionLabels = {
     "archivingSubtitles": "Archivando subtítulos"
   },
   "ru": {
+    "offlineTitle": "Офлайн-коллекция",
+    "offlineHint": "Распакуйте ZIP и откройте index.html для чтения без интернета.",
     "tooLong": "До 100 000 символов за раз",
     "valid": "Введите действительные ссылки",
     "parsing": "Анализируется",

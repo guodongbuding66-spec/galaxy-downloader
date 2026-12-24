@@ -15,7 +15,8 @@ function save(blob: Blob, name: string) {
 }
 
 export function ContentCollectionWorkbench() {
-  const copy = collectionLabels[useAppLocale()]
+  const locale = useAppLocale()
+  const copy = collectionLabels[locale]
   const [input,setInput] = useState('')
   const [rows,setRows] = useState<CollectionRow[]>([])
   const [busy,setBusy] = useState(false)
@@ -55,7 +56,7 @@ export function ContentCollectionWorkbench() {
     const task = new AbortController(); controller.current = task; running.current = true; setBusy(true)
     try {
       const {buildCollectionArchive} = await import('@/lib/collection-archive-builder')
-      const {blob,saved,failed} = await buildCollectionArchive(rows,{task,copy,setMessage,media,subtitles})
+      const {blob,saved,failed} = await buildCollectionArchive(rows,{task,copy,locale,setMessage,media,subtitles})
       save(blob,'galaxy-collection.zip')
       setMessage(copy.zipReady+' '+saved+' · '+copy.failed+' '+failed)
     }catch(error){setMessage(String(error))}
@@ -75,7 +76,7 @@ export function ContentCollectionWorkbench() {
       </div>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={media} disabled={busy} onChange={e=>setMedia(e.target.checked)} />{copy.media}</label>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={subtitles} disabled={busy} onChange={e=>setSubtitles(e.target.checked)} />{copy.subtitles}</label>
-      <p className="text-xs text-muted-foreground">{copy.notice}</p>
+      <p className="text-xs text-muted-foreground">{copy.notice} {copy.offlineHint}</p>
       <p role="status" aria-live="polite" className="text-xs">{message}</p>
       <div className="max-h-80 overflow-auto divide-y">{rows.map(row=><div key={row.url} className="py-2 text-xs"><p className="font-medium break-all">{row.data?.title || row.url}</p><p className="break-words text-muted-foreground whitespace-pre-wrap line-clamp-3">{row.data ? collectionText(row.data) || copy.noCaption : row.error}</p>{row.data && <p>{imageSources(row.data).length} {copy.images}</p>}</div>)}</div>
     </div>

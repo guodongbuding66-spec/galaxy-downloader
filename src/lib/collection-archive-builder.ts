@@ -1,13 +1,17 @@
 import type JSZip from 'jszip'
-import { collectionAssetUrl, collectionCsv, collectionText, imageSources, MAX_ARCHIVE_BYTES, readArchiveAsset, type CollectionRow, type ContentData } from '@/lib/content-collection'
+import { collectionAssetUrl, collectionCsv, collectionImages, collectionText, imageSources, MAX_ARCHIVE_BYTES, readArchiveAsset, type CollectionRow, type ContentData } from '@/lib/content-collection'
 import { resolveImageDownloadSrc, resolveImageDownloadExtension } from '@/components/downloader/result-card-utils'
 import { parseCues, serializeCues } from './subtitle-export'
 
 import type { CollectionLabels } from './collection-labels'
+import type { Locale } from './i18n/config'
+import { buildOfflineReader, offlineCollectionMarkdown, type ReaderEntry } from './collection-offline-reader'
+import { matchesArchiveRasterEnvelope } from './archive-raster-envelope'
 type Status = (value: string) => void
 type ArchiveOptions = {
   task: AbortController
-  copy: Pick<CollectionLabels, 'archivingImages' | 'archivingSubtitles'>
+  copy: Pick<CollectionLabels, 'archivingImages' | 'archivingSubtitles' | 'offlineTitle' | 'failed' | 'noCaption'>
+  locale?: Locale
   setMessage: Status
   media: boolean
   subtitles: boolean
@@ -19,11 +23,12 @@ type ArchiveItem = Pick<ArchiveOptions, 'task' | 'copy' | 'setMessage'> & {
   n: number
   total: number
   folder: JSZip
+  entry: ReaderEntry
   stats: ArchiveStats
 }
 
-async function archiveImages({ data, row, n, total, folder, task, stats, copy, setMessage }: ArchiveItem) {
-  for (const [index,url] of imageSources(data).entries()) {
+async function archiveImages({ data, row, n, total, folder, task, entry, stats, copy, setMessage }: ArchiveItem) {
+  for (const [index, {url, aliases}] of collectionImages(data).entries()) {
     if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
     if(index>=50){stats.failures.push(row.url+': image count exceeds 50');break}
     setMessage(copy.archivingImages + ' ' + (n+1) + '/' + total)
@@ -31,15 +36,31 @@ async function archiveImages({ data, row, n, total, folder, task, stats, copy, s
       const signal=AbortSignal.any([task.signal,AbortSignal.timeout(45000)])
       const response=await fetch(resolveImageDownloadSrc(url,row.url),{credentials:'omit',signal})
       const type=response.headers.get('content-type') || ''
+      if (response.status !== 200 || response.headers.has('content-range')) {
+        void response.body?.cancel().catch(() => undefined)
+        throw new Error('Image unavailable or incomplete: HTTP '+response.status)
+      }
       if(!/^image\/(?:jpeg|jpg|png|webp|gif|avif|bmp|tiff)(?:;|$)/i.test(type)) throw new Error('Not a supported image')
       const bytes=await readArchiveAsset(response,Math.min(32*1024*1024,MAX_ARCHIVE_BYTES-stats.used),signal)
-      folder.file('image-'+String(index+1).padStart(3,'0')+'.'+resolveImageDownloadExtension(url,type),bytes)
+      const mime = type.split(';')[0]!.trim().toLowerCase()
+      // Do not add a 206 preview, HTML error or different file to the offline
+      // reader as a saved photograph merely because it carries image/*.
+      const declaredLength = response.headers.get('content-length')
+      const encoding = response.headers.get('content-encoding')
+      const identityLength = (!encoding || encoding.toLowerCase() === 'identity') && declaredLength !== null
+      if ((identityLength && Number(declaredLength) !== bytes.byteLength) || !matchesArchiveRasterEnvelope(bytes, mime, identityLength)) {
+        throw new Error('Not a complete matching raster response')
+      }
+      const filename = 'image-'+String(index+1).padStart(3,'0')+'.'+resolveImageDownloadExtension(url,type)
+      folder.file(filename,bytes)
+      entry.images.push({filename, aliases})
+      entry.files.push(filename)
       stats.used+=bytes.byteLength; stats.saved++
     } catch(error) { stats.failures.push('Item '+(n+1)+' image '+(index+1)+': '+String(error)) }
   }
 }
 
-async function archiveSubtitles({ data, n, total, folder, task, stats, copy, setMessage }: ArchiveItem) {
+async function archiveSubtitles({ data, n, total, folder, task, entry, stats, copy, setMessage }: ArchiveItem) {
   const tracks=(data.subtitles||[]).slice(0,10)
   if((data.subtitles||[]).length>10)stats.failures.push('Item '+(n+1)+': subtitle track count exceeds 10')
   for(const [index,track] of tracks.entries()) {
@@ -56,13 +77,13 @@ async function archiveSubtitles({ data, n, total, folder, task, stats, copy, set
       const files=(['srt','vtt','txt'] as const).map(format=>({format,text:serializeCues(cues,format)}))
       const size=files.reduce((total,file)=>total+new TextEncoder().encode(file.text).byteLength,0)
       if(stats.used+size>MAX_ARCHIVE_BYTES)throw new Error('Archive byte limit reached')
-      for(const file of files)folder.file(name+'.'+file.format,file.text)
+      for(const file of files){folder.file(name+'.'+file.format,file.text);entry.files.push(name+'.'+file.format)}
       stats.used+=size;stats.savedSubtitles++;stats.saved+=files.length
     }catch(error){stats.failures.push('Item '+(n+1)+' subtitle '+(index+1)+': '+String(error))}
   }
 }
 
-async function archiveVideo({ data, n, folder, task, stats }: ArchiveItem, media: boolean) {
+async function archiveVideo({ data, n, folder, task, entry, stats }: ArchiveItem, media: boolean) {
   if(media && data.videoAudioMode==='muxed' && (data.originDownloadVideoUrl || data.downloadVideoUrl)) {
     try {
       const url=new URL((data.originDownloadVideoUrl || data.downloadVideoUrl)!,location.origin)
@@ -72,7 +93,8 @@ async function archiveVideo({ data, n, folder, task, stats }: ArchiveItem, media
       const type=response.headers.get('content-type') || ''
       if(!/^video\/(?:mp4|webm)(?:;|$)/i.test(type))throw new Error('Not a direct MP4/WebM file')
       const bytes=await readArchiveAsset(response,MAX_ARCHIVE_BYTES-stats.used,signal)
-      folder.file(type.includes('webm')?'video.webm':'video.mp4',bytes);stats.used+=bytes.byteLength;stats.saved++
+      const filename=type.includes('webm')?'video.webm':'video.mp4'
+      folder.file(filename,bytes);entry.files.push(filename);stats.used+=bytes.byteLength;stats.saved++
     }catch(error){stats.failures.push('Item '+(n+1)+' video: '+String(error))}
   }else if(media){stats.failures.push('Item '+(n+1)+': no direct muxed video; use Local Engine for separate streams or HLS')}
 }
@@ -82,23 +104,30 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
   const {default:JSZip} = await import('jszip')
   const zip = new JSZip()
   const stats: ArchiveStats = {used:0, saved:0, savedSubtitles:0, failures:[]}
+  const entries: ReaderEntry[] = []
   zip.file('collection.csv',collectionCsv(rows))
   const {collectionXlsx}=await import('@/lib/collection-xlsx')
   zip.file('collection.xlsx',await (await collectionXlsx(rows)).arrayBuffer())
   for (let n=0;n<rows.length;n++) {
     if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
     const row=rows[n]!, data=row.data
-    if (!data) { stats.failures.push(row.url + ': ' + row.error); continue }
+    const entry: ReaderEntry = {row, images: [], files: [], failures: 0}
+    entries.push(entry)
+    const priorFailures = stats.failures.length
+    if (!data) { stats.failures.push(row.url + ': ' + row.error); entry.failures=1; continue }
     const folder=zip.folder(String(n+1).padStart(3,'0'))!
     folder.file('caption.txt',collectionText(data))
-    folder.file('caption.md',data.markdownContent || ('# '+data.title+'\n\n'+collectionText(data)))
     folder.file('metadata.json',JSON.stringify({title:data.title,author:data.author,publishedAt:data.publishedAt,source:row.url,platform:data.platform,images:imageSources(data),video:data.downloadVideoUrl || data.originDownloadVideoUrl,watermarkStatus:'unverified'},null,2))
-    const item = {row, n, total: rows.length, data, folder, task, stats, copy, setMessage}
+    entry.files.push('caption.txt','caption.md','metadata.json')
+    const item = {entry, row, n, total: rows.length, data, folder, task, stats, copy, setMessage}
     await archiveImages(item)
     if (subtitles) await archiveSubtitles(item)
     await archiveVideo(item, media)
+    folder.file('caption.md',data.markdownContent ? offlineCollectionMarkdown(data.markdownContent,entry.images) : ('# '+data.title+'\n\n'+collectionText(data)))
+    entry.failures=stats.failures.length-priorFailures
   }
   if(task.signal.aborted)throw new DOMException('Cancelled','AbortError')
+  zip.file('index.html',buildOfflineReader(entries,options.locale || 'en',copy))
   zip.file('archive-report.json',JSON.stringify({savedAssets:stats.saved,savedSubtitleTracks:stats.savedSubtitles,bytes:stats.used,failures:stats.failures},null,2))
   const blob=await zip.generateAsync({type:'blob',compression:'STORE'})
   if(task.signal.aborted)throw new DOMException('Cancelled','AbortError')
