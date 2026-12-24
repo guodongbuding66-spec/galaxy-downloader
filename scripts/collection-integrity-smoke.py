@@ -136,9 +136,9 @@ async def run(origin,chromium,locales):
                     if lang=='en':
                         # Stop a known in-flight local chunk, then restore/re-run.
                         await choose()
-                        await reader.evaluate("""()=>{window.originalChunkRead=Blob.prototype.arrayBuffer;Blob.prototype.arrayBuffer=function(){const blob=this;if(window.releaseIntegrityChunk)return window.originalChunkRead.call(blob);return new Promise((resolve,reject)=>{window.releaseIntegrityChunk=()=>window.originalChunkRead.call(blob).then(resolve,reject)})}}""")
+                        await reader.evaluate("""()=>{window.originalChunkRead=Blob.prototype.arrayBuffer;Blob.prototype.arrayBuffer=function(){const blob=this;if(window.releaseIntegrityChunk)return window.originalChunkRead.call(blob);return new Promise((resolve,reject)=>{document.documentElement.dataset.fixtureIntegrityChunkHeld="true";window.releaseIntegrityChunk=()=>window.originalChunkRead.call(blob).then(resolve,reject)})}}""")
                         await run_button.click()
-                        await reader.wait_for_function('typeof window.releaseIntegrityChunk==="function"')
+                        await expect(reader.locator('html')).to_have_attribute('data-fixture-integrity-chunk-held','true')
                         await reader.locator('#integrity-stop').click()
                         await reader.evaluate('()=>window.releaseIntegrityChunk()')
                         await expect(status.filter(has_text=stopped)).to_be_visible(timeout=10000)
