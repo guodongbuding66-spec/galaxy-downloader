@@ -68,6 +68,19 @@ class LocalJobQueueTests(unittest.TestCase):
         self.assertEqual(result.code, "QUEUED")
         return window.pending_jobs[-1]
 
+    def test_gui_errors_are_not_misreported_as_busy_or_missing(self):
+        _engine, window = self.make_window()
+
+        def failed(*_args):
+            raise RuntimeError("unavailable")
+
+        window.deiconify = failed  # execution failure
+        submitted = window.submit_bridge_job({"sourceUrl": "https://example.com/f"})
+        self.assertEqual((submitted.accepted, submitted.status, submitted.code), (False, 500, "INTERNAL_ERROR"))
+        window.after = failed  # callback registration failure
+        cancelled = window.cancel_queued_job_from_bridge("test")
+        self.assertEqual((cancelled.cancelled, cancelled.status, cancelled.code), (False, 500, "INTERNAL_ERROR"))
+
     def test_scheduler_core_self_test(self):
         run_job_scheduler_self_test()
 
@@ -225,6 +238,36 @@ class LocalJobQueueTests(unittest.TestCase):
         self.assertEqual(result.status, 404)
         self.assertEqual(result.code, "QUEUE_ITEM_NOT_FOUND")
         self.assertEqual(len(window.pending_jobs), 1)
+
+    def test_timed_out_ui_handoff_cannot_start_or_enqueue_after_retry(self):
+        from unittest.mock import patch
+        for busy in [True, False]:
+            with self.subTest(busy=busy):
+                _engine, window = self.make_window()
+                window.running = busy
+                payload = {"sourceUrl": "https://example.com/fixture"}
+                delayed = []
+                original_after = window.after
+                window.after = lambda _, callback: delayed.append(callback)
+                with patch.object(job_queue, "HANDOFF_TIMEOUT_SECONDS", 0, create=True):
+                    result = window.submit_bridge_job(payload)
+                self.assertEqual(result.code, "ENGINE_HANDOFF_TIMEOUT")
+                window.after = original_after
+                self.assertTrue(window.submit_bridge_job(payload).accepted)
+                delayed[0]()
+                self.assertEqual(len(window.pending_jobs) + len(window.started), 1)
+
+    def test_timed_out_cancel_does_not_remove_item_later(self):
+        from unittest.mock import patch
+        _engine, window = self.make_window()
+        queued = self.queue(window, "https://example.com/fixture")
+        delayed = []
+        window.after = lambda _, callback: delayed.append(callback)
+        with patch.object(job_queue, "HANDOFF_TIMEOUT_SECONDS", 0, create=True):
+            result = window.cancel_queued_job_from_bridge(queued.job_id)
+        self.assertEqual(result.code, "ENGINE_HANDOFF_TIMEOUT")
+        delayed[0]()
+        self.assertEqual([item.job_id for item in window.pending_jobs], [queued.job_id])
 
     def test_shutting_down_rejects_with_service_unavailable(self):
         _engine, window = self.make_window()

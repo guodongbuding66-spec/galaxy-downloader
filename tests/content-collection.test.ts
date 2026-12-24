@@ -22,3 +22,9 @@ it('prefers valid gallery originals and does not add a resized cover duplicate',
  expect(imageSources(data)).toEqual(['https://example.com/original?sig=1','https://example.com/second'])
  expect(imageSources({...data,images:[]})).toEqual(['https://example.com/cover'])
 })
+
+it('provides stable localizable validation categories',()=>{
+ const urls=Array.from({length:21},(_,i)=>'https://fixture.invalid/'+i).join('\n')
+ expect(()=>parseCollectionLinks(urls)).toThrow(expect.objectContaining({reason:'count'}))
+ expect(()=>parseCollectionLinks('x'.repeat(100_001))).toThrow(expect.objectContaining({reason:'length'}))
+})

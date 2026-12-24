@@ -1,9 +1,10 @@
 import JSZip from 'jszip'
+import {collectionLabels} from '../src/lib/collection-labels'
 import {afterEach, expect, it, vi} from 'vitest'
 import {buildCollectionArchive} from '../src/lib/collection-archive-builder'
 import type {ContentData} from '../src/lib/content-collection'
 
-const options = () => ({task:new AbortController(),tx:(_cn:string,en:string)=>en,setMessage:vi.fn(),subtitles:true,media:false})
+const options = () => ({task:new AbortController(),copy:collectionLabels.en,setMessage:vi.fn(),subtitles:true,media:false})
 afterEach(() => vi.unstubAllGlobals())
 it('writes the original reports and subtitle formats and records failed rows without discarding successful ones',async()=>{
   const request=vi.fn(async()=>new Response('WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nFixture sentence.\n'))

@@ -3,17 +3,17 @@ import { collectionAssetUrl, collectionCsv, collectionText, imageSources, MAX_AR
 import { resolveImageDownloadSrc, resolveImageDownloadExtension } from '@/components/downloader/result-card-utils'
 import { parseCues, serializeCues } from './subtitle-export'
 
-type Label = (chinese: string, english: string) => string
+import type { CollectionLabels } from './collection-labels'
 type Status = (value: string) => void
 type ArchiveOptions = {
   task: AbortController
-  tx: Label
+  copy: Pick<CollectionLabels, 'archivingImages' | 'archivingSubtitles'>
   setMessage: Status
   media: boolean
   subtitles: boolean
 }
 type ArchiveStats = { used: number; saved: number; savedSubtitles: number; failures: string[] }
-type ArchiveItem = Pick<ArchiveOptions, 'task' | 'tx' | 'setMessage'> & {
+type ArchiveItem = Pick<ArchiveOptions, 'task' | 'copy' | 'setMessage'> & {
   data: ContentData
   row: CollectionRow
   n: number
@@ -22,11 +22,11 @@ type ArchiveItem = Pick<ArchiveOptions, 'task' | 'tx' | 'setMessage'> & {
   stats: ArchiveStats
 }
 
-async function archiveImages({ data, row, n, total, folder, task, stats, tx, setMessage }: ArchiveItem) {
+async function archiveImages({ data, row, n, total, folder, task, stats, copy, setMessage }: ArchiveItem) {
   for (const [index,url] of imageSources(data).entries()) {
     if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
     if(index>=50){stats.failures.push(row.url+': image count exceeds 50');break}
-    setMessage(tx('正在归档图片','Archiving images') + ' ' + (n+1) + '/' + total)
+    setMessage(copy.archivingImages + ' ' + (n+1) + '/' + total)
     try {
       const signal=AbortSignal.any([task.signal,AbortSignal.timeout(45000)])
       const response=await fetch(resolveImageDownloadSrc(url,row.url),{credentials:'omit',signal})
@@ -39,7 +39,7 @@ async function archiveImages({ data, row, n, total, folder, task, stats, tx, set
   }
 }
 
-async function archiveSubtitles({ data, n, total, folder, task, stats, tx, setMessage }: ArchiveItem) {
+async function archiveSubtitles({ data, n, total, folder, task, stats, copy, setMessage }: ArchiveItem) {
   const tracks=(data.subtitles||[]).slice(0,10)
   if((data.subtitles||[]).length>10)stats.failures.push('Item '+(n+1)+': subtitle track count exceeds 10')
   for(const [index,track] of tracks.entries()) {
@@ -47,7 +47,7 @@ async function archiveSubtitles({ data, n, total, folder, task, stats, tx, setMe
     const source=collectionAssetUrl(track.downloadUrl)||collectionAssetUrl(track.url)
     if(!source){stats.failures.push('Item '+(n+1)+' subtitle '+(index+1)+': source unavailable');continue}
     try {
-      setMessage(tx('正在归档字幕','Archiving subtitles')+' '+(n+1)+'/'+total)
+      setMessage(copy.archivingSubtitles+' '+(n+1)+'/'+total)
       const signal=AbortSignal.any([task.signal,AbortSignal.timeout(30000)])
       const response=await fetch(source,{credentials:'omit',signal})
       const bytes=await readArchiveAsset(response,Math.min(5*1024*1024,MAX_ARCHIVE_BYTES-stats.used),signal)
@@ -78,7 +78,7 @@ async function archiveVideo({ data, n, folder, task, stats }: ArchiveItem, media
 }
 
 export async function buildCollectionArchive(rows: CollectionRow[], options: ArchiveOptions) {
-  const {task,tx,setMessage,media,subtitles}=options
+  const {task,copy,setMessage,media,subtitles}=options
   const {default:JSZip} = await import('jszip')
   const zip = new JSZip()
   const stats: ArchiveStats = {used:0, saved:0, savedSubtitles:0, failures:[]}
@@ -93,7 +93,7 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
     folder.file('caption.txt',collectionText(data))
     folder.file('caption.md',data.markdownContent || ('# '+data.title+'\n\n'+collectionText(data)))
     folder.file('metadata.json',JSON.stringify({title:data.title,author:data.author,publishedAt:data.publishedAt,source:row.url,platform:data.platform,images:imageSources(data),video:data.downloadVideoUrl || data.originDownloadVideoUrl,watermarkStatus:'unverified'},null,2))
-    const item = {row, n, total: rows.length, data, folder, task, stats, tx, setMessage}
+    const item = {row, n, total: rows.length, data, folder, task, stats, copy, setMessage}
     await archiveImages(item)
     if (subtitles) await archiveSubtitles(item)
     await archiveVideo(item, media)
