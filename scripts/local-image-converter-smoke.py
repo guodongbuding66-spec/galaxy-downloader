@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import base64
 import io
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -32,6 +33,8 @@ async def run(origin, chromium):
         try:
             page = await ctx.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("console", lambda msg: print(msg.text,flush=True) if msg.text.startswith("[converter download]") else None)
+            print("Chromium:",browser.version,flush=True)
             await page.goto(origin+"/en")
             await expect(page.locator("#url")).to_be_enabled(timeout=25000)
             await page.get_by_role("button",name="More tools",exact=True).click()
@@ -52,14 +55,39 @@ async def run(origin, chromium):
                 await page.get_by_role("combobox").select_option(fmt)
                 await page.get_by_role("button",name="Convert images",exact=True).click()
                 await expect(page.get_by_role("status").filter(has_text="Finished")).to_be_visible(timeout=20000)
-                saves=page.locator("main a[download]").filter(has_text="Save")
+                saves=page.locator("main a[download]")
                 await expect(saves).to_have_count(4)
                 data={}
-                for i in range(4):
+                for name in (f"same.{ext}",f"same (2).{ext}",f"data.{ext}","galaxy-images.zip"):
+                    link=page.locator(f'main a[download="{name}"]')
+                    await expect(link).to_have_count(1)
+                    await expect(link).to_be_visible()
+                    # Verify the exact blob is alive immediately before a real
+                    # click. The actual downloaded bytes must agree with it.
+                    blob=await link.evaluate("""async (a)=>{
+                        const response=await fetch(a.href);
+                        const bytes=await response.arrayBuffer();
+                        const digest=await crypto.subtle.digest('SHA-256',bytes);
+                        a.addEventListener('click', event => {
+                            const activation=navigator.userActivation.isActive;
+                            setTimeout(()=>console.log('[converter download] '+JSON.stringify({
+                                name:a.download, trusted:event.isTrusted, activation,
+                                defaultPrevented:event.defaultPrevented
+                            })),0);
+                        },{once:true});
+                        return {status:response.status,type:response.headers.get('content-type'),
+                            size:bytes.byteLength,hash:[...new Uint8Array(digest)].map(n=>n.toString(16).padStart(2,'0')).join('')};
+                    }""")
+                    assert blob["status"]==200 and blob["size"]>0 and blob["type"]==("application/zip" if name.endswith(".zip") else fmt),blob
+                    print("Click download:",fmt,name,blob["type"],blob["size"],flush=True)
                     async with page.expect_download() as ev:
-                        await saves.nth(i).click()
+                        await link.click()
                     dl=await ev.value
-                    data[dl.suggested_filename]=Path(await dl.path()).read_bytes()
+                    assert dl.suggested_filename==name,(name,dl.suggested_filename)
+                    contents=Path(await dl.path()).read_bytes()
+                    assert len(contents)==blob["size"] and hashlib.sha256(contents).hexdigest()==blob["hash"],name
+                    print("Verified download:",name,flush=True)
+                    data[name]=contents
                 zipped = ZipFile(io.BytesIO(data.pop("galaxy-images.zip")))
                 assert set(data)=={f"same.{ext}",f"same (2).{ext}",f"data.{ext}"}==set(zipped.namelist())
                 assert all(zipped.read(n)==b for n,b in data.items())
