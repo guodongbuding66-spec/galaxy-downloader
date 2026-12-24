@@ -118,7 +118,8 @@ def _build_original_images_strip(window, engine_module) -> None:
 
     head = tk.Frame(strip, bg=ui.PANEL_2)
     head.pack(fill="x")
-    ui._label(head, "网页原图 / 商品图集", size="body_sm", weight="bold", bg=ui.PANEL_2).pack(side="left", anchor="w")
+    heading = ui._label(head, "网页原图 / 商品图集", size="body_sm", weight="bold", bg=ui.PANEL_2)
+    heading.pack(side="left", anchor="w")
     actions = tk.Frame(head, bg=ui.PANEL_2)
     actions.pack(side="right", anchor="e")
 
@@ -129,6 +130,24 @@ def _build_original_images_strip(window, engine_module) -> None:
         kind="secondary",
     )
     window._original_images_button.pack(side="right")
+
+    stacked = None
+    def reflow_heading(event=None):
+        nonlocal stacked
+        compact = head.winfo_width() < heading.winfo_reqwidth() + actions.winfo_reqwidth() + 8
+        if compact == stacked:
+            return
+        stacked = compact
+        heading.pack_forget()
+        actions.pack_forget()
+        if compact:
+            heading.pack(fill="x", anchor="w")
+            actions.pack(fill="x", anchor="e", pady=(4, 0))
+        else:
+            actions.pack(side="right", anchor="e")
+            heading.pack(side="left", fill="x", expand=True, anchor="w")
+    head.bind("<Configure>", reflow_heading, add="+")
+    head.after_idle(reflow_heading)
 
     ui._label(
         strip,
@@ -330,8 +349,6 @@ def _stabilize_queue_header_controls(window) -> None:
         kind="ghost",
         compact=True,
     )
-    window._history_button.pack(side="left")
-
     if transcript is not None:
         window._transcript_button = ui.ActionButton(
             secondary,
@@ -340,7 +357,6 @@ def _stabilize_queue_header_controls(window) -> None:
             kind="ghost",
             compact=True,
         )
-        window._transcript_button.pack(side="left", padx=(6, 0))
 
     def clear_queue() -> None:
         clear_fn = getattr(window, "clear_queued_jobs", None)
@@ -354,7 +370,37 @@ def _stabilize_queue_header_controls(window) -> None:
         kind="ghost",
         compact=True,
     )
-    window._queue_clear_button.pack(side="right")
+    toolbar_buttons = [window._history_button]
+    if transcript is not None:
+        toolbar_buttons.append(window._transcript_button)
+    toolbar_buttons.append(window._queue_clear_button)
+    stacked = None
+
+    def reflow_toolbar(event=None):
+        nonlocal stacked
+        width = secondary.winfo_width()
+        required = sum(button.winfo_reqwidth() for button in toolbar_buttons) + 6 * (len(toolbar_buttons) - 1)
+        compact = len(toolbar_buttons) == 3 and width < required
+        if compact == stacked:
+            return
+        stacked = compact
+        for button in toolbar_buttons:
+            button.grid_forget()
+        for col in range(3):
+            secondary.grid_columnconfigure(col, weight=0)
+        if compact:
+            secondary.grid_columnconfigure(0, weight=1)
+            secondary.grid_columnconfigure(1, weight=1)
+            toolbar_buttons[0].grid(row=0, column=0, sticky="ew", padx=(0, 3))
+            toolbar_buttons[2].grid(row=0, column=1, sticky="ew", padx=(3, 0))
+            toolbar_buttons[1].grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        else:
+            for col, button in enumerate(toolbar_buttons):
+                secondary.grid_columnconfigure(col, weight=1)
+                button.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 6, 0))
+
+    secondary.bind("<Configure>", reflow_toolbar, add="+")
+    secondary.after_idle(reflow_toolbar)
     if not getattr(window, "pending_jobs", []):
         window._queue_clear_button.state(["disabled"])
 

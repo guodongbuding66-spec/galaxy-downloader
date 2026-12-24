@@ -26,13 +26,17 @@ def _render_bandwidth_control(window, engine_module) -> None:
     text = tk.Frame(row, bg=ui.PANEL_2)
     text.pack(side="left", fill="x", expand=True)
     ui._label(text, "带宽限制", size=8, weight="bold", bg=ui.PANEL_2).pack(anchor="w")
-    ui._label(
+    description = ui._label(
         text,
         "单位 KiB/s；0 表示不限速。仅限制媒体下载，不影响解析和本机处理。",
         size=7,
         color=ui.SUBTLE,
         bg=ui.PANEL_2,
-    ).pack(anchor="w", pady=(2, 0))
+        wraplength=320,
+        justify="left",
+    )
+    description.pack(anchor="w", pady=(2, 0))
+    text.bind("<Configure>", lambda event: description.configure(wraplength=max(1, event.width)), add="+")
 
     variable = tk.StringVar(value=str(load_bandwidth_preference(engine_module)))
     window._bandwidth_limit_var = variable
@@ -51,7 +55,7 @@ def _render_bandwidth_control(window, engine_module) -> None:
         highlightcolor=ui.ACCENT,
         justify="right",
     )
-    entry.pack(side="right", padx=(10, 0))
+    entry.pack(side="right", padx=(10, 0), before=text)
 
     status = tk.StringVar(value="不限速" if load_bandwidth_preference(engine_module) == 0 else "已启用")
     window._bandwidth_status_var = status
