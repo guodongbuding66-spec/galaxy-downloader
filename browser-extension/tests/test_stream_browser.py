@@ -22,7 +22,7 @@ def make_samples(root: Path):
         directory.mkdir()
         command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=15",
-                   "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
+                   "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
                    "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "15",
                    "-sc_threshold", "0", "-c:a", "aac"]
         if name in ("ts", "fmp4"):
@@ -37,6 +37,19 @@ def make_samples(root: Path):
 
 
 class Handler(SimpleHTTPRequestHandler):
+    # The system MIME database often interprets ".ts" as a Qt Linguist
+    # translation (text/vnd.trolltech.linguist). Our fixture files are actual
+    # FFmpeg-generated MPEG transport segments, not text. Declare their media
+    # type at the source; do not weaken collectStream's response validation.
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".ts": "video/mp2t",
+        ".mp4": "video/mp4",
+        ".m4s": "video/iso.segment",
+        ".m3u8": "application/vnd.apple.mpegurl",
+        ".mpd": "application/dash+xml",
+    }
+
     def log_message(self, *args):
         pass
 
@@ -71,6 +84,7 @@ def main():
                     page.goto(f"chrome-extension://{extension_id}/options.html")
                     expect(page.locator("#media-run")).to_be_enabled(timeout=30000)
                     for name, manifest in (("ts", "index.m3u8"), ("fmp4", "index.m3u8"), ("dash", "index.mpd"), ("dash-template", "index.mpd")):
+                        print(f"Testing actual clear stream fixture: {name}", flush=True)
                         # Execute the actual extension-packaged media path, including its
                         # FFmpeg worker and WASM. Save exact output via base64 transfer
                         # rather than interacting with platform file chooser dialogs.
