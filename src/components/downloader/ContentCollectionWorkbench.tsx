@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAppLocale } from '@/i18n/client'
 import { collectionLabels } from '@/lib/collection-labels'
-import { CollectionSnapshotCompare } from './CollectionSnapshotCompare'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { requestUnifiedParse, UnifiedParseReloadError } from '@/lib/unified-parse'
@@ -130,7 +129,7 @@ export function ContentCollectionWorkbench() {
     }catch(error){if(active.current===task)setMessage(controller.signal.aborted?copy.archiveStopped:String(error))}
     finally{if(active.current===task&&controller.signal.aborted)setMessage(copy.archiveStopped);end(task)}
   }
-  return <><details className="rounded-lg border bg-card">
+  return <details className="rounded-lg border bg-card">
     <summary className="cursor-pointer px-3 py-3 text-sm font-medium">{copy.heading}</summary>
     <div className="space-y-3 border-t p-3">
       <label className="block text-xs font-medium" htmlFor="collection-links">{copy.links}</label>
@@ -151,5 +150,5 @@ export function ContentCollectionWorkbench() {
       <p role="status" aria-live="polite" className="text-xs">{message}</p>
       <div className="max-h-80 overflow-auto divide-y">{rows.map(row=><div key={row.url} data-collection-row data-status={row.data?'success':'failed'} className="py-2 text-xs"><p className="font-medium break-all">{row.data?.title || row.url}</p>{row.data?.textScope&&<p className="text-muted-foreground">{row.data.textScope==='body'?copy.documentBodyScope:copy.documentSummaryScope}</p>}<p className="break-words text-muted-foreground whitespace-pre-wrap line-clamp-3">{row.data ? collectionText(row.data) || copy.noCaption : row.error}</p>{row.data && <p>{imageSources(row.data).length} {copy.images}</p>}</div>)}</div>
     </div>
-  </details><CollectionSnapshotCompare /></>
+  </details>
 }

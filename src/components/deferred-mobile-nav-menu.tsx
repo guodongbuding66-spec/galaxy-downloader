@@ -21,14 +21,12 @@ export function DeferredMobileNavMenu() {
 
     return (
         <Button
-            data-mobile-nav-trigger
             variant="ghost"
             size="icon"
-            className="h-10 w-10"
             onClick={() => setMounted(true)}
             aria-label={dict.page.openMenuLabel}
         >
-            <Menu className="h-4 w-4" aria-hidden="true" />
+            <Menu className="h-5 w-5" />
         </Button>
     )
 }

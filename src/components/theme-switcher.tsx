@@ -1,6 +1,7 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import { useTheme } from 'next-themes'
 import { Button } from '@/components/ui/button'
 import { Check, ChevronDown, Laptop, Moon, Sun } from 'lucide-react'
@@ -13,6 +14,16 @@ interface ThemeSwitcherProps {
 }
 
 type ThemeOption = 'light' | 'dark' | 'system'
+type DropdownPlacement = 'top' | 'bottom'
+
+interface DropdownPosition {
+    top: number
+    left: number
+    width: number
+    maxHeight: number
+    placement: DropdownPlacement
+}
+
 const THEME_LABELS = {
     zh: {
         title: '主题',
@@ -85,30 +96,93 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
     const containerRef = useRef<HTMLDivElement>(null)
     const triggerRef = useRef<HTMLButtonElement>(null)
     const dropdownRef = useRef<HTMLDivElement>(null)
-    const menuId = useId()
+    const [dropdownPosition, setDropdownPosition] = useState<DropdownPosition | null>(null)
     const { theme, setTheme } = useTheme()
     const currentTheme = normalizeTheme(mounted ? theme : 'system')
-    const options: ThemeOption[] = ['light', 'dark', 'system']
+
+    const updateDropdownPosition = useCallback(() => {
+        const trigger = triggerRef.current
+        if (!trigger) return
+
+        const rect = trigger.getBoundingClientRect()
+        const viewportPadding = 8
+        const gap = 6
+        const estimatedHeight = dropdownRef.current?.offsetHeight ?? 180
+        const maxWidth = Math.max(120, window.innerWidth - viewportPadding * 2)
+        const preferredWidth = fullWidth ? rect.width : Math.max(168, rect.width)
+        const width = Math.min(preferredWidth, maxWidth)
+        const left = Math.min(
+            Math.max(viewportPadding, rect.right - width),
+            window.innerWidth - viewportPadding - width,
+        )
+
+        const spaceBelow = window.innerHeight - rect.bottom - gap - viewportPadding
+        const spaceAbove = rect.top - gap - viewportPadding
+        const placement: DropdownPlacement =
+            spaceBelow < estimatedHeight && spaceAbove > spaceBelow ? 'top' : 'bottom'
+
+        const maxHeight =
+            placement === 'bottom'
+                ? Math.max(120, spaceBelow)
+                : Math.max(120, spaceAbove)
+
+        setDropdownPosition({
+            top: placement === 'bottom' ? rect.bottom + gap : rect.top - gap,
+            left,
+            width,
+            maxHeight,
+            placement,
+        })
+    }, [fullWidth])
 
     useEffect(() => {
-        if (!isOpen || fullWidth) return
-        dropdownRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true })
-        function handleClickOutside(event: PointerEvent) {
-            if (!containerRef.current?.contains(event.target as Node)) setIsOpen(false)
+        function handleClickOutside(event: MouseEvent) {
+            const target = event.target as Node
+            const clickedInsideContainer = containerRef.current?.contains(target)
+            const clickedInsideDropdown = dropdownRef.current?.contains(target)
+
+            if (!clickedInsideContainer && !clickedInsideDropdown) {
+                setIsOpen(false)
+            }
         }
-        const desktop = window.matchMedia('(min-width: 768px)')
-        function handleMobileBreakpoint() {
-            if (desktop.matches) return
-            setIsOpen(false)
-            document.querySelector<HTMLButtonElement>('header [data-mobile-nav-trigger]')?.focus()
+
+        if (isOpen) {
+            document.addEventListener('mousedown', handleClickOutside)
+            return () => document.removeEventListener('mousedown', handleClickOutside)
         }
-        document.addEventListener('pointerdown', handleClickOutside)
-        desktop.addEventListener('change', handleMobileBreakpoint)
+    }, [isOpen])
+
+    useEffect(() => {
+        function handleEscapeKey(event: KeyboardEvent) {
+            if (event.key === 'Escape') {
+                setIsOpen(false)
+                triggerRef.current?.focus()
+            }
+        }
+
+        if (isOpen) {
+            document.addEventListener('keydown', handleEscapeKey)
+            return () => document.removeEventListener('keydown', handleEscapeKey)
+        }
+    }, [isOpen])
+
+    useEffect(() => {
+        if (!isOpen) {
+            return
+        }
+
+        updateDropdownPosition()
+        const raf = requestAnimationFrame(updateDropdownPosition)
+
+        window.addEventListener('resize', updateDropdownPosition)
+        window.addEventListener('scroll', updateDropdownPosition, true)
+
         return () => {
-            document.removeEventListener('pointerdown', handleClickOutside)
-            desktop.removeEventListener('change', handleMobileBreakpoint)
+            cancelAnimationFrame(raf)
+            window.removeEventListener('resize', updateDropdownPosition)
+            window.removeEventListener('scroll', updateDropdownPosition, true)
         }
-    }, [isOpen, fullWidth])
+    }, [isOpen, updateDropdownPosition])
 
     const optionLabels: Record<ThemeOption, string> = {
         light: labels.light,
@@ -117,31 +191,22 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
     }
 
     const triggerLabel = optionLabels[currentTheme]
-    // A native select inside the mobile dialog avoids placing a second menu
-    // outside the modal's focus scope, where Radix makes it inert.
-    if (fullWidth) return (
-        <label className="flex min-h-10 w-full min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg px-2 text-sm">
-            <span className="flex items-center gap-2"><ThemeIcon theme={currentTheme} />{labels.title}</span>
-            <select
-                disabled={!mounted}
-                value={currentTheme}
-                onChange={event => setTheme(normalizeTheme(event.currentTarget.value))}
-                className="min-h-10 min-w-0 max-w-full rounded-md border border-border bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
-            >
-                {options.map(option => <option key={option} value={option}>{optionLabels[option]}</option>)}
-            </select>
-        </label>
-    )
-
-    const dropdown = isOpen ? (
+    const dropdown = isOpen && dropdownPosition ? (
         <div
             ref={dropdownRef}
-            id={menuId}
-            className="absolute end-0 top-full z-[70] mt-1 max-h-[calc(100dvh-4rem)] w-44 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-xl border border-border bg-background p-1 shadow-lg"
+            className="z-[70] overflow-y-auto rounded-xl border border-border bg-background p-1 shadow-lg"
             role="menu"
             aria-label={labels.title}
+            style={{
+                position: 'fixed',
+                top: `${dropdownPosition.top}px`,
+                left: `${dropdownPosition.left}px`,
+                width: `${dropdownPosition.width}px`,
+                maxHeight: `${dropdownPosition.maxHeight}px`,
+                transform: dropdownPosition.placement === 'top' ? 'translateY(-100%)' : undefined,
+            }}
         >
-            {options.map((option) => {
+            {(['light', 'dark', 'system'] as ThemeOption[]).map((option) => {
                 const selected = option === currentTheme
                 return (
                     <button
@@ -149,7 +214,6 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
                         type="button"
                         role="menuitemradio"
                         aria-checked={selected}
-                        tabIndex={-1}
                         onClick={() => {
                             setTheme(option)
                             setIsOpen(false)
@@ -171,51 +235,19 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
     ) : null
 
     return (
-        <div className="relative" ref={containerRef}
-            onBlur={event => {
-                if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setIsOpen(false)
-            }}
-            onKeyDown={event => {
-                if (!isOpen) {
-                    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                        event.preventDefault()
-                        setIsOpen(true)
-                    }
-                    return
-                }
-                if (event.key === 'Escape') {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    setIsOpen(false)
-                    triggerRef.current?.focus()
-                    return
-                }
-                if (event.key === 'Tab') {
-                    triggerRef.current?.focus()
-                    setIsOpen(false)
-                    return
-                }
-                const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
-                const index = items.indexOf(document.activeElement as HTMLButtonElement)
-                const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-                    : event.key === 'ArrowDown' ? (index + 1) % items.length
-                    : event.key === 'ArrowUp' ? (index - 1 + items.length) % items.length : -1
-                if (next >= 0) { event.preventDefault(); items[next]?.focus() }
-            }}>
+        <div className={cn('relative', fullWidth && 'w-full')} ref={containerRef}>
             <Button
                 ref={triggerRef}
-                data-theme-trigger
-                type="button"
                 variant="ghost"
                 size={compact ? 'icon' : 'sm'}
                 onClick={() => setIsOpen((open) => !open)}
                 className={cn(
                     'flex min-h-10 items-center gap-2 text-sm',
                     compact && 'h-10 w-10 p-0',
+                    fullWidth && 'w-full justify-between',
                 )}
                 aria-label={`${labels.title}: ${triggerLabel}`}
                 aria-haspopup="menu"
-                aria-controls={isOpen ? menuId : undefined}
                 aria-expanded={isOpen}
             >
                 <ThemeIcon theme={currentTheme} />
@@ -232,7 +264,7 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
                 )}
             </Button>
 
-            {dropdown}
+            {dropdown ? createPortal(dropdown, document.body) : null}
         </div>
     )
 }

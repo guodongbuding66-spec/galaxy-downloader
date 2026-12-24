@@ -1,14 +1,13 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import Image from 'next/image'
 import { usePathname } from 'next/navigation'
-import { Box, ExternalLink, HardDriveDownload, Menu, X } from 'lucide-react'
+import { Box, ExternalLink, HardDriveDownload, Menu } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
     Dialog,
     DialogContent,
-    DialogClose,
     DialogHeader,
     DialogTitle,
     DialogTrigger,
@@ -26,13 +25,13 @@ interface MobileNavMenuProps {
     defaultOpen?: boolean
 }
 
-const COPY: Record<string, { engine: string; other: string; settings: string; close: string }> = {
-    zh: { engine: '下载 Galaxy Local Engine', other: '其他工具', settings: '设置', close: '关闭菜单' },
-    'zh-tw': { engine: '下載 Galaxy Local Engine', other: '其他工具', settings: '設定', close: '關閉選單' },
-    en: { engine: 'Download Galaxy Local Engine', other: 'More tools', settings: 'Settings', close: 'Close menu' },
-    ja: { engine: 'Galaxy Local Engine をダウンロード', other: 'その他のツール', settings: '設定', close: 'メニューを閉じる' },
-    es: { engine: 'Descargar Galaxy Local Engine', other: 'Más herramientas', settings: 'Ajustes', close: 'Cerrar menú' },
-    ru: { engine: 'Скачать Galaxy Local Engine', other: 'Другие инструменты', settings: 'Настройки', close: 'Закрыть меню' },
+const COPY: Record<string, { engine: string; other: string; settings: string }> = {
+    zh: { engine: '下载 Galaxy Local Engine', other: '其他工具', settings: '设置' },
+    'zh-tw': { engine: '下載 Galaxy Local Engine', other: '其他工具', settings: '設定' },
+    en: { engine: 'Download Galaxy Local Engine', other: 'More tools', settings: 'Settings' },
+    ja: { engine: 'Galaxy Local Engine をダウンロード', other: 'その他のツール', settings: '設定' },
+    es: { engine: 'Descargar Galaxy Local Engine', other: 'Más herramientas', settings: 'Ajustes' },
+    ru: { engine: 'Скачать Galaxy Local Engine', other: 'Другие инструменты', settings: 'Настройки' },
 }
 
 export function MobileNavMenu({ defaultOpen = false }: MobileNavMenuProps) {
@@ -45,45 +44,19 @@ export function MobileNavMenu({ defaultOpen = false }: MobileNavMenuProps) {
     const copy = COPY[locale] || COPY.en
     const [open, setOpen] = useState(defaultOpen)
 
-    // Dialog content is a portal, so hiding the mobile trigger at the desktop
-    // breakpoint does not hide its modal backdrop or release its focus trap.
-    useEffect(() => {
-        const desktop = window.matchMedia('(min-width: 768px)')
-        const closeAtDesktop = () => { if (desktop.matches) setOpen(false) }
-        closeAtDesktop()
-        desktop.addEventListener('change', closeAtDesktop)
-        return () => desktop.removeEventListener('change', closeAtDesktop)
-    }, [])
-
     return (
         <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-                <Button data-mobile-nav-trigger variant="ghost" size="icon" className="h-10 w-10" aria-label={dict.page.openMenuLabel}>
+                <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={dict.page.openMenuLabel}>
                     <Menu className="h-4 w-4" aria-hidden="true" />
                 </Button>
             </DialogTrigger>
             <DialogContent
                 showCloseButton={false}
-                aria-describedby={undefined}
-                onEscapeKeyDown={event => {
-                    // The language menu owns Escape while focus is inside it;
-                    // close that menu rather than dismissing both levels.
-                    if (event.target instanceof Element && event.target.closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]')) event.preventDefault()
-                }}
-                onCloseAutoFocus={event => {
-                    if (!window.matchMedia('(min-width: 768px)').matches) return
-                    event.preventDefault()
-                    document.querySelector<HTMLButtonElement>('header [data-theme-trigger]')?.focus()
-                }}
                 className="bottom-3 left-1/2 top-auto w-[calc(100%-1.5rem)] max-w-sm max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain -translate-x-1/2 translate-y-0 gap-2 rounded-md p-3"
             >
-                <DialogHeader className="flex flex-row items-center justify-between gap-2">
+                <DialogHeader className="sr-only">
                     <DialogTitle>{dict.page.openMenuLabel}</DialogTitle>
-                    <DialogClose asChild>
-                        <Button type="button" variant="ghost" size="icon" className="h-10 w-10 shrink-0" aria-label={copy.close}>
-                            <X aria-hidden="true" />
-                        </Button>
-                    </DialogClose>
                 </DialogHeader>
 
                 <Button size="sm" className="h-9 w-full justify-start" asChild>
