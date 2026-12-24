@@ -392,11 +392,11 @@ function ImageNoteGridContent({
                             </div>
 
                             {!isLoading && (
-                                <div className="absolute bottom-1.5 end-1.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                                <div className="absolute bottom-1.5 end-1.5">
                                     <Button
                                         size="icon"
                                         variant="secondary"
-                                        className="h-8 w-8 rounded-md bg-background/90 backdrop-blur-sm"
+                                        className="h-11 w-11 rounded-md bg-background/95 backdrop-blur-sm"
                                         onClick={() => void handleDownload(index, imageUrl)}
                                         aria-label={singleImageMode ? dict.result.downloadCover : dict.result.downloadImage}
                                     >

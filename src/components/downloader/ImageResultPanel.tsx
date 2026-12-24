@@ -71,7 +71,7 @@ export function ImageResultPanel({
                 />
 
                 <SubtitleExportPanel key={result.url} tracks={result.subtitles} title={result.title} />
-                {displayImages.length > 0 ? <ImageSourceNotice /> : null}
+                {displayImages.length > 0 ? <ImageSourceNotice catalogRendition={result.imageRendition === 'catalog'} /> : null}
                 {displayImages.length > 1 ? (
                     <ImageArchiveActions
                         images={downloadImages}

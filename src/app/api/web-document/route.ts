@@ -5,6 +5,7 @@ import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { declaredDirectMediaType, hasKnownMediaPath, MAX_MEDIA_BYTES, normalizedContentType, type DirectMediaType } from '@/lib/direct-media-file'
 import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
+import { isPublicPhotoItemRoute, publicPhotoSource, resolvePublicPhoto } from '@/lib/public-photo-catalog'
 import { declaredRasterType, hasKnownRasterPath, MAX_RASTER_BYTES, RASTER_ACCEPT, RASTER_PROBE_LIMITS, RASTER_SNIFF_BYTES, rasterExtension, rasterTypeFromPath, sniffRasterType } from '@/lib/raster-image-file'
 import { declaredContentLength, limitReadableStream, sniffPrefixAndLimitStream } from '@/lib/stream-byte-limit'
 import { pinterestPinId, isPinterestSource } from '@/lib/pinterest-pin'
@@ -314,6 +315,14 @@ export async function GET(request: NextRequest) {
     }
 
     try {
+        const photoSource = publicPhotoSource(parsed)
+        if (photoSource) {
+            const result = await resolvePublicPhoto(photoSource, sourceUrl, request.signal)
+            return noStoreJson(result, result.status || 200)
+        }
+        if (isPublicPhotoItemRoute(parsed)) {
+            return noStoreJson({ success:false, status:400, code:'BAD_REQUEST', error:'Invalid catalog item URL', url:sourceUrl },400)
+        }
         const resource = await fetchResource(parsed, request.signal, !directOnly)
         if (resource.kind === 'media') return noStoreJson(directMediaResult(sourceUrl, resource))
         if (resource.kind === 'image') return noStoreJson(directImageResult(sourceUrl, resource))

@@ -118,7 +118,7 @@ export function LocalImageConverter() {
         <p className="text-xs text-muted-foreground">{c.limits}</p>
         <div className="grid min-w-0 gap-4 rounded-lg border bg-card p-4">
             <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" multiple disabled={!ready || busy} onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
+                <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp" multiple disabled={!ready || busy} onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
             </label>
             {files.length > 0 && <ul className="list-inside list-disc text-xs text-muted-foreground">{files.map((f,i)=><li className="break-all" key={i}>{f.name}</li>)}</ul>}
             <label className="grid gap-1 text-sm font-medium">{c.format}
@@ -133,7 +133,7 @@ export function LocalImageConverter() {
                 <p id="image-size-hint" className="text-xs text-muted-foreground">{c.sizeHint}</p>
                 {maximumSide === undefined && <p id="image-size-error" role="alert" className="text-sm text-destructive">{c.sizeError}</p>}
             </div>
-            {format === 'image/png' ? <p className="text-sm text-muted-foreground">{c.lossless}</p> : <div className="grid min-w-0 gap-2">
+            {format === 'image/png' || format === 'image/bmp' ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
                 <label className="flex flex-wrap justify-between gap-2 text-sm font-medium" htmlFor="image-quality">{c.quality}<span aria-hidden="true">{quality}%</span></label>
                 <input id="image-quality" type="range" className="w-full min-w-0 accent-primary" min={1} max={100} step={1}
                     disabled={!ready || busy} value={quality} aria-valuetext={quality+'%'} aria-describedby="image-quality-hint"
