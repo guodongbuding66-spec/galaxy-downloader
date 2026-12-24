@@ -46,14 +46,14 @@ describe('proxy-image original image behavior', () => {
         expect(calls[0]!.headers.get('referer')).toBe('https://mp.weixin.qq.com/')
     })
 
-    it('falls back to the exact parsed URL when the original candidate is rejected', async () => {
+    it('falls back to the exact parsed URL when the original candidate does not exist', async () => {
         const requestedUrls: string[] = []
         const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
             const value = String(input)
             requestedUrls.push(value)
             if (new URL(value).pathname.endsWith('/0')) {
                 return new Response('blocked', {
-                    status: 403,
+                    status: 404,
                     headers: { 'Content-Type': 'text/plain' },
                 })
             }
@@ -89,4 +89,47 @@ describe('proxy-image original image behavior', () => {
         expect(response.status).toBe(413)
         await expect(response.json()).resolves.toEqual({ error: 'Image exceeds 32 MiB proxy limit' })
     })
+})
+
+it.each([401,403,429] as const)('preserves upstream HTTP %s and never probes alternate renditions',async status=>{
+    const fetchMock=vi.fn(async()=>new Response('untrusted upstream content',{status,headers:{'Retry-After':'45'}}))
+    vi.stubGlobal('fetch',fetchMock)
+    const response=await GET(new NextRequest('https://galaxy.example/api/proxy-image?'+new URLSearchParams({url:WECHAT_IMAGE,mode:'download'})))
+    expect(response.status).toBe(status)
+    const data=await response.json()
+    expect(data.code).toBe(status===401?'AUTH_REQUIRED':status===403?'ACCESS_DENIED':'RATE_LIMITED')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('retry-after')).toBe(status===429?'45':null)
+    expect(JSON.stringify(data)).not.toContain('untrusted upstream')
+    expect(fetchMock).toHaveBeenCalledOnce()
+})
+it('reports a bounded timeout without attempting a second rendition',async()=>{
+    vi.useFakeTimers()
+    try{
+        const fetchMock=vi.fn(async (_url:unknown,init?:RequestInit)=>new Promise<Response>((_,reject)=>{
+            init?.signal?.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true})
+        }))
+        vi.stubGlobal('fetch',fetchMock)
+        const pending=GET(new NextRequest('https://galaxy.example/api/proxy-image?'+new URLSearchParams({url:WECHAT_IMAGE,mode:'download'})))
+        await vi.advanceTimersByTimeAsync(15001)
+        const response=await pending
+        expect(response.status).toBe(504)
+        expect(fetchMock).toHaveBeenCalledOnce()
+    }finally{vi.useRealTimers()}
+})
+it('header timer does not abort an accepted slow response body',async()=>{
+    vi.useFakeTimers()
+    try{
+        let requestSignal:AbortSignal|null|undefined
+        const fetchMock=vi.fn(async (_url:unknown,init?:RequestInit)=>{
+            requestSignal=init?.signal
+            return new Response(new Uint8Array([0xff,0xd8,0xff,0xd9]),{headers:{'content-type':'image/jpeg'}})
+        })
+        vi.stubGlobal('fetch',fetchMock)
+        const response=await GET(new NextRequest('https://galaxy.example/api/proxy-image?'+new URLSearchParams({url:WECHAT_IMAGE,mode:'download'})))
+        expect(response.status).toBe(200)
+        await vi.advanceTimersByTimeAsync(16000)
+        expect(requestSignal?.aborted).toBe(false)
+        expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0xff,0xd8,0xff,0xd9]))
+    }finally{vi.useRealTimers()}
 })

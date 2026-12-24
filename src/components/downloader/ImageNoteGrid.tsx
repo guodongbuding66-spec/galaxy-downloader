@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Download, Loader2, Package } from 'lucide-react';
 import Image from 'next/image';
 
@@ -7,7 +7,7 @@ import { useDictionary } from '@/i18n/client';
 import { toast } from '@/lib/deferred-toast';
 import { buildDocumentArchiveMarkdown, type ArchiveImageFile } from '@/lib/document-archive';
 import { LOCAL_ENGINE_REQUIRED_VERSION } from '@/lib/local-engine';
-import { submitLocalImageDownload } from '@/lib/local-image-engine';
+import { canUseWebImageFallback, localImageSubmissionError, submitLocalImageDownload } from '@/lib/local-image-engine';
 import { sanitizeFilename } from '@/lib/utils';
 import { repairSharedImageEntry } from '@/lib/image-download-source';
 
@@ -17,6 +17,7 @@ import {
     fetchImageBlobCandidates,
     exactRasterLimitMessage,
     ImageRelayLimitError,
+    ImageAccessError,
     prepareImageDownloadBlob,
     replaceTemplate,
     resolveImageDownloadSrc,
@@ -146,6 +147,9 @@ function ImageNoteGridContent({
     const dict = useDictionary();
     const [imageStates, setImageStates] = useState<ImageLoadState[]>(() => createInitialImageStates(images, sourceUrl));
     const [isPackaging, setIsPackaging] = useState(false);
+    const [savingIndex, setSavingIndex] = useState<number | null>(null);
+    const [saveMessage, setSaveMessage] = useState('');
+    const saveBusy = useRef(false);
     const [packagingProgress, setPackagingProgress] = useState(0);
 
     const updateImageState = (index: number, updater: (state: ImageLoadState) => ImageLoadState) => {
@@ -199,26 +203,30 @@ function ImageNoteGridContent({
     };
 
     const handleDownload = async (index: number, originalUrl: string) => {
-        const local = exactRasterType ? { available: false, accepted: false, busy: false, message: undefined } : await submitLocalImageDownload({
-            images: [downloadImages?.[index] || originalUrl],
-            title: `${sanitizeFilename(title)}-${singleImageMode ? 'cover' : index + 1}`,
-            sourceUrl,
-            package: false,
-        });
-        if (local.accepted) {
-            toast.success('Galaxy Local Engine', {
-                description: dict.result.downloadImage,
-            });
-            return;
-        }
-        if (local.available && local.busy) {
-            toast.error('Galaxy Local Engine', {
-                description: local.message || dict.errors.downloadError,
-            });
-            return;
-        }
-
+        if (saveBusy.current) return;
+        saveBusy.current = true;
+        setSavingIndex(index);
+        setSaveMessage('');
         try {
+            const local = exactRasterType ? { outcome: 'unavailable' as const, available: false, accepted: false, busy: false } : await submitLocalImageDownload({
+                images: [downloadImages?.[index] || originalUrl],
+                title: `${sanitizeFilename(title)}-${singleImageMode ? 'cover' : index + 1}`,
+                sourceUrl,
+                package: false,
+            });
+            if (local.accepted) {
+                toast.success('Galaxy Local Engine', {
+                    description: dict.result.downloadImage,
+                });
+                return;
+            }
+            if (!canUseWebImageFallback(local)) {
+                const message = localImageSubmissionError(local, dict.errors);
+                setSaveMessage(message);
+                toast.error('Galaxy Local Engine', { description: message });
+                return;
+            }
+
             const { blob } = await fetchImageBlobCandidates(downloadCandidates(index, originalUrl));
             const prepared = await prepareImageDownloadBlob(blob, originalUrl, exactRasterType);
             const filenameSuffix = singleImageMode ? 'cover' : String(index + 1);
@@ -228,20 +236,33 @@ function ImageNoteGridContent({
             );
         } catch (error) {
             console.error(`Failed to download image ${index}:`, error);
-            if (error instanceof ImageRelayLimitError) {
-                toast.error(exactRasterType ? dict.errors.downloadFailed : LOCAL_ENGINE_LABEL, { description: exactRasterType ? exactRasterLimitMessage(pageLanguage()) : oversizedImageMessage() });
+            if (error instanceof ImageAccessError) {
+                setSaveMessage(dict.errors.api[error.status === 429 ? 'RATE_LIMITED' : error.status === 401 ? 'AUTH_REQUIRED' : 'ACCESS_DENIED']);
                 return;
             }
+            if (error instanceof ImageRelayLimitError) {
+                const message = exactRasterType ? exactRasterLimitMessage(pageLanguage()) : oversizedImageMessage();
+                setSaveMessage(message);
+                toast.error(exactRasterType ? dict.errors.downloadFailed : LOCAL_ENGINE_LABEL, { description: message });
+                return;
+            }
+            setSaveMessage(dict.errors.downloadError);
             toast.error(dict.errors.downloadError);
+        } finally {
+            saveBusy.current = false;
+            setSavingIndex(null);
         }
     };
 
     const handlePackageDownload = async () => {
+        if (saveBusy.current) return;
+        saveBusy.current = true;
+        setSaveMessage('');
         setIsPackaging(true);
         setPackagingProgress(0);
 
         try {
-            const local = exactRasterType ? { available: false, accepted: false, busy: false, message: undefined } : await submitLocalImageDownload({
+            const local = exactRasterType ? { outcome: 'unavailable' as const, available: false, accepted: false, busy: false } : await submitLocalImageDownload({
                 images: images.map((url,index)=>downloadImages?.[index] || url),
                 title: sanitizeFilename(title),
                 sourceUrl,
@@ -257,22 +278,23 @@ function ImageNoteGridContent({
                 });
                 return;
             }
-            if (local.available && local.busy) {
-                toast.error('Galaxy Local Engine', {
-                    description: local.message || dict.errors.packageFailed,
-                });
+            if (!canUseWebImageFallback(local)) {
+                const message = localImageSubmissionError(local, dict.errors);
+                setSaveMessage(message);
+                toast.error('Galaxy Local Engine', { description: message });
                 return;
             }
             if (images.length > LOCAL_ENGINE_BATCH_THRESHOLD) {
-                toast.error(LOCAL_ENGINE_LABEL, {
-                    description: largeBatchMessage(images.length),
-                });
+                const message = largeBatchMessage(images.length);
+                setSaveMessage(message);
+                toast.error(LOCAL_ENGINE_LABEL, { description: message });
                 return;
             }
 
             const { default: JSZip } = await import('jszip');
             const zip = new JSZip();
             let successCount = 0;
+            const failedIndices: number[] = [];
             const archiveImages: ArchiveImageFile[] = [];
             const safeTitle = sanitizeFilename(title);
 
@@ -286,17 +308,25 @@ function ImageNoteGridContent({
                     archiveImages.push({ sourceUrl: originalUrl, filename });
                     successCount++;
                 } catch (error) {
-                    if (error instanceof ImageRelayLimitError) throw error;
+                    if (error instanceof ImageRelayLimitError || error instanceof ImageAccessError) throw error;
+                    failedIndices.push(index + 1);
                     console.error(`Failed to add image ${index} to zip:`, error);
                 }
                 setPackagingProgress(Math.round(((index + 1) / images.length) * 100));
             }
 
             if (successCount === 0) {
+                setSaveMessage(dict.errors.allImagesLoadFailed);
                 toast.error(dict.errors.allImagesLoadFailed);
                 return;
             }
 
+            if (failedIndices.length) {
+                const partialMessage = dict.errors.confirmPartialDownload.replace('{failCount}', String(failedIndices.length)).replace('{successCount}', String(successCount));
+                setSaveMessage(partialMessage);
+                if (!window.confirm(partialMessage)) { setSaveMessage(''); return; }
+                zip.file('galaxy-image-report.json', JSON.stringify({ complete:false, requested:images.length, saved:successCount, failedIndices },null,2));
+            }
             const metadata = { description, markdownContent, author, publishedAt, sourceUrl };
             const text = archiveText(title, metadata);
             if (text) zip.file(`${safeTitle}.txt`, text);
@@ -304,14 +334,23 @@ function ImageNoteGridContent({
 
             const zipBlob = await zip.generateAsync({ type: 'blob' });
             triggerBlobDownload(zipBlob, `${safeTitle}.zip`);
+            if (failedIndices.length) setSaveMessage(dict.result.partialPackageSaved.replace('{successCount}',String(successCount)).replace('{total}',String(images.length)));
         } catch (error) {
             console.error('Failed to package images:', error);
-            if (error instanceof ImageRelayLimitError) {
-                toast.error(exactRasterType ? dict.errors.downloadFailed : LOCAL_ENGINE_LABEL, { description: exactRasterType ? exactRasterLimitMessage(pageLanguage()) : oversizedImageMessage() });
+            if (error instanceof ImageAccessError) {
+                setSaveMessage(dict.errors.api[error.status === 429 ? 'RATE_LIMITED' : error.status === 401 ? 'AUTH_REQUIRED' : 'ACCESS_DENIED']);
                 return;
             }
+            if (error instanceof ImageRelayLimitError) {
+                const message = exactRasterType ? exactRasterLimitMessage(pageLanguage()) : oversizedImageMessage();
+                setSaveMessage(message);
+                toast.error(exactRasterType ? dict.errors.downloadFailed : LOCAL_ENGINE_LABEL, { description: message });
+                return;
+            }
+            setSaveMessage(dict.errors.packageFailed);
             toast.error(dict.errors.packageFailed);
         } finally {
+            saveBusy.current = false;
             setIsPackaging(false);
             setPackagingProgress(0);
         }
@@ -342,7 +381,7 @@ function ImageNoteGridContent({
                     <Button
                         size="xs"
                         variant="outline"
-                        disabled={isPackaging || images.length === 0}
+                        disabled={isPackaging || savingIndex !== null || images.length === 0}
                         onClick={handlePackageDownload}
                         className="shrink-0"
                     >
@@ -352,6 +391,7 @@ function ImageNoteGridContent({
                 </div>
             )}
 
+            {saveMessage ? <p data-image-save-status role="status" aria-live="polite" className="break-words text-xs leading-5 text-muted-foreground">{saveMessage}</p> : null}
             <div className={`${singleImageMode ? 'grid grid-cols-1' : 'grid grid-cols-2'} max-h-[34rem] gap-2 overflow-y-auto pe-0.5`}>
                 {images.map((imageUrl, index) => {
                     const state = imageStates[index];
@@ -397,10 +437,12 @@ function ImageNoteGridContent({
                                         size="icon"
                                         variant="secondary"
                                         className="h-11 w-11 rounded-md bg-background/95 backdrop-blur-sm"
+                                        disabled={savingIndex !== null || isPackaging}
+                                        aria-busy={savingIndex === index}
                                         onClick={() => void handleDownload(index, imageUrl)}
                                         aria-label={singleImageMode ? dict.result.downloadCover : dict.result.downloadImage}
                                     >
-                                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                                        {savingIndex === index ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Download className="h-3.5 w-3.5" aria-hidden="true" />}
                                     </Button>
                                 </div>
                             )}

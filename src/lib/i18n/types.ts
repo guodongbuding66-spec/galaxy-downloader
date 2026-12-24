@@ -47,6 +47,7 @@ export interface ResultDict {
     imageLoadingProgress: string;
     imageAutoLoadedTip: string;
     packagingProgress: string;
+    partialPackageSaved: string;
 }
 
 export interface CommonDict {
@@ -100,6 +101,9 @@ export interface Dictionary {
     errors: {
         emptyUrl: string;
         downloadError: string;
+        localImageAckUnknown: string;
+        localImageSubmissionRejected: string;
+        localImageBusy: string;
         downloadFailed: string;
         getVideoInfoFailed: string;
         clipboardFailed: string;

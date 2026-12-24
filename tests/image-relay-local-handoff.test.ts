@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   fetchImageBlobCandidates,
   ImageRelayLimitError,
+  ImageAccessError,
 } from '@/components/downloader/result-card-utils'
 
 afterEach(() => {
@@ -70,4 +71,14 @@ describe('oversized image relay handoff', () => {
     expect(result.blob.type).toBe('image/jpeg')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
+})
+
+it.each([401,403,429] as const)('does not work around explicit image denial/rate-limit %s using alternate/browser direct URLs',async status=>{
+  const fetchMock=vi.fn(async()=>new Response('denied',{status}))
+  vi.stubGlobal('fetch',fetchMock)
+  await expect(fetchImageBlobCandidates([
+    '/api/proxy-image?url=https%3A%2F%2Fcdn.example%2Fphoto.jpg&mode=download',
+    'https://cdn.example/photo.jpg',
+  ])).rejects.toMatchObject({name:ImageAccessError.name,status})
+  expect(fetchMock).toHaveBeenCalledOnce()
 })

@@ -1,13 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { BookOpen, Loader2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
+import { useDictionary } from '@/i18n/client';
 import { toast } from '@/lib/deferred-toast';
 import { LOCAL_ENGINE_REQUIRED_VERSION } from '@/lib/local-engine';
-import { submitLocalImageDownload } from '@/lib/local-image-engine';
+import { localImageSubmissionError, submitLocalImageDownload } from '@/lib/local-image-engine';
 import { sanitizeFilename } from '@/lib/utils';
 
 type Copy = {
@@ -82,13 +83,18 @@ export function ImageArchiveActions({
 }) {
   const pathname = usePathname();
   const copy = copyFor(pathname);
+  const dict = useDictionary();
   const [running, setRunning] = useState(false);
+  const [message, setMessage] = useState('');
+  const inFlight = useRef(false);
 
   if (images.length < 2) return null;
 
   const exportCbz = async () => {
-    if (running) return;
+    if (inFlight.current) return;
+    inFlight.current = true;
     setRunning(true);
+    setMessage('');
     try {
       const submission = await submitLocalImageDownload({
         images,
@@ -103,15 +109,16 @@ export function ImageArchiveActions({
         publishedAt,
       });
       if (submission.accepted) {
+        setMessage(copy.sent);
         toast.success('Galaxy Local Engine', { description: copy.sent });
         return;
       }
-      if (!submission.available) {
-        toast.error('Galaxy Local Engine', { description: copy.unavailable });
-        return;
-      }
-      toast.error('Galaxy Local Engine', { description: submission.message || copy.unavailable });
+      const feedback = submission.outcome === 'unavailable'
+        ? copy.unavailable : localImageSubmissionError(submission, dict.errors);
+      setMessage(feedback);
+      toast.error('Galaxy Local Engine', { description: feedback });
     } finally {
+      inFlight.current = false;
       setRunning(false);
     }
   };
@@ -123,6 +130,7 @@ export function ImageArchiveActions({
         {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />}
         {copy.cbz}
       </Button>
+      {message ? <p role="status" aria-live="polite" className="basis-full break-words text-xs text-muted-foreground">{message}</p> : null}
     </div>
   );
 }

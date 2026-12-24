@@ -88,6 +88,19 @@ describe('requestUnifiedParse reload guard', () => {
         expect(dispatchEvent.mock.calls[0][0]).toBeInstanceOf(CustomEvent)
         expect(dispatchEvent.mock.calls[0][0].type).toBe(TODAY_PARSE_STATS_REFRESH_EVENT)
     })
+
+    it('defers the reload during an explicit resumable batch but preserves the ordinary threshold', async () => {
+        for (let index = 0; index < 58; index += 1) await requestUnifiedParse('https://example.com/watch?v=1')
+        const signal = new AbortController().signal
+        for (let index = 0; index < 7; index += 1) {
+            await expect(requestUnifiedParse('https://example.com/watch?v=1', signal, {deferReload:true})).resolves.toMatchObject({success:true})
+        }
+        expect(reload).not.toHaveBeenCalled()
+        expect(parseRequestCount()).toBe(65)
+        await expect(requestUnifiedParse('https://example.com/watch?v=1')).rejects.toBeInstanceOf(UnifiedParseReloadError)
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(parseRequestCount()).toBe(65)
+    })
 })
 
 it('does not retry a denied or throttled public photo catalog through another provider',async()=>{
@@ -98,4 +111,6 @@ it('does not retry a denied or throttled public photo catalog through another pr
         expect(fetchMock).toHaveBeenCalledOnce()
         vi.unstubAllGlobals()
     }
+
+
 })

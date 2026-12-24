@@ -118,7 +118,7 @@ export function LocalImageConverter() {
         <p className="text-xs text-muted-foreground">{c.limits}</p>
         <div className="grid min-w-0 gap-4 rounded-lg border bg-card p-4">
             <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp" multiple disabled={!ready || busy} onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
+                <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif" multiple disabled={!ready || busy} onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
             </label>
             {files.length > 0 && <ul className="list-inside list-disc text-xs text-muted-foreground">{files.map((f,i)=><li className="break-all" key={i}>{f.name}</li>)}</ul>}
             <label className="grid gap-1 text-sm font-medium">{c.format}

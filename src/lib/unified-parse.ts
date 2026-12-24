@@ -1,3 +1,4 @@
+import { abortableResult } from '@/lib/abortable-result'
 import { ApiRequestError } from '@/lib/api-errors'
 import { API_ENDPOINT_CANDIDATES, API_ENDPOINTS } from '@/lib/config'
 import {
@@ -33,12 +34,12 @@ export function resetUnifiedParseAttemptCountForTests() {
     unifiedParseAttemptCount = 0
 }
 
-function maybeReloadUnifiedParsePage(): boolean {
+function maybeReloadUnifiedParsePage(deferReload = false): boolean {
     if (typeof window === 'undefined') {
         return false
     }
 
-    if (unifiedParseAttemptCount >= UNIFIED_PARSE_RELOAD_THRESHOLD) {
+    if (!deferReload && unifiedParseAttemptCount >= UNIFIED_PARSE_RELOAD_THRESHOLD) {
         window.location.reload()
         return true
     }
@@ -76,17 +77,21 @@ export function isEmptyImagePlaceholder(data: UnifiedParseSuccessResult['data'])
     return !(data.videos?.length || data.pages?.length || data.episodes?.length)
 }
 
-async function requestParseCandidate(endpoint: string, params: URLSearchParams): Promise<UnifiedParseSuccessResult> {
+async function requestParseCandidate(endpoint: string, params: URLSearchParams, signal?: AbortSignal): Promise<UnifiedParseSuccessResult> {
+    signal?.throwIfAborted()
     const separator = endpoint.includes('?') ? '&' : '?'
     const requestUrl = `${endpoint}${separator}${params.toString()}`
     let response: Response
 
     try {
-        response = await fetch(requestUrl, {
+        response = await abortableResult(fetch(requestUrl, {
             method: 'GET',
             cache: 'no-store',
-        })
+            ...(signal ? { signal } : {}),
+        }), signal)
+        signal?.throwIfAborted()
     } catch (error) {
+        signal?.throwIfAborted()
         throw new ApiRequestError({
             fallbackMessage: error instanceof Error ? error.message : 'Parser request failed',
         })
@@ -94,8 +99,10 @@ async function requestParseCandidate(endpoint: string, params: URLSearchParams):
 
     let payload: UnifiedParseResult | null = null
     try {
-        payload = await response.json() as UnifiedParseResult
+        payload = await abortableResult(response.json(), signal) as UnifiedParseResult
+        signal?.throwIfAborted()
     } catch {
+        signal?.throwIfAborted()
         throw new ApiRequestError({
             status: response.status,
         })
@@ -136,11 +143,13 @@ function isVimeoUrl(value: string): boolean {
     }
 }
 
-async function tryVimeoNative(videoUrl: string): Promise<UnifiedParseSuccessResult | null> {
+async function tryVimeoNative(videoUrl: string, signal?: AbortSignal): Promise<UnifiedParseSuccessResult | null> {
+    signal?.throwIfAborted()
     if (!isVimeoUrl(videoUrl)) return null
     try {
-        return await requestParseCandidate('/api/vimeo-native', new URLSearchParams({ url: videoUrl }))
+        return await requestParseCandidate('/api/vimeo-native', new URLSearchParams({ url: videoUrl }), signal)
     } catch (error) {
+        signal?.throwIfAborted()
         if (isTerminalParseFailure(error)) throw error
         // Ordinary provider failures can fall through. Structured denial is
         // terminal; do not swap backends to work around it.
@@ -148,13 +157,16 @@ async function tryVimeoNative(videoUrl: string): Promise<UnifiedParseSuccessResu
     }
 }
 
-async function tryDocumentFirst(sourceUrl: string): Promise<UnifiedParseSuccessResult | null> {
+async function tryDocumentFirst(sourceUrl: string, signal?: AbortSignal): Promise<UnifiedParseSuccessResult | null> {
+    signal?.throwIfAborted()
     try {
         return await requestParseCandidate(
             API_ENDPOINTS.unified.documentParse,
             new URLSearchParams({ url: sourceUrl }),
+            signal,
         )
     } catch (error) {
+        signal?.throwIfAborted()
         // A source/redirect explicitly rejected by the first-party public URL
         // boundary must not be passed to a different backend as a workaround.
         if (isTerminalParseFailure(error) || (error instanceof ApiRequestError && error.details?.parser === 'public-photo-catalog' && error.details.noFallback === true)) throw error
@@ -166,20 +178,25 @@ async function tryDocumentFirst(sourceUrl: string): Promise<UnifiedParseSuccessR
     }
 }
 
-export async function requestUnifiedParse(input: string): Promise<UnifiedParseSuccessResult> {
+export async function requestUnifiedParse(input: string, signal?: AbortSignal, options?: {deferReload?: boolean}): Promise<UnifiedParseSuccessResult> {
+    signal?.throwIfAborted()
     const videoUrl = publicParseSource(input)
     if (!videoUrl) throw new ApiRequestError({
         code: 'BAD_REQUEST',
         fallbackMessage: 'Enter one public HTTP(S) link or share text with one public link',
     })
-    if (maybeReloadUnifiedParsePage()) {
+    // Batch collection depends on the current document for resumable rows.
+    // Count its attempts as usual, but defer the legacy reload to a later
+    // ordinary parse instead of destroying an in-progress or resumed batch.
+    if (maybeReloadUnifiedParsePage(options?.deferReload)) {
         throw new UnifiedParseReloadError()
     }
 
     // Vimeo currently has an upstream yt-dlp anonymous-auth regression. Try
     // Vimeo's own player/config data first so public videos never touch browser
     // Cookie SQLite databases. This route supports both progressive MP4 and HLS.
-    const vimeoNative = await tryVimeoNative(videoUrl)
+    const vimeoNative = await tryVimeoNative(videoUrl, signal)
+    signal?.throwIfAborted()
     if (vimeoNative) {
         notifyTodayParseStatsChanged()
         return vimeoNative
@@ -189,7 +206,8 @@ export async function requestUnifiedParse(input: string): Promise<UnifiedParseSu
     // video extractor. Otherwise one embedded product video can cause us to
     // return early and silently lose the page gallery, caption and article text.
     // The same-origin route quickly declines normal video-first platforms.
-    const documentPayload = await tryDocumentFirst(videoUrl)
+    const documentPayload = await tryDocumentFirst(videoUrl, signal)
+    signal?.throwIfAborted()
     if (documentPayload) {
         notifyTodayParseStatsChanged()
         return documentPayload
@@ -202,7 +220,8 @@ export async function requestUnifiedParse(input: string): Promise<UnifiedParseSu
     // explicit Local Network Access permission; the bridge layer requests
     // loopback access explicitly and records a useful diagnostic.
     if (typeof window !== 'undefined') {
-        const localPayload = await parseWithLocalEngine(videoUrl)
+        const localPayload = await parseWithLocalEngine(videoUrl, signal)
+        signal?.throwIfAborted()
         if (localPayload?.success && localPayload.data) {
             const normalized = normalizeSuccessPayload(localPayload, videoUrl)
             if (!isEmptyImagePlaceholder(normalized.data) && !isTikTokPhotoPlaceholder(videoUrl, normalized.data)
@@ -227,11 +246,14 @@ export async function requestUnifiedParse(input: string): Promise<UnifiedParseSu
     let lastError: unknown = null
 
     for (const endpoint of API_ENDPOINT_CANDIDATES.unified.parse) {
+        signal?.throwIfAborted()
         try {
-            const payload = await requestParseCandidate(endpoint, params)
+            const payload = await requestParseCandidate(endpoint, params, signal)
+            signal?.throwIfAborted()
             notifyTodayParseStatsChanged()
             return payload
         } catch (error) {
+            signal?.throwIfAborted()
             if (isTerminalParseFailure(error)) throw error
             lastError = error
         }
@@ -242,15 +264,18 @@ export async function requestUnifiedParse(input: string): Promise<UnifiedParseSu
     try {
         const host = new URL(videoUrl).hostname
         if (/(^|\.)douyin\.com$|(^|\.)xiaohongshu\.com$|^xhslink\.com$/i.test(host)) {
-            const gallery = await requestParseCandidate(API_ENDPOINTS.unified.documentParse, new URLSearchParams({url:videoUrl,postFallback:'1'}))
+            const gallery = await requestParseCandidate(API_ENDPOINTS.unified.documentParse, new URLSearchParams({url:videoUrl,postFallback:'1'}), signal)
+            signal?.throwIfAborted()
             notifyTodayParseStatsChanged()
             return gallery
         }
     } catch (error) {
+        signal?.throwIfAborted()
         if (isTerminalParseFailure(error)) throw error
         // Preserve the original actionable parser error.
     }
 
+    signal?.throwIfAborted()
     // Do not replace a useful local failure with the old generic remote
     // "service unavailable" message. This is especially important when the
     // browser denied localhost/LNA permission or yt-dlp returned an actionable
