@@ -40,6 +40,10 @@ describe('advanced media download helpers', () => {
         expect(options.some((item) => item.height === 720)).toBe(true)
     })
 
+    it('uses presets when a nonempty parser array has no usable quality entries', () => {
+        expect(normalizeQualityOptions([{ quality: ' ' }])).toEqual(normalizeQualityOptions())
+    })
+
     it('prefers and sorts parser-provided formats', () => {
         const options = normalizeQualityOptions([
             { quality: '720p', height: 720, filesize: 10_000 },

@@ -84,16 +84,16 @@ if (-not (Test-Path $FfmpegExe) -or -not (Test-Path $FfprobeExe)) {
     try {
         New-Item -ItemType Directory -Force -Path $ExtractPath | Out-Null
         if ($Architecture -eq 'arm64') {
-            # Do not use BtbN's floating /latest asset for the release bundle.
-            # This exact native ARM64 build passed Galaxy's full media-cleanup
-            # release verification on Windows ARM64 on 2026-10-06. Pinning the
-            # immutable release tag and publisher SHA-256 makes release inputs
-            # reproducible; upgrades must deliberately update all three values
-            # and pass the same integration gate before promotion.
-            $FfmpegRelease = 'autobuild-2026-10-05-13-07'
-            $FfmpegAsset = 'ffmpeg-N-127203-ga35c879992-winarm64-gpl.zip'
-            $ExpectedHash = '0fd1cdb7b3d3ceab81e7e9675bc2046fbc447399d5b2b958ef01779f2a1fd3ae'
-            $FfmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/$FfmpegRelease/$FfmpegAsset"
+            # The previously pinned 2026-10-05 autobuild was removed upstream.
+            # Pin a dated native ARM64 build and the SHA-256 from its publisher's
+            # checksums.sha256 (also confirmed by the release asset digest).
+            # Dated upstream builds can expire, so deliberately refresh this
+            # triple and rerun the native integration gate when that happens.
+            # Never silently substitute a floating /latest build.
+            $FfmpegRelease = 'autobuild-2026-12-23-12-40'
+            $FfmpegAsset = 'ffmpeg-N-130592-g2f9b44c128-winarm64-gpl.zip'
+            $ExpectedHash = '42fd982ab71626df7b0f57b8bea251f0d1a968df4ced1978bc86aa6ca4a71e2b'
+            $FfmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$FfmpegRelease/$FfmpegAsset"
             Invoke-WebRequest -UseBasicParsing -Uri $FfmpegUrl -OutFile $ZipPath
         }
         else {

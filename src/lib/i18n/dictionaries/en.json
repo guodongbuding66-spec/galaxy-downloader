@@ -24,6 +24,7 @@
         "copyrightBilibiliRestriction": "⚠️ Copyrighted, paid, or member-only restricted content is not supported."
     },
     "form": {
+        "preparing": "Preparing input…",
         "pasteButton": "Paste",
         "downloadButton": "Parse",
         "downloading": "Parsing..."

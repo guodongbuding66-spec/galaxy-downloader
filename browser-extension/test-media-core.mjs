@@ -27,7 +27,7 @@ execFileSync(process.execPath, ['--check', browserPath], { stdio: 'pipe' })
 execFileSync(process.execPath, ['--check', backgroundPath], { stdio: 'pipe' })
 
 assert.equal(manifest.manifest_version, 3)
-assert.equal(manifest.version, '0.4.0')
+assert.equal(manifest.version, '0.6.0')
 assert.deepEqual([...manifest.permissions].sort(), ['downloads', 'storage', 'webRequest'])
 assert(!manifest.permissions.includes('cookies'))
 assert(!manifest.permissions.includes('history'))

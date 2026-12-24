@@ -10,6 +10,9 @@ overrides:
   browserslist: 4.28.8
   # Next's image optimizer can otherwise resolve a vulnerable transitive sharp.
   sharp: 0.35.5
+  # Preserve each major while upgrading the vulnerable range parser.
+  "semver@^6": 6.3.2
+  "semver@^7": 7.8.6
 
 allowBuilds:
   '@parcel/watcher': false

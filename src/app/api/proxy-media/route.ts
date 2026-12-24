@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-import { normalizeSingleByteRange } from '@/lib/http-range'
+import { normalizeSingleByteRange, validPartialRange } from '@/lib/http-range'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
 import { declaredContentLength, limitReadableStream } from '@/lib/stream-byte-limit'
 
@@ -19,24 +19,50 @@ function safeSourceReferer(value: string | null): string | null {
     }
 }
 
-function extensionFromUrl(url: URL): string {
-    const extension = url.pathname.match(/\.([a-z0-9]{2,6})$/i)?.[1]?.toLowerCase()
-    return extension && /^(?:m4v|mov|mp4|webm)$/.test(extension) ? extension : 'mp4'
+// A CDN URL often has no suffix. Use the declared container first rather
+// than labelling every extensionless response MP4.
+const VIDEO_TYPES = new Map([
+    ['video/mp4', 'mp4'], ['video/webm', 'webm'], ['video/quicktime', 'mov'],
+    ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'], ['video/mpeg', 'mpeg'],
+    ['video/mp2t', 'ts'], ['video/ogg', 'ogv'], ['video/x-msvideo', 'avi'],
+    ['video/3gpp', '3gp'], ['video/3gpp2', '3g2'],
+])
+const TYPES_BY_EXTENSION = new Map([...VIDEO_TYPES].map(([type, extension]) => [extension, type]))
+const BINARY_TYPES = new Set(['application/octet-stream', 'binary/octet-stream'])
+
+function fileContainer(url: URL, declared: string): { type: string; extension: string } | null {
+    const suffix = url.pathname.match(/\.([a-z0-9]{2,6})$/i)?.[1]?.toLowerCase()
+    const pathExtension = suffix && TYPES_BY_EXTENSION.has(suffix) ? suffix : undefined
+    if (declared.startsWith('video/')) {
+        return { type: declared, extension: VIDEO_TYPES.get(declared) || pathExtension || 'bin' }
+    }
+    // A .mp4 URL can return an explicit text/html, XML or JSON error page.
+    // A URL suffix must never overrule such an explicit type.
+    if (!BINARY_TYPES.has(declared) && (declared || !pathExtension)) return null
+    return {
+        type: (pathExtension && TYPES_BY_EXTENSION.get(pathExtension)) || 'application/octet-stream',
+        extension: pathExtension || 'bin',
+    }
 }
 
-function safeFilename(value: string, fallback: string): string {
+function safeFilename(value: string, extension: string): string {
     const cleaned = value
         .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '-')
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 120)
-    return cleaned || fallback
+        .replace(/\.(?:mp4|webm|mov|m4v|mkv|mpeg|ts|ogv|avi|3gp|3g2|bin)$/i, '')
+    // Avoid truncating a surrogate pair and throwing in encodeURIComponent.
+    const stem = Array.from(cleaned).slice(0, 120).join('') || 'media'
+    return encodeURIComponent(stem + '.' + extension).replace(/['()*]/g,
+        char => '%' + char.charCodeAt(0).toString(16).toUpperCase())
 }
 
 async function fetchMedia(
     initialUrl: URL,
     sourceReferer: string | null,
     range: string | null,
+    ifRange: string | null,
+    signal: AbortSignal,
 ): Promise<{ response: Response; finalUrl: URL }> {
     let current = initialUrl
     for (let redirect = 0; redirect <= MAX_REDIRECTS; redirect += 1) {
@@ -47,17 +73,21 @@ async function fetchMedia(
             'User-Agent': USER_AGENT,
         })
         if (sourceReferer) headers.set('Referer', sourceReferer)
-        if (range) headers.set('Range', range)
+        if (range) {
+            headers.set('Range', range)
+            if (ifRange) headers.set('If-Range', ifRange)
+        }
         const response = await fetch(current.toString(), {
             method: 'GET',
             headers,
             redirect: 'manual',
+            signal,
             cache: 'no-store',
         })
         if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get('location')
-            if (!location) throw new Error(`Media redirect ${response.status} has no Location`)
             void response.body?.cancel()
+            if (!location) throw new Error(`Media redirect ${response.status} has no Location`)
             current = new URL(location, current)
             continue
         }
@@ -85,12 +115,29 @@ export async function GET(request: NextRequest) {
         return NextResponse.json({ error: 'Range must be a single valid bytes range' }, { status: 400 })
     }
 
+    const ifRange = range ? request.headers.get('if-range') : null
+    if (ifRange && ifRange.length > 256) {
+        return NextResponse.json({ error: 'If-Range validator is too long' }, { status: 400 })
+    }
     const sourceReferer = safeSourceReferer(request.nextUrl.searchParams.get('source'))
     const requestedName = request.nextUrl.searchParams.get('name')?.trim() || ''
 
     try {
-        const { response: upstream, finalUrl } = await fetchMedia(target, sourceReferer, range)
-        if (!upstream.ok && upstream.status !== 206) {
+        const { response: upstream, finalUrl } = await fetchMedia(target, sourceReferer, range, ifRange, request.signal)
+        if (upstream.status === 416 && range) {
+            void upstream.body?.cancel()
+            const headers = new Headers({ 'Cache-Control': 'private, no-store' })
+            const size = upstream.headers.get('content-range')
+            if (size && /^bytes \*\/\d+$/i.test(size)) headers.set('Content-Range', size)
+            return NextResponse.json({ error: 'Requested range is not satisfiable' }, { status: 416, headers })
+        }
+        if (upstream.status === 206 && (!range || !validPartialRange(
+            range, upstream.headers.get('content-range'), upstream.headers.get('content-length'),
+        ))) {
+            void upstream.body?.cancel()
+            return NextResponse.json({ error: 'Upstream partial response does not match the requested range' }, { status: 502 })
+        }
+        if (upstream.status !== 200 && upstream.status !== 206) {
             void upstream.body?.cancel()
             return NextResponse.json({ error: `Upstream media request failed (${upstream.status})` }, { status: 502 })
         }
@@ -105,26 +152,21 @@ export async function GET(request: NextRequest) {
         }
 
         const contentType = (upstream.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase()
-        const isVideo = contentType.startsWith('video/')
-            || contentType === 'application/octet-stream'
-            || contentType === 'binary/octet-stream'
-            || /\.(?:m4v|mov|mp4|webm)(?:$|[?#])/i.test(finalUrl.toString())
-        if (!isVideo) {
+        const container = fileContainer(finalUrl, contentType)
+        if (!container) {
             void upstream.body.cancel()
             return NextResponse.json({ error: 'Upstream response is not a downloadable video' }, { status: 415 })
         }
 
-        const extension = extensionFromUrl(finalUrl)
-        const filename = `${safeFilename(requestedName, 'media')}.${extension}`
         const headers = new Headers()
-        headers.set('Content-Type', contentType.startsWith('video/') ? contentType : `video/${extension === 'mov' ? 'quicktime' : extension}`)
-        headers.set('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`)
+        headers.set('Content-Type', container.type)
+        headers.set('Content-Disposition', `attachment; filename*=UTF-8''${safeFilename(requestedName, container.extension)}`)
         headers.set('Cache-Control', 'private, no-store')
         headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive')
         headers.set('Cross-Origin-Resource-Policy', 'same-origin')
         headers.set('X-Content-Type-Options', 'nosniff')
         headers.set('X-Galaxy-Max-Media-Bytes', String(MAX_MEDIA_BYTES))
-        for (const name of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        for (const name of ['content-length', 'accept-ranges', 'etag', 'last-modified', ...(upstream.status === 206 ? ['content-range'] : [])]) {
             const value = upstream.headers.get(name)
             if (value) headers.set(name, value)
         }

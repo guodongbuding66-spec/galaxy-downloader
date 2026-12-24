@@ -96,11 +96,8 @@ async function loadFFmpegCoreFromSource(ffmpeg: FFmpeg, candidate: CoreCandidate
     if (multithread) {
       workerURL = await withTimeout(FFMPEG_ASSET_TIMEOUT_MS, (signal) => fetchBlobURL(`${baseURL}/ffmpeg-core.worker.js`, 'text/javascript', signal));
     }
-    await withTimeout(FFMPEG_INITIALIZATION_TIMEOUT_MS, (signal) => ffmpeg.load({
-      coreURL,
-      wasmURL,
-      ...(workerURL ? { workerURL } : {}),
-    }, { signal }));
+    const coreConfig = { coreURL, wasmURL, ...(workerURL ? { workerURL } : {}) };
+    await withTimeout(FFMPEG_INITIALIZATION_TIMEOUT_MS, (signal) => ffmpeg.load(coreConfig, { signal }));
   } finally {
     if (!ffmpeg.loaded) {
       if (coreURL) URL.revokeObjectURL(coreURL);

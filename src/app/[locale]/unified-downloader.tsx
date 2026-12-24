@@ -1,6 +1,6 @@
 'use client';
 
-import { startTransition, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
@@ -27,8 +27,8 @@ import type { DownloadRecord } from './download-history';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { useInstallPrompt } from '@/hooks/use-install-prompt';
 import type { UnifiedParseResult } from '@/lib/types';
-import { Platform } from '@/lib/types';
-import { DOWNLOAD_HISTORY_MAX_COUNT, DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
+import { readRecentParseHistory } from '@/lib/recent-parse-history';
+import { DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
 import { useDictionary } from '@/i18n/client';
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors';
 import { getPlatformLabel, normalizePlatform } from '@/lib/platforms';
@@ -112,6 +112,12 @@ function resolveWorkbenchCopy(pathname: string | null): WorkbenchCopy {
     return WORKBENCH_COPY[locale] || WORKBENCH_COPY.en;
 }
 
+// The server-rendered form is visible before its React event handlers exist.
+// Keep it non-editable until this hydration snapshot changes on the client.
+const subscribeToHydration = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
+
 export function UnifiedDownloader({
     leftRail,
     rightRail,
@@ -124,6 +130,7 @@ export function UnifiedDownloader({
     const pathname = usePathname();
     const workbenchCopy = resolveWorkbenchCopy(pathname);
     const searchParams = useSearchParams();
+    const formReady = useSyncExternalStore(subscribeToHydration, getClientSnapshot, getServerSnapshot);
     const [url, setUrl] = useState('');
     const [loading, setLoading] = useState(false);
     const [isCoolingDown, setIsCoolingDown] = useState(false);
@@ -138,19 +145,17 @@ export function UnifiedDownloader({
     const [showBackToTop, setShowBackToTop] = useState(false);
     const historyRef = useRef<HTMLDivElement>(null);
     const urlInputRef = useRef<HTMLTextAreaElement>(null);
-    const handledShareTaskRef = useRef<string | null>(null);
+    const sharedRequest = useRef<{ key: string; promise: ReturnType<typeof requestUnifiedParse>; settled: boolean } | null>(null);
+    const requestId = useRef(0);
+    useEffect(() => () => { requestId.current += 1; }, []);
 
     const [downloadHistory, setDownloadHistory, historyHydrated] = useLocalStorageState<DownloadRecord[]>(DOWNLOAD_HISTORY_STORAGE_KEY, {
-        defaultValue: []
+        defaultValue: [], decode: readRecentParseHistory
     });
     const { canPrompt, promptInstall, dismiss } = useInstallPrompt();
     const hasPromptedInstall = useRef(false);
     const addToHistory = useCallback((record: DownloadRecord) => {
-        const normalizedUrl = record.url.trim();
-        setDownloadHistory(prev => [
-            record,
-            ...(prev || []).filter((item) => item.url.trim() !== normalizedUrl)
-        ].slice(0, DOWNLOAD_HISTORY_MAX_COUNT));
+        setDownloadHistory(prev => readRecentParseHistory([record, ...prev]));
     }, [setDownloadHistory]);
 
     const clearDownloadHistory = () => {
@@ -171,10 +176,7 @@ export function UnifiedDownloader({
         setAudioToolOpen(true);
     };
 
-    const handleUnifiedParse = useCallback(async (videoUrl: string) => {
-        void import('./unified-downloader-lower-sections');
-
-        const apiResult = await requestUnifiedParse(videoUrl);
+    const publishResult = useCallback((videoUrl: string, apiResult: Awaited<ReturnType<typeof requestUnifiedParse>>) => {
         const normalizedData = {
             ...apiResult.data,
             platform: normalizePlatform(apiResult.data.platform),
@@ -186,7 +188,7 @@ export function UnifiedDownloader({
             url: normalizedData.url || videoUrl,
             title: displayTitle,
             timestamp: Date.now(),
-            platform: platformCode as Platform
+            platform: platformCode
         };
 
         startTransition(() => {
@@ -229,6 +231,7 @@ export function UnifiedDownloader({
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
 
+        if (!formReady || loading) return;
         if (!url.trim()) {
             setError(dict.errors.emptyUrl);
             return;
@@ -247,10 +250,14 @@ export function UnifiedDownloader({
         setParseResult(null);
         setActivePreview(null);
 
+        const turn = ++requestId.current;
         try {
-            await handleUnifiedParse(url.trim());
-            setUrl('');
+            const result = await requestUnifiedParse(url.trim());
+            if (turn !== requestId.current) return;
+            publishResult(url.trim(), result);
+            setUrl(current => current === url ? '' : current);
         } catch (err) {
+            if (turn !== requestId.current) return;
             if (err instanceof UnifiedParseReloadError) {
                 setLoading(false);
                 return;
@@ -322,6 +329,10 @@ export function UnifiedDownloader({
 
     useEffect(() => {
         if (!sharedPlaySourceUrl) {
+            if (sharedRequest.current) {
+                sharedRequest.current = null;
+                setLoading(false);
+            }
             return;
         }
 
@@ -331,25 +342,26 @@ export function UnifiedDownloader({
             sharedPlayType ?? '',
             sharedAutoplayRequested ? '1' : '0',
         ].join('::');
-        if (handledShareTaskRef.current === taskKey) {
-            return;
-        }
-        handledShareTaskRef.current = taskKey;
-
-        let cancelled = false;
-
-        const runSharedPlayback = async () => {
+        let task = sharedRequest.current;
+        if (!task || task.key !== taskKey) {
+            task = { key: taskKey, promise: requestUnifiedParse(sharedPlaySourceUrl), settled: false };
+            sharedRequest.current = task;
             setLoading(true);
             setError('');
             setParseResult(null);
             setUrl(sharedPlaySourceUrl);
             setActivePreview(null);
-
+        } else if (task.settled) {
+            return;
+        }
+        const currentTask = task;
+        const turn = ++requestId.current;
+        let cancelled = false;
+        const runSharedPlayback = async () => {
             try {
-                const parsed = await handleUnifiedParse(sharedPlaySourceUrl);
-                if (cancelled) {
-                    return;
-                }
+                const result = await currentTask.promise;
+                if (cancelled || turn !== requestId.current) return;
+                const parsed = publishResult(sharedPlaySourceUrl, result);
 
                 const sharePreview = buildResultPreviewForSelection(parsed, {
                     item: sharedPlayItem,
@@ -362,7 +374,7 @@ export function UnifiedDownloader({
                     origin: 'share',
                 } : null);
             } catch (err) {
-                if (cancelled) {
+                if (cancelled || turn !== requestId.current) {
                     return;
                 }
 
@@ -385,7 +397,8 @@ export function UnifiedDownloader({
                     description: errorMessage,
                 });
             } finally {
-                if (!cancelled) {
+                if (!cancelled && turn === requestId.current) {
+                    currentTask.settled = true;
                     setLoading(false);
                 }
             }
@@ -398,7 +411,7 @@ export function UnifiedDownloader({
         };
     }, [
         dict,
-        handleUnifiedParse,
+        publishResult,
         sharedAutoplayRequested,
         sharedPlayItem,
         sharedPlaySourceUrl,
@@ -490,7 +503,7 @@ export function UnifiedDownloader({
                             <LocalEngineSetupHint className="border-t pt-3" />
                         </div>
 
-                        <form onSubmit={handleSubmit} className="mt-3">
+                        <form onSubmit={handleSubmit} aria-busy={!formReady} className="mt-3">
                             <label htmlFor="url" className="sr-only">
                                 {workbenchCopy.inputLabel}
                             </label>
@@ -500,8 +513,9 @@ export function UnifiedDownloader({
                                         id="url"
                                         ref={urlInputRef}
                                         value={url}
+                                        disabled={!formReady}
                                         onChange={(e) => setUrl(e.target.value)}
-                                        placeholder={dict.unified.placeholder}
+                                        placeholder={formReady ? dict.unified.placeholder : dict.form.preparing}
                                         required
                                         className="min-h-[52px] resize-none border-0 bg-transparent py-2.5 pe-11 ps-3 text-sm leading-5 shadow-none focus-visible:ring-0"
                                     />
@@ -512,6 +526,7 @@ export function UnifiedDownloader({
                                         className="absolute end-1.5 top-1.5 h-8 w-8 rounded-md text-muted-foreground hover:text-foreground"
                                         aria-label={dict.form.pasteButton}
                                         title={dict.form.pasteButton}
+                                        disabled={!formReady}
                                         onClick={async () => {
                                             try {
                                                 const text = await navigator.clipboard.readText();
@@ -534,7 +549,7 @@ export function UnifiedDownloader({
                                         size="lg"
                                         variant="outline"
                                         className="h-[52px] min-w-0 gap-1.5 whitespace-normal rounded-lg px-2"
-                                        disabled={!url.length}
+                                        disabled={!formReady || !url.length}
                                         onClick={() => {
                                             setUrl('');
                                             setError('');
@@ -548,14 +563,14 @@ export function UnifiedDownloader({
                                         type="submit"
                                         size="lg"
                                         className="h-[52px] min-w-0 gap-2 whitespace-normal rounded-lg px-3"
-                                        disabled={loading || isCoolingDown || !url.trim()}
+                                        disabled={!formReady || loading || isCoolingDown || !url.trim()}
                                     >
-                                        {loading ? (
+                                        {(!formReady || loading) ? (
                                             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                                         ) : (
                                             <PackageCheck className="h-4 w-4" aria-hidden="true" />
                                         )}
-                                        {loading ? dict.form.downloading : dict.form.downloadButton}
+                                        {!formReady ? dict.form.preparing : loading ? dict.form.downloading : dict.form.downloadButton}
                                     </Button>
                                 </div>
                             </div>
@@ -630,6 +645,8 @@ export function UnifiedDownloader({
                         ? 'pointer-events-auto opacity-100 translate-y-0'
                         : 'pointer-events-none opacity-0 translate-y-2'
                 }`}
+                tabIndex={showBackToTop ? 0 : -1}
+                aria-hidden={!showBackToTop}
                 aria-label={dict.common.backToTop}
                 onClick={() => {
                     window.scrollTo({ top: 0, behavior: 'smooth' });

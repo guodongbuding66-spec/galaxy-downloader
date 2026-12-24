@@ -3,8 +3,11 @@ export type ContentData = NonNullable<UnifiedParseResult['data']>
 export type CollectionRow = { url: string; data?: ContentData; error?: string }
 export const MAX_COLLECTION_LINKS = 20
 export const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+export class CollectionInputError extends Error {
+  constructor(readonly reason: 'length' | 'count', message: string) { super(message) }
+}
 export function parseCollectionLinks(input: string): string[] {
-  if (input.length > 100_000) throw new Error('Input exceeds 100,000 characters')
+  if (input.length > 100_000) throw new CollectionInputError('length', 'Input exceeds 100,000 characters')
   const urls = new Set<string>()
   for (const match of input.matchAll(/https?:\/\/[^\s<>"，。；、]+/gi)) {
     try {
@@ -14,7 +17,7 @@ export function parseCollectionLinks(input: string): string[] {
       urls.add(url.href)
     } catch { /* ignore malformed URLs */ }
   }
-  if (urls.size > MAX_COLLECTION_LINKS) throw new Error('Maximum 20 unique links per collection')
+  if (urls.size > MAX_COLLECTION_LINKS) throw new CollectionInputError('count', 'Maximum 20 unique links per collection')
   return [...urls]
 }
 export function collectionAssetUrl(value: unknown): string | null {

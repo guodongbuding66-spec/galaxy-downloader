@@ -58,7 +58,7 @@ export default async function PrivacyPage({
     const copy = dict.privacyPage
 
     return (
-        <main className="min-h-screen bg-background">
+        <main id="main-content" className="min-h-screen bg-background">
             <div className="max-w-4xl mx-auto px-4 sm:px-6 md:px-8 py-10 space-y-6">
                 <h1 className="text-3xl font-semibold tracking-tight">{copy.title}</h1>
                 <p className="text-sm text-muted-foreground leading-6">{copy.intro}</p>

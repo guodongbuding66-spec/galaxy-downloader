@@ -93,6 +93,7 @@ export interface Dictionary {
     form: {
         pasteButton: string;
         downloadButton: string;
+        preparing: string;
         downloading: string;
     };
     errors: {

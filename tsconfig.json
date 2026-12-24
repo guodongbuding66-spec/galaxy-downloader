@@ -38,6 +38,7 @@
     "**/*.tsx"
   ],
   "exclude": [
+    "container-backend",
     "node_modules"
   ]
 }

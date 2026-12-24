@@ -14,12 +14,14 @@ import tempfile
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, ParamSpec, TypeVar
 
+import anyio
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 APP_VERSION = "0.4.0"
 PARSE_TIMEOUT_SECONDS = int(os.getenv("PARSE_TIMEOUT_SECONDS", "90"))
@@ -223,6 +225,7 @@ def validate_public_source_url(source_url: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid source URL")
     try:
         parsed = urllib.parse.urlsplit(value)
+        port = parsed.port  # urlsplit defers validating non-numeric / out-of-range ports.
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid source URL") from exc
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -239,7 +242,7 @@ def validate_public_source_url(source_url: str) -> str:
     if literal is not None and not literal.is_global:
         raise HTTPException(status_code=400, detail="Private IP addresses are not allowed")
     try:
-        addresses = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+        addresses = socket.getaddrinfo(host, port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise HTTPException(status_code=400, detail="Source host cannot be resolved") from exc
     resolved = {item[4][0] for item in addresses if item and item[4]}
@@ -316,6 +319,10 @@ def parse_with_ytdlp(source_url: str) -> dict[str, Any]:
 
 def best_format_groups(info: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     formats = [fmt for fmt in info.get("formats") or [] if isinstance(fmt, dict) and isinstance(fmt.get("url"), str)]
+    # A direct, single-format extractor result may only describe the selected
+    # format at top level. Keep parser actions consistent with preview's model.
+    if not formats and isinstance(info.get("url"), str) and info["url"].startswith(("https://", "http://")):
+        formats = [info]
     videos = [fmt for fmt in formats if format_has_video(fmt)]
     audios = [fmt for fmt in formats if format_has_audio(fmt)]
     has_muxed = any(format_has_video(fmt) and format_has_audio(fmt) for fmt in formats)
@@ -530,9 +537,52 @@ def download_with_ytdlp(source_url: str, media_type: str, quality: str, format_i
     return file_path
 
 
+class TemporaryDownloadResponse(FileResponse):
+    """Own the temporary file and capacity until sending ends, even on disconnect."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # FileResponse's normal background hook can be skipped by an early
+        # range response or an ASGI send failure. Run exactly once in finally.
+        cleanup, self.background = self.background, None
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if cleanup is not None:
+                with anyio.CancelScope(shield=True):
+                    await cleanup()
+
+
 def safe_download_name(path: Path) -> str:
     stem = re.sub(r"[^A-Za-z0-9._ -]+", "-", path.stem).strip(" .-") or "media"
     return f"{stem[:120]}{path.suffix.lower()}"
+
+
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+async def run_capacity_work(
+    function: Callable[_Params, _Result], *args: _Params.args, **kwargs: _Params.kwargs
+) -> _Result:
+    """Do not let a cancelled waiter free resources still owned by its thread."""
+    work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        # Python cannot stop a worker thread. Keep its tempdir and slot until
+        # it actually exits (subprocess work has bounded timeouts). Shield
+        # level cancellation and tolerate repeat calls to Task.cancel().
+        with anyio.CancelScope(shield=True):
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not work.cancelled():
+                work.exception()  # observe a late producer failure
+        raise
 
 
 async def acquire_capacity(slot: asyncio.Semaphore, timeout_seconds: float) -> bool:
@@ -616,7 +666,7 @@ async def parse_media(
         )
 
     try:
-        info = await asyncio.to_thread(parse_with_ytdlp, source_url)
+        info = await run_capacity_work(parse_with_ytdlp, source_url)
         data = normalize_parse_result(info, source_url, public_base(request))
         return JSONResponse(
             {"success": True, "data": data, "requestId": request_id},
@@ -673,7 +723,7 @@ async def download_media(
     response_handoff = False
     try:
         directory = Path(tempfile.mkdtemp(prefix="galaxy-download-"))
-        file_path = await asyncio.to_thread(
+        file_path = await run_capacity_work(
             download_with_ytdlp,
             source_url,
             media_type,
@@ -684,13 +734,13 @@ async def download_media(
         filename = safe_download_name(file_path)
         media_type_header = mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
-        def cleanup() -> None:
+        async def cleanup() -> None:
             try:
-                shutil.rmtree(directory, ignore_errors=True)
+                await anyio.to_thread.run_sync(shutil.rmtree, directory, True)
             finally:
                 download_slots.release()
 
-        response = FileResponse(
+        response = TemporaryDownloadResponse(
             path=file_path,
             filename=filename,
             media_type=media_type_header,

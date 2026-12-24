@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import threading
 import uuid
+from concurrent.futures import Future, wait
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable, Literal
 from urllib.parse import urlparse
 
 from batch_identity import batch_identity_from_job
@@ -18,6 +19,41 @@ from job_scheduler import JobScheduler
 
 MAX_QUEUED_MEDIA_JOBS = 25
 MAX_QUEUE_LABEL_CHARS = 120
+HANDOFF_TIMEOUT_SECONDS = 2.0
+
+
+def _tk_handoff(
+    after: Callable[[int, Callable[[], None]], object], action: Callable[[], None]
+) -> Literal["done", "expired", "failed"]:
+    """Cancel an unclaimed callback on timeout; it must not run after a 504."""
+    handoff: Future[bool] = Future()
+
+    def on_ui_thread() -> None:
+        if not handoff.set_running_or_notify_cancel():
+            return
+        try:
+            action()
+        except Exception:
+            handoff.set_result(False)
+        else:
+            handoff.set_result(True)
+
+    try:
+        after(0, on_ui_thread)
+    except Exception:
+        handoff.cancel()
+        return "failed"
+    if wait([handoff], timeout=HANDOFF_TIMEOUT_SECONDS).done:
+        return "done" if handoff.result() else "failed"
+    # Claim and cancellation compete atomically. Never act on a timed-out
+    # unclaimed request, even if the GUI later drains its callback queue.
+    if handoff.cancel():
+        return "expired"
+    # An already-running callback cannot be rolled back. Preserve the bounded
+    # wait contract. If it just finished, its result is now safe to publish.
+    if not handoff.done():
+        return "expired"
+    return "done" if handoff.result() else "failed"
 
 
 @dataclass(frozen=True)
@@ -128,7 +164,6 @@ def install_job_queue_policy(engine_module):
             except ValueError as exc:
                 return JobSubmissionResult(False, str(exc), 400, "BAD_REQUEST")
 
-            completed = threading.Event()
             result: dict[str, Any] = {
                 "accepted": False,
                 "message": "Local engine did not accept the job",
@@ -177,10 +212,11 @@ def install_job_queue_policy(engine_module):
                         status=202,
                         code="ACCEPTED",
                     )
-                completed.set()
 
-            self.after(0, accept)
-            if not completed.wait(timeout=2.0):
+            outcome = _tk_handoff(self.after, accept)
+            if outcome == "failed":
+                return JobSubmissionResult(False, "Desktop job handoff failed", 500, "INTERNAL_ERROR")
+            if outcome == "expired":
                 return JobSubmissionResult(
                     False,
                     "Timed out while handing the job to the desktop window",
@@ -231,7 +267,6 @@ def install_job_queue_policy(engine_module):
                 self.clear_queued_jobs()
 
         def cancel_queued_job_from_bridge(self, job_id: str) -> QueueCancellationResult:
-            completed = threading.Event()
             result: dict[str, Any] = {
                 "cancelled": False,
                 "message": "Queued download not found",
@@ -247,7 +282,6 @@ def install_job_queue_policy(engine_module):
                         status=503,
                         code="ENGINE_SHUTTING_DOWN",
                     )
-                    completed.set()
                     return
 
                 with self._queue_lock:
@@ -259,10 +293,11 @@ def install_job_queue_policy(engine_module):
                         status=200,
                         code="QUEUE_ITEM_CANCELLED",
                     )
-                completed.set()
 
-            self.after(0, cancel_waiting_job)
-            if not completed.wait(timeout=2.0):
+            outcome = _tk_handoff(self.after, cancel_waiting_job)
+            if outcome == "failed":
+                return QueueCancellationResult(False, "Desktop queue handoff failed", 500, "INTERNAL_ERROR")
+            if outcome == "expired":
                 return QueueCancellationResult(
                     False,
                     "Timed out while handing queue cancellation to the desktop window",

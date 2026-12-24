@@ -24,6 +24,7 @@
         "copyrightBilibiliRestriction": "⚠️ No se admite contenido restringido por copyright, de pago o exclusivo para miembros."
     },
     "form": {
+        "preparing": "Preparando la entrada…",
         "pasteButton": "Pegar",
         "downloadButton": "Analizar",
         "downloading": "Analizando..."

@@ -24,6 +24,7 @@
         "copyrightBilibiliRestriction": "⚠️ 不支持下载版权、付费或会员受限内容。"
     },
     "form": {
+        "preparing": "正在准备输入…",
         "pasteButton": "粘贴",
         "downloadButton": "解析",
         "downloading": "解析中..."

@@ -6,13 +6,16 @@ const stateKey = "galaxyDownloadCenterIds";
 const say = (id,text) => { $(id).textContent = text; };
 const urlFor = path => api.runtime.getURL(path);
 async function remember(id) {
-  const stored = await api.storage.local.get(stateKey);
-  await api.storage.local.set({[stateKey]:[id,...(stored[stateKey]||[]).filter(x=>x!==id)].slice(0,50)});
+  try { return (await api.runtime.sendMessage({type:"galaxy:remember-download",id})).ok === true; }
+  catch { return false; }
 }
+let refreshVersion = 0;
 async function refresh() {
+  const version = ++refreshVersion;
   const stored = await api.storage.local.get(stateKey);
-  const list = $("download-list"); list.replaceChildren();
+  const list = document.createDocumentFragment();
   for (const id of (stored[stateKey]||[]).slice(0,15)) {
+    if (version !== refreshVersion) return;
     const [item] = await api.downloads.search({id}); if (!item) continue;
     const row = document.createElement("li"), label = document.createElement("div"), detail = document.createElement("small"), actions = document.createElement("div");
     label.textContent = item.filename.split(/[\\/]/).pop();
@@ -27,16 +30,19 @@ async function refresh() {
     row.append(label,actions);list.append(row);
   }
   if(!list.children.length){const row=document.createElement("li");row.textContent="暂无下载任务";list.append(row);}
+  if (version === refreshVersion) $("download-list").replaceChildren(list);
 }
 $("direct-form").addEventListener("submit",async e=>{
   e.preventDefault();const btn=e.submitter;btn.disabled=true;
-  try{const url=httpUrl($("direct-url").value);const id=await api.downloads.download({url:url.href,filename:directFilename(url.href),saveAs:true,conflictAction:"uniquify"});await remember(id);say("download-status","已提交给浏览器，实际完成状态见下方。");await refresh();}
+  try{const url=httpUrl($("direct-url").value);const id=await api.downloads.download({url:url.href,filename:directFilename(url.href),saveAs:true,conflictAction:"uniquify"});const saved=await remember(id);say("download-status",saved?"已提交给浏览器，实际完成状态见下方。":"已开始下载，但历史记录未保存。请查看浏览器下载列表。");await refresh();}
   catch(error){say("download-status",String(error.message||error));}finally{btn.disabled=false;}
 });
 $("history-refresh").addEventListener("click",()=>refresh().catch(e=>say("download-status",String(e.message||e))));
 const onDownloadChange=()=>refresh().catch(()=>{});
+const onHistoryChange=(changes,area)=>{if(area==="local" && changes[stateKey])onDownloadChange();};
+api.storage.onChanged.addListener(onHistoryChange);
 api.downloads.onChanged.addListener(onDownloadChange);
-window.addEventListener("pagehide",()=>api.downloads.onChanged.removeListener(onDownloadChange),{once:true});
+window.addEventListener("pagehide",()=>{api.downloads.onChanged.removeListener(onDownloadChange);api.storage.onChanged.removeListener(onHistoryChange);},{once:true});
 void refresh().catch(e=>say("download-status",String(e.message||e)));
 let ffmpeg=null, controller=null, busy=false, ready=false;
 const streamMode=()=> $("media-format").value==="stream";
@@ -44,9 +50,9 @@ function syncFrameTime(){const frame=$("media-format").value==="png";$("frame-ti
 $("media-format").addEventListener("change",syncFrameTime);syncFrameTime();
 async function detect() {
   try {
-    const module=await import(urlFor("vendor/ffmpeg/index.js"));
+    const ffmpegModule=await import(urlFor("vendor/ffmpeg/index.js"));
     const response=await fetch(urlFor("vendor/core/ffmpeg-core.js"));
-    if(!response.ok||typeof module.FFmpeg!=="function")throw Error("missing");
+    if(!response.ok||typeof ffmpegModule.FFmpeg!=="function")throw Error("missing");
     await response.body?.cancel();
     ready=true;say("engine-state","已打包 · 按需启动");$("media-run").disabled=false;
   }catch{say("engine-state","未打包");say("media-status","当前为轻量版。请使用 build-enhanced.mjs 构建内置 FFmpeg 版本，或使用桌面引擎。");}
@@ -87,7 +93,7 @@ $("media-form").addEventListener("submit",async e=>{
       api.downloads.onChanged.addListener(release);
       const [item]=await api.downloads.search({id});
       if(item&&["complete","interrupted"].includes(item.state))release({id,state:{current:item.state}});
-      await remember(id);$("media-progress").value=1;say("media-status","处理完成，已提交保存任务。");await refresh();
+      const saved=await remember(id);$("media-progress").value=1;say("media-status",saved?"处理完成，已提交保存任务。":"已提交保存任务，但历史记录未保存。请查看浏览器下载列表。");await refresh();
     }catch(error){URL.revokeObjectURL(blobUrl);throw error;}
   }catch(error){say("media-status",current.signal.aborted?"任务已取消。":String(error.message||error));}
   finally{if(engine&&ffmpeg===engine){engine.terminate();ffmpeg=null;}controller=null;busy=false;$("media-run").disabled=!ready;$("media-cancel").disabled=true;$("media-progress").hidden=true;}

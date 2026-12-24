@@ -57,6 +57,8 @@ jobs:
           node --test browser-extension/tests/settings-core.test.mjs
           node --test browser-extension/tests/handoff-policy.test.mjs
           node --test browser-extension/tests/options-page.test.mjs
+          node --test browser-extension/tests/background-lifecycle.test.mjs
+          node --test browser-extension/tests/content-scan.test.mjs
           node --test browser-extension/tests/download-center.test.mjs
           node --test browser-extension/tests/media-lab.test.mjs
           node --test browser-extension/tests/post-assets.test.mjs
@@ -106,7 +108,8 @@ jobs:
           retention-days: 30
 
   enhanced-package:
-    runs-on: ubuntu-latest
+    # Playwright 1.51 supports Noble; ubuntu-latest may move independently.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -141,6 +144,8 @@ jobs:
           sudo apt-get install -y ffmpeg
           python -m pip install playwright==1.51.0
           python -m playwright install --with-deps chromium
+      - name: Verify captured downloads in the real extension workbench
+        run: python browser-extension/tests/test_history_browser.py
       - name: Run real enhanced extension stream smoke
         run: python browser-extension/tests/test_stream_browser.py
       - name: Upload stream smoke evidence
