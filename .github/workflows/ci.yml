@@ -202,6 +202,8 @@ jobs:
           python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/direct-raster-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/local-image-converter-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-offline-reader-smoke.py --origin http://127.0.0.1:8787
 
   codeql:
     name: CodeQL (${{ matrix.language }})

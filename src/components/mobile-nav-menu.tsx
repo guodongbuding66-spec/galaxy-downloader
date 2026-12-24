@@ -16,6 +16,7 @@ import { DeferredChangelogDialog } from '@/components/deferred-changelog-dialog'
 import { DeferredLanguageSwitcher } from '@/components/deferred-language-switcher'
 import { ThemeSwitcher } from '@/components/theme-switcher'
 import { useDictionary } from '@/i18n/client'
+import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { CARGOFIT_URL, CARGOFIT_COPY } from '@/lib/related-tools'
 import { i18n, type Locale } from '@/lib/i18n/config'
 import { LOCAL_ENGINE_RELEASE_URL } from '@/lib/local-engine'
@@ -68,6 +69,9 @@ export function MobileNavMenu({ defaultOpen = false }: MobileNavMenuProps) {
                 <section className="border-t pt-2">
                     <div className="px-1 pb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{copy.other}</div>
                     <div className="divide-y">
+                        <a href={`/${locale}/image-converter`} className="block rounded px-1 py-2 text-xs font-medium hover:bg-accent focus-visible:ring-2">
+                            {IMAGE_COPY[locale].title}
+                        </a>
                         <a
                             href={CARGOFIT_URL}
                             target="_blank"

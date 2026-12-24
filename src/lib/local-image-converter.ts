@@ -1,0 +1,170 @@
+import { rasterExtension, sniffRasterType } from './raster-image-file'
+
+export const FORMATS = ['image/png', 'image/jpeg', 'image/webp'] as const
+export type ImageFormat = (typeof FORMATS)[number]
+export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
+export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output'
+export class ImageConversionError extends Error {
+    constructor(readonly reason: Failure) { super(reason) }
+}
+function fail(reason: Failure): never { throw new ImageConversionError(reason) }
+export function checkBatch(files: readonly Pick<File, 'size'>[]) {
+    if (!files.length || files.length > IMAGE_LIMITS.files || files.reduce((sum, file) => sum + file.size, 0) > IMAGE_LIMITS.batchBytes) fail('batch')
+}
+
+function dimensions(width: number, height: number) {
+    if (!width || !height) fail('invalid')
+    if (width > IMAGE_LIMITS.side || height > IMAGE_LIMITS.side || width * height > IMAGE_LIMITS.pixels) fail('large')
+    return { width, height }
+}
+
+const PNG_CRC_TABLE = Uint32Array.from({length:256}, (_,n) => {
+    let crc = n
+    for (let i=0; i<8; ++i) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+    return crc >>> 0
+})
+function pngCrc(bytes: Uint8Array, start: number, end: number) {
+    let crc = 0xffffffff
+    for (let i=start; i<end; ++i) crc = (crc >>> 8) ^ PNG_CRC_TABLE[(crc ^ bytes[i]!) & 255]!
+    return (crc ^ 0xffffffff) >>> 0
+}
+
+// Inspect the container before allocating a decoder/canvas. Do not silently flatten an animation.
+export function inspectLocalImage(bytes: Uint8Array) {
+    if (!bytes.length) fail('invalid')
+    if (bytes.length > IMAGE_LIMITS.fileBytes) fail('large')
+    const mime = sniffRasterType(bytes)
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
+    if (mime === 'image/png') {
+        if (bytes.length < 33 || v.getUint32(8) !== 13 || tag(12) !== 'IHDR') fail('invalid')
+        const size = dimensions(v.getUint32(16), v.getUint32(20))
+        let dataBytes = 0
+        for (let p = 8, count = 0; p + 12 <= bytes.length && ++count <= 65536;) {
+            const length = v.getUint32(p), name = tag(p + 4)
+            if (p + 12 + length > bytes.length) fail('invalid')
+            if (pngCrc(bytes,p+4,p+8+length) !== v.getUint32(p+8+length)) fail('invalid')
+            if (name === 'acTL' || name === 'fcTL' || name === 'fdAT') fail('animated')
+            if (name === 'IDAT') dataBytes += length
+            if (name === 'IEND') {
+                if (!dataBytes || length !== 0 || p + 12 !== bytes.length) fail('invalid')
+                return { mime, ...size }
+            }
+            p += 12 + length
+        }
+        fail('invalid')
+    }
+    if (mime === 'image/jpeg') {
+        // Browsers may decode truncated photos partially. Require a complete scan and
+        // its end marker, not just the SOF dimensions, before calling the native decoder.
+        let size: ReturnType<typeof dimensions> | undefined
+        let inScan = false, sawScan = false
+        for (let p = 2, count = 0; p + 2 <= bytes.length && ++count <= bytes.length / 2;) {
+            if (inScan) {
+                p = bytes.indexOf(0xff, p)
+                if (p === -1 || p + 1 >= bytes.length) fail('invalid')
+            }
+            if (bytes[p++] !== 0xff) fail('invalid')
+            while (p < bytes.length && bytes[p] === 0xff) ++p
+            if (p >= bytes.length) fail('invalid')
+            const marker = bytes[p++]
+            if (inScan && (marker === 0 || marker >= 0xd0 && marker <= 0xd7)) continue
+            inScan = false
+            if (marker === 0xd9) {
+                if (!sawScan || !size) fail('invalid')
+                return { mime, ...size }
+            }
+            if (p + 2 > bytes.length) fail('invalid')
+            const length = v.getUint16(p)
+            if (length < 2 || p + length > bytes.length) fail('invalid')
+            if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+                if (length < 8 || size) fail('invalid')
+                size = dimensions(v.getUint16(p + 5), v.getUint16(p + 3))
+            } else if (marker === 0xda) {
+                if (length < 6 || !size) fail('invalid')
+                inScan = sawScan = true
+            }
+            p += length
+        }
+        fail('invalid')
+    }
+    if (mime === 'image/webp') {
+        if (v.getUint32(4, true) + 8 !== bytes.length) fail('invalid')
+        let size: ReturnType<typeof dimensions> | undefined
+        let extended: ReturnType<typeof dimensions> | undefined
+        for (let p = 12, count = 0; p < bytes.length && ++count <= 65536;) {
+            if (p + 8 > bytes.length) fail('invalid')
+            const name = tag(p), length = v.getUint32(p + 4, true), d = p + 8
+            const next = d + length + (length % 2)
+            if (next > bytes.length) fail('invalid')
+            if (name === 'ANIM' || name === 'ANMF') fail('animated')
+            if (name === 'VP8X') {
+                if (length !== 10 || extended) fail('invalid')
+                if (bytes[d] & 2) fail('animated')
+                const read24 = (i: number) => bytes[i] | (bytes[i+1] << 8) | (bytes[i+2] << 16)
+                extended = dimensions(1 + read24(d+4), 1 + read24(d+7))
+            } else if (name === 'VP8 ' || name === 'VP8L') {
+                if (size) fail('invalid')
+                if (name === 'VP8 ') {
+                    if (length < 10 || bytes[d+3] !== 0x9d || bytes[d+4] !== 0x01 || bytes[d+5] !== 0x2a) fail('invalid')
+                    size = dimensions(v.getUint16(d+6, true) & 0x3fff, v.getUint16(d+8, true) & 0x3fff)
+                } else {
+                    if (length < 5 || bytes[d] !== 0x2f) fail('invalid')
+                    const bits = v.getUint32(d+1, true)
+                    size = dimensions((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1)
+                }
+            }
+            p = next
+            if (p === bytes.length && size && (!extended || (extended.width === size.width && extended.height === size.height))) return { mime, ...size }
+        }
+        fail('invalid')
+    }
+    fail('unsupported')
+}
+
+export function nextImageName(name: string, format: ImageFormat, used: Set<string>) {
+    const clean = name.split(/[\\/]/).pop()?.replace(/\.[^.]*$/, '').replace(/[<>:"|?*\p{Cc}\p{Cf}]/gu, '-').replace(/[. ]+$/, '').trim()
+    let stem = Array.from(clean || 'image').slice(0, 100).join('')
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem)) stem = '_' + stem
+    const ext = rasterExtension(format)!
+    let result = stem + '.' + ext
+    for (let n = 2; used.has(result.normalize('NFC').toLowerCase()); ++n) result = stem + ' (' + n + ').' + ext
+    used.add(result.normalize('NFC').toLowerCase())
+    return result
+}
+
+export async function convertLocalImage(file: File, format: ImageFormat, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (file.size > IMAGE_LIMITS.fileBytes) fail('large')
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const info = inspectLocalImage(bytes)
+    signal.throwIfAborted()
+    // Retype from the signature rather than trusting the extension or OS MIME.
+    const url = URL.createObjectURL(new Blob([bytes], { type: info.mime }))
+    const img = new Image()
+    const canvas = document.createElement('canvas')
+    try {
+        img.src = url
+        await img.decode()
+        signal.throwIfAborted()
+        const size = dimensions(img.naturalWidth, img.naturalHeight)
+        // JPEG/WebP EXIF orientation can swap the displayed axes.
+        if (!((size.width === info.width && size.height === info.height) || (size.height === info.width && size.width === info.height))) fail('invalid')
+        canvas.width = size.width
+        canvas.height = size.height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) fail('unsupported')
+        if (format === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
+        ctx.drawImage(img, 0, 0)
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, format, 0.92))
+        signal.throwIfAborted()
+        // Unsupported encoders can silently substitute PNG. Never mislabel that file.
+        if (!blob || !blob.size || blob.type !== format || blob.size > IMAGE_LIMITS.batchBytes) fail('output')
+        if (sniffRasterType(new Uint8Array(await blob.slice(0, 64).arrayBuffer())) !== format) fail('output')
+        return { blob, ...size }
+    } finally {
+        URL.revokeObjectURL(url)
+        img.removeAttribute('src')
+        canvas.width = canvas.height = 0
+    }
+}

@@ -12,6 +12,7 @@ import {
     DialogTitle,
     DialogTrigger,
 } from '@/components/ui/dialog'
+import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { CARGOFIT_URL, CARGOFIT_COPY } from '@/lib/related-tools'
 import { i18n, type Locale } from '@/lib/i18n/config'
 
@@ -48,6 +49,9 @@ export function ExternalToolsMenu({ triggerClassName = '' }: { triggerClassName?
                 </DialogHeader>
 
                 <div className="divide-y border-y">
+                        <a href={`/${locale}/image-converter`} className="block rounded px-1 py-2 text-xs font-medium hover:bg-accent focus-visible:ring-2">
+                            {IMAGE_COPY[locale].title}
+                        </a>
                     <a
                         href={CARGOFIT_URL}
                         target="_blank"
