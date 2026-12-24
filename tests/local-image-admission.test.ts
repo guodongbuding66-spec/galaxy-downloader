@@ -72,3 +72,78 @@ describe('local image handoff at-most-once admission', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
+it('shares the mutating ACK slot across image, ZIP and CBZ controls without replaying offline fallback during an ambiguous pending admission', async()=>{
+  let heldResolve!: (response: Response)=>void
+  let startedResolve!: ()=>void
+  const held=new Promise<Response>(resolve=>{heldResolve=resolve})
+  const started=new Promise<void>(resolve=>{startedResolve=resolve})
+  let posts=0
+  let offline=false
+  const f=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+    if(String(input).endsWith('/status')){
+      if(offline)throw new TypeError('offline fixture')
+      return status()
+    }
+    expect(init?.method).toBe('POST')
+    posts++
+    if(posts===1){startedResolve();return held}
+    return accepted()
+  })
+  vi.stubGlobal('fetch',f)
+  const {submitLocalImageDownload,canUseWebImageFallback}=await import('@/lib/local-image-engine')
+  const first=submitLocalImageDownload({...job,package:true,archiveFormat:'zip'})
+  await started
+  const other=await submitLocalImageDownload({...job,package:true,archiveFormat:'cbz'})
+  expect(other.outcome).toBe('busy')
+  expect(canUseWebImageFallback(other)).toBe(false)
+  expect(posts).toBe(1)
+  offline=true
+  const offlineResult=await submitLocalImageDownload(job)
+  expect(canUseWebImageFallback(offlineResult)).toBe(false)
+  expect(posts).toBe(1)
+  heldResolve(accepted())
+  expect((await first).outcome).toBe('accepted')
+  expect(canUseWebImageFallback(await submitLocalImageDownload(job))).toBe(true)
+  offline=false
+  const deliberateLater=await submitLocalImageDownload({...job,package:true,archiveFormat:'cbz'})
+  expect(deliberateLater.outcome).toBe('accepted')
+  expect(posts).toBe(2)
+})
+it('claims the admission before a slow GET, blocks every overlapping action, and releases after lost ACK',async()=>{
+  let releaseProbe!: (value:Response)=>void
+  let readyResolve!:()=>void
+  const ready=new Promise<void>(r=>{readyResolve=r})
+  let postStartedResolve!:()=>void
+  const postStarted=new Promise<void>(r=>{postStartedResolve=r})
+  let rejectPost!:(error:Error)=>void
+  const waitingPost=new Promise<Response>((_,reject)=>{rejectPost=reject})
+  let probes=0
+  let posts=0
+  let immediate=false
+  vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>{
+    if(String(input).endsWith('/status')){
+      probes++
+      if(immediate)return status()
+      return new Promise<Response>(resolve=>{releaseProbe=resolve;readyResolve()})
+    }
+    posts++
+    if(posts===1){postStartedResolve();return waitingPost}
+    return accepted()
+  }))
+  const {submitLocalImageDownload,canUseWebImageFallback}=await import('@/lib/local-image-engine')
+  const a=submitLocalImageDownload(job)
+  await ready
+  expect((await submitLocalImageDownload({...job,package:true,archiveFormat:'cbz'})).outcome).toBe('busy')
+  expect(probes).toBe(1)
+  expect(posts).toBe(0)
+  releaseProbe(status())
+  await postStarted
+  expect((await submitLocalImageDownload(job)).outcome).toBe('busy')
+  expect(posts).toBe(1)
+  rejectPost(new TypeError('lost acknowledgement'))
+  const lost=await a
+  expect(lost.outcome).toBe('unknown');expect(canUseWebImageFallback(lost)).toBe(false)
+  immediate=true
+  expect((await submitLocalImageDownload(job)).outcome).toBe('accepted')
+  expect(posts).toBe(2)
+})

@@ -1,8 +1,9 @@
 'use client'
-import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent } from 'react'
 import { useAppLocale } from '@/i18n/client'
 import { IMAGE_COPY } from '@/lib/image-converter-copy'
-import { checkBatch, convertLocalImage, DEFAULT_IMAGE_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, type Failure, type ImageFormat } from '@/lib/local-image-converter'
+import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
+import { checkBatch, convertLocalImage, DEFAULT_IMAGE_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, type Failure, type ImageFormat } from '@/lib/local-image-converter'
 
 const subscribeReady = () => () => {}
 const clientReady = () => true
@@ -12,15 +13,27 @@ const serverReady = () => false
 const SAVE_COOLDOWN_MS = 150
 
 type Row = { source: string; name?: string; url?: string; detail?: string; error?: Failure }
+type QueuedFile = { id: number; file: File }
+type ResizeMode = 'long-edge' | 'contain' | 'cover'
 export function LocalImageConverter() {
     const locale = useAppLocale()
     const c = IMAGE_COPY[locale]
+    const l = IMAGE_LAYOUT_COPY[locale]
     const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady)
-    const [files, setFiles] = useState<File[]>([])
+    const [files, setFiles] = useState<QueuedFile[]>([])
+    const queue = useRef<QueuedFile[]>([])
+    const nextId = useRef(0)
+    const [queueMessage, setQueueMessage] = useState<''|'dropFilesOnly'|'dropLimit'|'orderChanged'>('')
     const [format, setFormat] = useState<ImageFormat>('image/png')
     const [maximum, setMaximum] = useState('')
     const [quality, setQuality] = useState(DEFAULT_IMAGE_QUALITY)
+    const [resizeMode, setResizeMode] = useState<ResizeMode>('long-edge')
+    const [targetWidth, setTargetWidth] = useState('')
+    const [targetHeight, setTargetHeight] = useState('')
+    const [allowUpscale, setAllowUpscale] = useState(false)
     const maximumSide = parseMaximumSide(maximum)
+    const exactSize = parseExactImageSize(targetWidth, targetHeight)
+    const validSize = resizeMode === 'long-edge' ? maximumSide !== undefined : exactSize !== undefined
     const [rows, setRows] = useState<Row[]>([])
     const [status, setStatus] = useState<''|'working'|'ready'|'cancelled'|'batch'|'zipError'>('')
     const [zip, setZip] = useState('')
@@ -58,14 +71,56 @@ export function LocalImageConverter() {
         }, SAVE_COOLDOWN_MS)
     }
     const keep = (blob: Blob) => { const url = URL.createObjectURL(blob); urls.current.add(url); return url }
+    const replaceQueue = (next: QueuedFile[]) => {
+        clearOutputs()
+        queue.current = next
+        setFiles(next)
+        setQueueMessage('')
+    }
     const select = (next: File[]) => {
         if (task.current) return
-        clearOutputs()
-        try { if (next.length) checkBatch(next); setFiles(next) }
-        catch { setFiles([]); setStatus('batch') }
+        try { if (next.length) checkBatch(next); replaceQueue(next.map(file => ({id:nextId.current++,file}))) }
+        catch { replaceQueue([]); setStatus('batch') }
+    }
+    const dragOver = (event: DragEvent) => {
+        // Prevent the browser navigating away on a dropped file or link.
+        // Never dereference URL, text, HTML or other drag payloads.
+        event.preventDefault()
+        event.dataTransfer.dropEffect = ready && !task.current && event.dataTransfer.types.includes('Files') ? 'copy' : 'none'
+    }
+    const drop = (event: DragEvent) => {
+        event.preventDefault()
+        if (!ready || task.current) return
+        const dropped = Array.from(event.dataTransfer.files)
+        // No directory recursion. Browser support for directory identification
+        // varies; unidentified/non-raster files still fail static validation.
+        const hasDirectory = Array.from(event.dataTransfer.items).some(item =>
+            item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory)
+        if (!dropped.length || hasDirectory) { setQueueMessage('dropFilesOnly'); return }
+        try { checkBatch([...queue.current.map(item=>item.file), ...dropped]) }
+        catch { setQueueMessage('dropLimit'); return }
+        replaceQueue([...queue.current, ...dropped.map(file => ({id:nextId.current++,file}))])
+    }
+    const move = (id: number, offset: -1|1) => {
+        if (task.current) return
+        const next = [...queue.current]
+        const index = next.findIndex(item => item.id === id)
+        if (index < 0 || index+offset < 0 || index+offset >= next.length) return
+        const removed = next.splice(index,1)
+        next.splice(index+offset,0,removed[0]!)
+        replaceQueue(next)
+        setQueueMessage('orderChanged')
+    }
+    const remove = (id: number) => {
+        if (task.current) return
+        replaceQueue(queue.current.filter(item=>item.id!==id))
     }
     const start = async () => {
-        if (task.current || !files.length || maximumSide === undefined) return
+        if (task.current || !queue.current.length || !validSize) return
+        const selected = queue.current.map(item=>item.file)
+        const options = resizeMode === 'long-edge'
+            ? {maximumSide:maximumSide!,quality}
+            : {maximumSide:null,quality,exact:{...exactSize!,mode:resizeMode,allowUpscale}}
         clearOutputs()
         const controller = new AbortController()
         const {signal} = controller
@@ -76,11 +131,11 @@ export function LocalImageConverter() {
         let total = 0
         let zipped = false
         try {
-            for (const file of files) {
+            for (const file of selected) {
                 signal.throwIfAborted()
                 let row: Row
                 try {
-                    const {blob, width, height} = await convertLocalImage(file, format, signal, {maximumSide, quality})
+                    const {blob, width, height} = await convertLocalImage(file, format, signal, options)
                     signal.throwIfAborted()
                     if (total + blob.size > IMAGE_LIMITS.batchBytes) throw new ImageConversionError('output')
                     total += blob.size
@@ -112,19 +167,43 @@ export function LocalImageConverter() {
         }
     }
     const cls = 'rounded-md border px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
-    return <main id="main-content" className="mx-auto w-full max-w-2xl space-y-5 px-4 py-8">
+    return <main id="main-content" className="mx-auto w-full max-w-2xl space-y-5 px-4 py-8" onDragOver={dragOver} onDrop={drop}>
         <h1 className="text-2xl font-semibold">{c.title}</h1>
         <p className="text-sm text-muted-foreground">{c.intro}</p>
         <p className="text-xs text-muted-foreground">{c.limits}</p>
         <div className="grid min-w-0 gap-4 rounded-lg border bg-card p-4">
-            <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif" multiple disabled={!ready || busy} onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
-            </label>
-            {files.length > 0 && <ul className="list-inside list-disc text-xs text-muted-foreground">{files.map((f,i)=><li className="break-all" key={i}>{f.name}</li>)}</ul>}
+            <div data-image-file-drop className="min-w-0 space-y-2 rounded-md border-2 border-dashed border-border p-3">
+                <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
+                    <input className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(Array.from(e.target.files ?? [])); e.target.value = '' }}/>
+                </label>
+                <p id="image-file-drop-hint" className="break-words text-xs text-muted-foreground">{l.dropHint}</p>
+            </div>
+            {queueMessage && <p role={queueMessage === 'orderChanged' ? 'status' : 'alert'} className="text-xs text-muted-foreground">{l[queueMessage]}</p>}
+            {files.length > 0 && <section aria-label={l.queueTitle} className="min-w-0 space-y-1">
+                <p className="text-xs font-medium">{l.queueTitle} · {files.length}/{IMAGE_LIMITS.files}</p>
+                <ol data-image-file-queue className="min-w-0 divide-y rounded-md border px-2">
+                    {files.map(({id,file},index)=><li className="min-w-0 space-y-1 py-2 text-xs" key={id} data-image-queue-row>
+                        <div className="flex min-w-0 gap-2"><span className="shrink-0 tabular-nums">{index+1}.</span><span className="min-w-0 break-all" data-image-queue-name>{file.name}</span></div>
+                        <div className="flex flex-wrap gap-1">
+                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" aria-label={l.moveUp+' · '+(index+1)+'. '+file.name} disabled={busy||index===0} onClick={()=>move(id,-1)}>{l.moveUp}</button>
+                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" aria-label={l.moveDown+' · '+(index+1)+'. '+file.name} disabled={busy||index===files.length-1} onClick={()=>move(id,1)}>{l.moveDown}</button>
+                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" aria-label={l.remove+' · '+(index+1)+'. '+file.name} disabled={busy} onClick={()=>remove(id)}>{l.remove}</button>
+                        </div>
+                    </li>)}
+                </ol>
+            </section>}
             <label className="grid gap-1 text-sm font-medium">{c.format}
                 <select className={cls+' bg-background'} value={format} disabled={!ready || busy} onChange={e=>{clearOutputs();setFormat(e.target.value as ImageFormat)}}>{FORMATS.map(f=><option key={f} value={f}>{f.slice(6).toUpperCase()}</option>)}</select>
             </label>
-            <div className="grid min-w-0 gap-2">
+            <fieldset className="grid min-w-0 gap-2">
+                <legend className="mb-1 text-sm font-medium">{l.resizeMode}</legend>
+                {(['long-edge','contain','cover'] as const).map(mode=><label key={mode} className="flex min-h-9 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
+                    <input type="radio" name="image-resize-mode" value={mode} checked={resizeMode===mode} disabled={!ready||busy}
+                        onChange={()=>{clearOutputs();setResizeMode(mode)}}/>
+                    <span className="min-w-0 break-words">{mode==='long-edge'?l.longEdgeMode:mode==='contain'?l.containMode:l.coverMode}</span>
+                </label>)}
+            </fieldset>
+            {resizeMode==='long-edge'?<div className="grid min-w-0 gap-2">
                 <label htmlFor="image-maximum-side" className="text-sm font-medium">{c.maximumSide}</label>
                 <input id="image-maximum-side" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric"
                     placeholder={c.original} value={maximum} disabled={!ready || busy}
@@ -132,7 +211,27 @@ export function LocalImageConverter() {
                     onChange={e=>{clearOutputs();setMaximum(e.target.value)}}/>
                 <p id="image-size-hint" className="text-xs text-muted-foreground">{c.sizeHint}</p>
                 {maximumSide === undefined && <p id="image-size-error" role="alert" className="text-sm text-destructive">{c.sizeError}</p>}
-            </div>
+            </div>:<div className="grid min-w-0 gap-2">
+                <div className="grid min-w-0 grid-cols-2 gap-2">
+                    <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-target-width">{l.width}
+                        <input id="image-target-width" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={targetWidth}
+                            disabled={!ready||busy} aria-invalid={!exactSize} aria-describedby="image-exact-hint image-exact-limit"
+                            onChange={e=>{clearOutputs();setTargetWidth(e.target.value)}}/>
+                    </label>
+                    <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-target-height">{l.height}
+                        <input id="image-target-height" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={targetHeight}
+                            disabled={!ready||busy} aria-invalid={!exactSize} aria-describedby="image-exact-hint image-exact-limit"
+                            onChange={e=>{clearOutputs();setTargetHeight(e.target.value)}}/>
+                    </label>
+                </div>
+                <p id="image-exact-limit" className={'text-xs '+(exactSize?'text-muted-foreground':'text-destructive')} role={!exactSize?'alert':undefined}>{l.exactLimit}</p>
+                <p id="image-exact-hint" className="text-xs text-muted-foreground">{resizeMode==='contain'?l.containHint:l.coverHint}</p>
+                <label className="flex min-h-9 min-w-0 items-center gap-2 text-sm">
+                    <input id="image-allow-upscale" type="checkbox" checked={allowUpscale} disabled={!ready||busy}
+                        onChange={e=>{clearOutputs();setAllowUpscale(e.target.checked)}}/>
+                    <span className="break-words">{l.allowUpscale}</span>
+                </label>
+            </div>}
             {format === 'image/png' || format === 'image/bmp' ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
                 <label className="flex flex-wrap justify-between gap-2 text-sm font-medium" htmlFor="image-quality">{c.quality}<span aria-hidden="true">{quality}%</span></label>
                 <input id="image-quality" type="range" className="w-full min-w-0 accent-primary" min={1} max={100} step={1}
@@ -140,12 +239,12 @@ export function LocalImageConverter() {
                     onChange={e=>{clearOutputs();setQuality(Number(e.target.value))}}/>
                 <p id="image-quality-hint" className="text-xs text-muted-foreground">{c.qualityHint}</p>
             </div>}
-            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || maximumSide === undefined} onClick={()=>void start()}>{c.start}</button>
+            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize} onClick={()=>void start()}>{c.start}</button>
             {busy && <button type="button" className={cls} onClick={()=>task.current?.abort()}>{c.stop}</button>}
         </div>
         <p role="status" aria-live="polite" className="text-sm">{status && c[status]} {files.length > 0 && status && (status==='working'||status==='ready'||status==='cancelled') && rows.length + ' / ' + files.length}{rows.length > 0 && ' · '+c.ok+': '+rows.filter(r=>r.url).length+' · '+c.failed+': '+rows.filter(r=>r.error).length}</p>
         {rows.length > 0 && <ul className="divide-y rounded-md border px-3">{rows.map((r,i)=><li key={i} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-            <span className="min-w-0 break-all">{r.source}{r.error ? ' · '+c[r.error] : ' → '+r.name+' · '+r.detail}</span>
+            <span className="min-w-0 break-all">{r.source}{r.error ? ' · '+(r.error==='coverTooSmall'?l.coverTooSmall:c[r.error]) : ' → '+r.name+' · '+r.detail}</span>
             {r.url && <a className={'font-medium underline'+(savePaused?' cursor-not-allowed opacity-50':'')}
                 href={r.url} download={r.name} onClick={saveClick} aria-disabled={savePaused}
                 aria-describedby="image-download-hint">{c.save}</a>}

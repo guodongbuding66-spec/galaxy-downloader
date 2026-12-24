@@ -77,8 +77,8 @@ function csvCell(value: unknown): string {
 }
 export function collectionMatrix(rows: CollectionRow[]): unknown[][] {
   return [
-    ['source','platform','title','author','published','caption','images','video','status','error'],
-    ...rows.map(({url,data,error}) => [url,data?.platform,data?.title,data?.author,data?.publishedAt,data ? collectionText(data) : '',data ? imageSources(data).length : 0,data?.downloadVideoUrl || data?.originDownloadVideoUrl || '',data ? 'ok' : 'failed',error]),
+    ['source','platform','title','author','published','caption','images','video','status','error','text_scope'],
+    ...rows.map(({url,data,error}) => [url,data?.platform,data?.title,data?.author,data?.publishedAt,data ? collectionText(data) : '',data ? imageSources(data).length : 0,data?.downloadVideoUrl || data?.originDownloadVideoUrl || '',data ? 'ok' : 'failed',error,data?.textScope || '']),
   ]
 }
 export function collectionCsv(rows: CollectionRow[]): string {

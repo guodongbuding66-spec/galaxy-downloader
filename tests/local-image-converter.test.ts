@@ -143,3 +143,27 @@ describe('GIF uses a separate full index decoder', () => {
         expect(()=>inspectLocalImage(Uint8Array.from([...header,...frame,59]))).toThrow('unsupported')
     })
 })
+
+describe('portable local image output names',()=>{
+    it('limits UTF-8 bytes including an actual extension and duplicate suffix',()=>{
+        const enc=new TextEncoder()
+        const names=new Set<string>()
+        for(const stem of ['货'.repeat(100),'😀'.repeat(100),'é'.repeat(100),'e\u0301'.repeat(100)]){
+            for(let i=0;i<12;i++){
+                const actual=nextImageName(stem+'.webp','image/png',names)
+                expect(actual.endsWith('.png')).toBe(true)
+                expect(enc.encode(actual).length).toBeLessThanOrEqual(255)
+                expect(enc.encode(actual.normalize('NFD')).length).toBeLessThanOrEqual(255)
+                expect(actual).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u)
+            }
+        }
+        expect(names.size).toBe(48)
+    })
+})
+
+it('avoids extended Windows device names with extension and superscript variants',()=>{
+    for(const stem of ['CONIN$','conout$','COM¹','LPT²','com³','Con .extra','LPT9.txt']){
+        expect(nextImageName(stem+'.webp','image/png',new Set())).toBe('_'+stem+'.png')
+    }
+    expect(nextImageName('COM10.webp','image/png',new Set())).toBe('COM10.png')
+})

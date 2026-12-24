@@ -91,6 +91,8 @@ export const EXTRA_PLATFORM_EVIDENCE: PlatformDirectoryEntry[] = [
       ...verified('image',['NASA','NASA Image Library','images.nasa.gov'],'downloadVerified','staticImages') },
     { key:'library-of-congress', name:'Library of Congress',
       ...verified('image',['LOC','Library of Congress','loc.gov','美国国会图书馆','美國國會圖書館'],'downloadVerified','staticImages') },
+    { key:'cleveland-museum-of-art', name:'The Cleveland Museum of Art',
+      ...verified('image',['CMA','Cleveland Museum of Art','clevelandart.org','克利夫兰艺术博物馆','克利夫蘭藝術博物館'],'downloadVerified','staticImages') },
     { key:'the-met-open-access', name:'The Met Open Access',
       ...verified('image',['Met','The Met','Metropolitan Museum','metmuseum.org','collectionapi.metmuseum.org'],'downloadVerified','directImageOnly') },
 ]

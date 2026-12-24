@@ -30,6 +30,7 @@ export type ApiErrorDetails = Record<string, unknown>
 export type VideoAudioMode = 'muxed' | 'separate' | 'pure_music' | 'not_applicable'
 export type ResultKind = 'video' | 'audio' | 'picker' | 'image'
 export type WebDocumentType = 'post' | 'article' | 'product' | 'gallery' | 'webpage'
+export type DocumentTextScope = 'body' | 'summary'
 
 export interface PodcastEpisodeInfo {
     id: string;
@@ -124,6 +125,8 @@ export interface UnifiedParseResult {
         desc?: string;
         /** Full post/article text when the parser can extract more than a short description. */
         textContent?: string;
+        /** Public generic semantic body, or an explicitly incomplete summary. */
+        textScope?: DocumentTextScope;
         /** Structure-preserving Markdown for article/document archives when available. */
         markdownContent?: string;
         author?: string;

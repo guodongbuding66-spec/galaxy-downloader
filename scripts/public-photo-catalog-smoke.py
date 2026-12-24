@@ -10,6 +10,7 @@ JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgK
 SOURCES = [
     ("nasa","https://images.nasa.gov/details/GSFC_20171208_Archive_e001788","https://images-assets.nasa.gov/image/GSFC_20171208_Archive_e001788/GSFC_20171208_Archive_e001788~large.jpg"),
     ("loc","https://www.loc.gov/item/2004664519/","https://tile.loc.gov/storage-services/service/pnp/cph/3g10000/3g11000/3g11100/3g11115v.jpg"),
+    ("cleveland","https://www.clevelandart.org/art/1974.1","https://openaccess-cdn.clevelandart.org/1974.1/1974.1_print.jpg"),
 ]
 LABEL = {"en":"not the archival master","zh":"非馆藏原始母版","zh-tw":"非館藏原始母版","ja":"保存用マスターではありません","es":"no el máster de archivo","ru":"не архивный мастер"}
 async def smoke(origin, chromium, fixture_dir):
