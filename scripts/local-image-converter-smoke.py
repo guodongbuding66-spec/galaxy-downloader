@@ -88,6 +88,11 @@ async def run(origin, chromium):
                     assert len(contents)==blob["size"] and hashlib.sha256(contents).hexdigest()==blob["hash"],name
                     print("Verified download:",name,flush=True)
                     data[name]=contents
+                    # Model separate human clicks, not a renderer burst. Chromium
+                    # LocalFrame rejects >10 download requests within one second
+                    # (ShouldThrottleDownload); every file still requires a real
+                    # download event and exact SHA-256.
+                    await asyncio.sleep(0.15)
                 zipped = ZipFile(io.BytesIO(data.pop("galaxy-images.zip")))
                 assert set(data)=={f"same.{ext}",f"same (2).{ext}",f"data.{ext}"}==set(zipped.namelist())
                 assert all(zipped.read(n)==b for n,b in data.items())
