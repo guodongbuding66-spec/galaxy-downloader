@@ -8,6 +8,8 @@ import io
 import hashlib
 import json
 import struct
+import random
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 from zipfile import ZipFile
@@ -360,16 +362,6 @@ async def run(origin, chromium):
             await expect(page.get_by_role("status").filter(has_text="Ready to save: 1 · Failed: 6")).to_be_visible()
             await expect(page.locator("main a[download]")).to_have_count(1)
             assert bmp_pixels(await save("same.bmp"))[:2]==(1,1)
-            # GIF is not advertised: reject even a genuine tiny still,
-            # and especially a multi-image stream, rather than flattening frames.
-            gif_header=b"GIF89a"+bytes([1,0,1,0,128,0,0,0,0,0,255,255,255])
-            gif_frame=bytes([44,0,0,0,0,1,0,1,0,0,2,2,68,1,0])
-            await file_input.set_input_files([
-                {"name":"still.gif","mimeType":"image/gif","buffer":gif_header+gif_frame+b";"},
-                {"name":"two-frames.gif","mimeType":"image/gif","buffer":gif_header+gif_frame+gif_frame+b";"}])
-            await start.click()
-            await expect(page.get_by_role("status").filter(has_text="Ready to save: 0 · Failed: 2")).to_be_visible()
-            await expect(page.locator("main a[download]")).to_have_count(0)
             # Exercise cancellation while the BMP writer yields between stripes.
             large=base64.b64decode(await page.evaluate("""()=>{
                 const c=document.createElement('canvas');c.width=c.height=1024;
@@ -409,6 +401,155 @@ async def run(origin, chromium):
             shortest=min(b-a for a,b in zip(probe["times"],probe["times"][1:]))
             assert shortest>=145,probe
             print("BMP bidirectional, row padding, orientation, pixel/ZIP equality, six invalid files, cancellation & retry verified; paced saves 39",flush=True)
+            # Independent GIF encoder fixture: dictionary code production
+            # is separate from variable-width byte packing; browser-native
+            # decoding and the original pixel matrices independently verify the result.
+            def gif_pack(pairs):
+                data=bytearray();acc=0;bits=0
+                for code,n in pairs:
+                    acc|=code<<bits;bits+=n
+                    while bits>=8: data.append(acc&255);acc>>=8;bits-=8
+                if bits:data.append(acc&255)
+                return bytes(data)
+            def gif_lzw(indices,minimum):
+                clear=1<<minimum;end=clear+1;free=end+1
+                codes=[clear];dictionary={};current=indices[0]
+                for index in indices[1:]:
+                    key=(current,index)
+                    if key in dictionary: current=dictionary[key];continue
+                    codes.append(current)
+                    if free<4096: dictionary[key]=free;free+=1
+                    current=index
+                codes.extend((current,end))
+                width=minimum+1;next_code=end+1;previous=False;pairs=[]
+                for code in codes:
+                    pairs.append((code,width))
+                    if code==clear: width=minimum+1;next_code=end+1;previous=False
+                    elif code!=end:
+                        if previous and next_code<4096:
+                            next_code+=1
+                            if next_code==1<<width and width<12:width+=1
+                        previous=True
+                return gif_pack(pairs),free
+            def gif_file(rows,palette,*,local=False,interlace=False,transparent=None,version=b"GIF89a",compressed=None,before=b"",after=b"",split=19):
+                h,w=len(rows),len(rows[0]);minimum=max(2,(len(palette)-1).bit_length())
+                depth=len(palette).bit_length()-2
+                colors=bytes(v for rgb in palette for v in rgb)
+                header=version+struct.pack("<HHBBB",w,h,0 if local else 128|depth,0,0)+(b"" if local else colors)
+                gce=b"" if transparent is None else bytes([33,249,4,1,0,0,transparent,0])
+                descriptor=bytes([44])+struct.pack("<HHHHB",0,0,w,h,(128|depth if local else 0)|(64 if interlace else 0))
+                if interlace:ordered=[v for first,step in ((0,8),(4,8),(2,4),(1,2)) for y in range(first,h,step) for v in rows[y]]
+                else:ordered=[v for row in rows for v in row]
+                if compressed is None:compressed,free=gif_lzw(ordered,minimum)
+                else:free=-1
+                sub=b"".join(bytes([len(compressed[i:i+split])])+compressed[i:i+split] for i in range(0,len(compressed),split))+b"\x00"
+                return header+before+gce+descriptor+(colors if local else b"")+bytes([minimum])+sub+after+b";",free
+            def gif_rgba(rows,palette,transparent=None):
+                return [len(rows[0]),len(rows),*[v for row in rows for idx in row for v in ((0,0,0,0) if idx==transparent else (*palette[idx],255))]]
+            def gf(name,data):return {"name":name,"mimeType":"image/gif","buffer":data}
+            basic_palette=[(255,0,0),(0,255,0),(0,0,255),(255,255,0)]
+            kw_rows=[[0,1,0,1,0,1,0]]
+            kw,_=gif_file(kw_rows,basic_palette,version=b"GIF87a",compressed=gif_pack([(4,3),(0,3),(1,3),(6,3),(8,4),(5,4)]),split=1)
+            local_rows=[[(x+y)%4 for x in range(3)] for y in range(9)]
+            local_gif,_=gif_file(local_rows,basic_palette,local=True,interlace=True,transparent=2,before=bytes([33,254,3,65,66,67,0]))
+            palette256=[(i,(i*37)&255,(i*73)&255) for i in range(256)]
+            rng=random.Random(21337)
+            dictionary_rows=[[rng.randrange(256) for x in range(128)] for y in range(64)]
+            dictionary_gif,free=gif_file(dictionary_rows,palette256,split=31)
+            assert free==4096,"fixture must fill the 12-bit dictionary"
+            fixtures=[
+                ("kw.gif",kw,gif_rgba(kw_rows,basic_palette)),
+                ("local.gif",local_gif,gif_rgba(local_rows,basic_palette,2)),
+                ("dict.gif",dictionary_gif,gif_rgba(dictionary_rows,palette256))]
+            for name,data,expected in fixtures:
+                assert await full_pixels(data,"image/gif")==expected,("independent native fixture decode",name)
+            await fmt_select.select_option(fmt_png);await max_side.fill("")
+            await file_input.set_input_files([gf(name,data) for name,data,_ in fixtures])
+            await start.click()
+            await expect(page.get_by_role("status").filter(has_text="Ready to save: 3 · Failed: 0")).to_be_visible()
+            gif_outputs={}
+            for name,_,expected in fixtures:
+                fn=name.removesuffix(".gif")+".png";gif_outputs[fn]=await save(fn)
+                assert await full_pixels(gif_outputs[fn],fmt_png)==expected,("actual app output",fn)
+            with ZipFile(io.BytesIO(await save("galaxy-images.zip"))) as z:
+                assert set(z.namelist())==set(gif_outputs) and all(z.read(n)==b for n,b in gif_outputs.items())
+            print("GIF87a KwKwK, GIF89a local table / transparency / interlace, 12-bit deferred clear: exact pixel and ZIP results",flush=True)
+            # Same transparent still -> BMP/JPEG white and WebP binary-alpha.
+            half_rows=[[0]*16+[2]*16 for _ in range(16)]
+            half,_=gif_file(half_rows,basic_palette,transparent=2,interlace=True)
+            for fmt,ext in (("image/bmp","bmp"),("image/jpeg","jpg"),("image/webp","webp")):
+                await file_input.set_input_files([gf("half.gif",half)])
+                await fmt_select.select_option(fmt);await max_side.fill("9" if fmt!="image/bmp" else "")
+                await start.click()
+                await expect(page.get_by_role("status").filter(has_text="Ready to save: 1 · Failed: 0")).to_be_visible()
+                out=await save("half."+ext)
+                if fmt=="image/bmp":
+                    w,h,rows=bmp_pixels(out)
+                    assert (w,h)==(32,16) and rows[8][7]==(255,0,0) and rows[8][28]==(255,255,255)
+                else:
+                    pixels=await inspect(out,fmt)
+                    assert pixels[:2]==[9,5]
+                    assert all(v>=245 for v in pixels[2:]) if fmt=="image/jpeg" else pixels[-1]==0
+            # Animated, unknown rendering, malformed LZW and partial-screen
+            # files are rejected independently, with a valid still in the batch.
+            tiny,_=gif_file([[0]],basic_palette)
+            frame=tiny[13+3*len(basic_palette):-1]
+            animated=tiny[:-1]+bytes([33,249,4,0,0,0,0,0])+frame+b";"
+            loop,_=gif_file([[0]],basic_palette,before=bytes([33,255,11])+b"NETSCAPE2.0"+bytes([3,1,0,0,0]))
+            unknown,_=gif_file([[0]],basic_palette,before=bytes([33,0x99,0]))
+            missing_end,_=gif_file([[0]],basic_palette,compressed=gif_pack([(4,3),(0,3)]))
+            bad_code,_=gif_file([[0]],basic_palette,compressed=gif_pack([(4,3),(7,3),(5,3)]))
+            overrun,_=gif_file([[0]],basic_palette,compressed=gif_pack([(4,3),(0,3),(1,3),(5,3)]))
+            partial=bytearray(kw);struct.pack_into("<H",partial,6,8)
+            bads=[gf("animated.gif",animated),gf("loop.gif",loop),gf("unknown.gif",unknown),gf("missing-end.gif",missing_end),
+                gf("bad-code.gif",bad_code),gf("overrun.gif",overrun),gf("partial.gif",bytes(partial))]
+            await file_input.set_input_files([*bads,gf("valid.gif",tiny)])
+            await fmt_select.select_option(fmt_png);await max_side.fill("");await start.click()
+            await expect(page.get_by_role("status").filter(has_text="Ready to save: 1 · Failed: 7")).to_be_visible()
+            await expect(page.get_by_text("animated.gif · Animated images are not converted.",exact=True)).to_be_visible()
+            await expect(page.get_by_text("loop.gif · Animated images are not converted.",exact=True)).to_be_visible()
+            await expect(page.locator("main a[download]")).to_have_count(1)
+            assert await full_pixels(await save("valid.png"),fmt_png)==gif_rgba([[0]],basic_palette)
+            giant=bytearray(tiny);struct.pack_into("<H",giant,6,8193)
+            await file_input.set_input_files([gf("trailer.gif",tiny[:-1]),gf("palette.gif",tiny[:17]),gf("giant.gif",bytes(giant))])
+            await start.click()
+            await expect(page.get_by_role("status").filter(has_text="Ready to save: 0 · Failed: 3")).to_be_visible()
+            await expect(page.locator("main a[download]")).to_have_count(0)
+            # Hold the decoder's first cooperative yield while another true UI
+            # Stop click cancels the task; do not rely on a fixed timing race.
+            big_gif,_=gif_file([[0]*512 for _ in range(512)],basic_palette,split=255)
+            await page.evaluate("""()=>{
+                window.__gifRead=Blob.prototype.arrayBuffer;
+                Blob.prototype.arrayBuffer=async function(...args){
+                    const bytes=await window.__gifRead.apply(this,args);
+                    if(this instanceof File&&this.name==='large.gif'){
+                        const timer=window.setTimeout;
+                        window.setTimeout=function(fn,delay,...rest){
+                            window.setTimeout=timer;
+                            if(delay===0){window.__gifContinue=()=>fn(...rest);return 0}
+                            return timer(fn,delay,...rest)
+                        }
+                    }
+                    return bytes
+                }
+            }""")
+            await file_input.set_input_files([gf("large.gif",big_gif)])
+            await start.click()
+            await page.wait_for_function("typeof window.__gifContinue === 'function'")
+            await page.get_by_role("button",name="Stop",exact=True).click()
+            await page.evaluate("()=>window.__gifContinue()")
+            await expect(page.get_by_role("status").filter(has_text="Stopped")).to_be_visible()
+            await expect(page.locator("main a[download]")).to_have_count(0)
+            await page.evaluate("()=>Blob.prototype.arrayBuffer=window.__gifRead")
+            await max_side.fill("31");await start.click()
+            await expect(page.get_by_role("status").filter(has_text="Ready to save: 1 · Failed: 0")).to_be_visible()
+            p=await inspect(await save("large.png"),fmt_png)
+            assert p==[31,31,255,0,0,255],p
+            probe=await page.evaluate("window.__saveProbe")
+            assert len(probe["times"])==48,probe
+            shortest=min(b-a for a,b in zip(probe["times"],probe["times"][1:]))
+            assert shortest>=145,probe
+            print("GIF all 4 output paths, 10 rejected inputs, partial-screen and animation refusal, cooperative Stop/retry; 48 paced desktop saves",flush=True)
             # User-visible mobile navigation, and all six localized pages at narrow width.
             await page.set_viewport_size({"width":320,"height":720})
             await page.goto(origin+"/en")
@@ -452,9 +593,23 @@ async def run(origin, chromium):
                     w,h,rows=bmp_pixels(await save("same.bmp"))
                     assert (w,h)==(9,5) and rows[4][8]==(255,255,255)
                     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                await page.get_by_role("combobox").select_option("image/png")
+                await expect(page.get_by_role("combobox").locator("option")).to_have_count(4)
+                await expect(page.locator("input[type=file]")).to_have_attribute("accept",re.compile(r"\.gif"))
+                gif_note={"en":"GIF input supports one full-canvas still frame","zh":"GIF 输入支持带调色板",
+                    "zh-tw":"GIF 輸入支援帶調色盤","ja":"GIF 入力は色テーブル付き","es":"La entrada GIF admite un único fotograma","ru":"Входной GIF: один статичный кадр"}
+                await expect(page.get_by_text(gif_note[loc],exact=False)).to_be_visible()
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                await page.locator("#image-maximum-side").fill("")
+                await file_input.set_input_files([gf("local.gif",local_gif)])
+                start_labels={"en":"Convert images","zh":"转换图片","zh-tw":"轉換圖片","ja":"変換する","es":"Convertir imágenes","ru":"Преобразовать"}
+                await page.get_by_role("button",name=start_labels[loc],exact=True).click()
+                await expect(page.locator('main a[download="local.png"]')).to_be_visible()
+                assert await full_pixels(await save("local.png"),fmt_png)==gif_rgba(local_rows,basic_palette,2)
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors, errors
             assert not [r for r in requests if r[0]!="GET"],requests
-            print(json.dumps({"batch":"16 input/output combinations (PNG/JPEG/WebP/BMP), actual bytes and pixels checked","bmp":"24-bit BI_RGB/40-byte header, both row directions, strict padding/offsets and white background, cancel/retry","save":"39 desktop + 2 narrow-screen actual downloads; byte verified","gif":"unsupported: still and multiple image streams explicitly rejected","invalid":"isolated per file","cancelRetry":True,"resize":"portrait/landscape/EXIF orientation, nearest-pixel, no upscale, limits","quality_bytes_1_vs_100":quality_bytes,"native_save_pacing":{"rapidDuplicatePrevented":True,"keyboard":True,"minimum_desktop_interval_ms":shortest},"discovery":"real desktop and mobile menus","locales":6,"pageErrors":errors,"uploads":0},ensure_ascii=False))
+            print(json.dumps({"batch":"20 supported input/output combinations (4 outputs, GIF as input only), actual bytes and pixels checked","bmp":"24-bit BI_RGB/40-byte header, both row directions, strict padding/offsets and white background, cancel/retry","save":"48 desktop + 8 narrow-screen actual downloads; byte verified","gif":"single full-canvas GIF87a/89a still, validated LZW and palettes, interlace/transparent, 10 invalid inputs rejected, cancel/retry","invalid":"isolated per file","cancelRetry":True,"resize":"portrait/landscape/EXIF orientation, nearest-pixel, no upscale, limits","quality_bytes_1_vs_100":quality_bytes,"native_save_pacing":{"rapidDuplicatePrevented":True,"keyboard":True,"minimum_desktop_interval_ms":shortest},"discovery":"real desktop and mobile menus","locales":6,"pageErrors":errors,"uploads":0},ensure_ascii=False))
         finally:
             await ctx.close()
             await browser.close()

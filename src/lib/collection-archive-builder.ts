@@ -17,7 +17,10 @@ type ArchiveOptions = {
   media: boolean
   subtitles: boolean
 }
-type ArchiveStats = { used: number; saved: number; savedSubtitles: number; failures: string[] }
+type ArchiveStats = {
+  used: number; saved: number; savedSubtitles: number; failures: string[]
+  skipped: string[]; imageRateLimited: boolean; deniedImageUrls: Map<string,401|403>
+}
 type ArchiveItem = Pick<ArchiveOptions, 'task' | 'copy' | 'setMessage'> & {
   data: ContentData
   row: CollectionRow
@@ -33,6 +36,14 @@ async function archiveImages({ data, row, n, total, prefix, writer, task, entry,
   for (const [index, {url, aliases}] of collectionImages(data).entries()) {
     if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
     if(index>=50){stats.failures.push(row.url+': image count exceeds 50');break}
+    const item='Item '+(n+1)+' image '+(index+1)+': '
+    // The relay's download bucket can apply to the entire archive. A 429
+    // ends image requests for this run, without silently trying another URL
+    // or origin. Explicit denials also prevent repeating the exact source
+    // across collection rows. Both states reset only on a new manual export.
+    if(stats.imageRateLimited){stats.skipped.push(item+copy.rateLimitedSkip);continue}
+    const denied=stats.deniedImageUrls.get(url)
+    if(denied){stats.skipped.push(item+copy.deniedDuplicateSkip+' (HTTP '+denied+')');continue}
     setMessage(copy.archivingImages + ' ' + (n+1) + '/' + total)
     try {
       const signal=AbortSignal.any([task.signal,AbortSignal.timeout(45000)])
@@ -40,6 +51,12 @@ async function archiveImages({ data, row, n, total, prefix, writer, task, entry,
       const type=response.headers.get('content-type') || ''
       if (response.status !== 200 || response.headers.has('content-range')) {
         void response.body?.cancel().catch(() => undefined)
+        if(response.status===429){
+          stats.imageRateLimited=true
+          setMessage(copy.imageRateLimit)
+          throw new Error(copy.imageRateLimit)
+        }
+        if(response.status===401||response.status===403)stats.deniedImageUrls.set(url,response.status)
         throw new Error('Image unavailable or incomplete: HTTP '+response.status)
       }
       if(!/^image\/(?:jpeg|jpg|png|webp|gif|avif|bmp|tiff)(?:;|$)/i.test(type)) throw new Error('Not a supported image')
@@ -106,7 +123,7 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
   const {default:JSZip} = await import('jszip')
   const zip = new JSZip()
   const writer=createIntegrityWriter(zip,task.signal)
-  const stats: ArchiveStats = {used:0, saved:0, savedSubtitles:0, failures:[]}
+  const stats: ArchiveStats = {used:0, saved:0, savedSubtitles:0, failures:[],skipped:[],imageRateLimited:false,deniedImageUrls:new Map()}
   const entries: ReaderEntry[] = []
   await writer.add('collection.csv',collectionCsv(rows))
   const {collectionXlsx}=await import('@/lib/collection-xlsx')
@@ -114,9 +131,10 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
   for (let n=0;n<rows.length;n++) {
     if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
     const row=rows[n]!, data=row.data
-    const entry: ReaderEntry = {row, images: [], files: [], failures: 0, failureDetails: []}
+    const entry: ReaderEntry = {row, images: [], files: [], failures: 0, failureDetails: [], skippedDetails: []}
     entries.push(entry)
     const priorFailures = stats.failures.length
+    const priorSkipped = stats.skipped.length
     if (!data) { const detail=row.url + ': ' + (row.error || copy.failed); stats.failures.push(detail); entry.failures=1; entry.failureDetails=[detail]; continue }
     const prefix=String(n+1).padStart(3,'0')+'/'
     await writer.add(prefix+'caption.txt',collectionText(data))
@@ -129,14 +147,15 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
     await writer.add(prefix+'caption.md',data.markdownContent ? offlineCollectionMarkdown(data.markdownContent,entry.images) : ('# '+data.title+'\n\n'+collectionText(data)))
     entry.failureDetails=stats.failures.slice(priorFailures)
     entry.failures=entry.failureDetails.length
+    entry.skippedDetails=stats.skipped.slice(priorSkipped)
   }
   if(task.signal.aborted)throw new DOMException('Cancelled','AbortError')
   setMessage(copy.integrityPreparing)
   await writer.add('index.html',buildOfflineReader(entries,options.locale || 'en',copy))
   await writer.add('verify.html',buildIntegrityVerifier(options.locale || 'en',copy))
-  await writer.add('archive-report.json',JSON.stringify({savedAssets:stats.saved,savedSubtitleTracks:stats.savedSubtitles,bytes:stats.used,failures:stats.failures},null,2))
+  await writer.add('archive-report.json',JSON.stringify({savedAssets:stats.saved,savedSubtitleTracks:stats.savedSubtitles,bytes:stats.used,failures:stats.failures,skippedAssets:stats.skipped.length,skipped:stats.skipped,imageRateLimited:stats.imageRateLimited},null,2))
   writer.finish()
   const blob=await zip.generateAsync({type:'blob',compression:'STORE'})
   if(task.signal.aborted)throw new DOMException('Cancelled','AbortError')
-  return {blob, saved:stats.saved, failed:stats.failures.length}
+  return {blob, saved:stats.saved, failed:stats.failures.length, skipped:stats.skipped.length, imageRateLimited:stats.imageRateLimited}
 }

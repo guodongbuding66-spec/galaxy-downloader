@@ -25,6 +25,13 @@ export type PreparedImageDownload = {
     converted: boolean;
 };
 
+export class ImageAccessError extends Error {
+    constructor(readonly status: 401|403|429) {
+        super('Image upstream denied access or rate limited the request');
+        this.name='ImageAccessError';
+    }
+}
+
 export class ImageRelayLimitError extends Error {
     constructor() {
         super('Image exceeds the public relay size limit and requires Local Engine');
@@ -178,12 +185,20 @@ export async function fetchImageBlobCandidates(candidates: string[]): Promise<Re
             continue;
         }
 
+        if (response.status === 401 || response.status === 403 || response.status === 429) {
+            void response.body?.cancel().catch(() => undefined);
+            throw new ImageAccessError(response.status);
+        }
         if (response.status === 413) {
             // A declared-size overflow is known before the relay starts.
             throw new ImageRelayLimitError();
         }
-        if (!response.ok) {
-            lastError = new Error(`HTTP ${response.status}`);
+        // 206 is "ok" to Fetch but not a complete image. Even an HTTP 200
+        // with a Content-Range is ambiguous: never mark it saved or add it
+        // to a supposedly complete archive. A later full 200 may still work.
+        if (response.status !== 200 || response.headers.has('content-range')) {
+            void response.body?.cancel().catch(() => undefined);
+            lastError = new Error(`Incomplete or unavailable image: HTTP ${response.status}`);
             continue;
         }
 
@@ -201,6 +216,18 @@ export async function fetchImageBlobCandidates(candidates: string[]): Promise<Re
                 throw new ImageRelayLimitError();
             }
             lastError = error;
+            continue;
+        }
+
+        const declaredLength = response.headers.get('content-length');
+        const encoding = response.headers.get('content-encoding')?.trim().toLowerCase();
+        // CORS may expose Content-Length but conceal Content-Encoding;
+        // don't mistake a successfully decoded compressed response for a
+        // truncated identity transfer. Same-origin relay responses are identity.
+        const identityLength = encoding === 'identity' || (!encoding && response.type !== 'cors' && response.type !== 'opaque');
+        if (!blob.size || (identityLength && declaredLength !== null &&
+            (!/^\d+$/.test(declaredLength) || Number(declaredLength) !== blob.size))) {
+            lastError = new Error('Empty or incomplete image body');
             continue;
         }
 

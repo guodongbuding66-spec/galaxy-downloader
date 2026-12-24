@@ -1,9 +1,10 @@
 import { rasterExtension, sniffRasterType } from './raster-image-file'
+import { decodeStaticGif, paintStaticGif, GifDecodeError, GIF_DECODE_BUDGET_MS } from './local-static-gif'
 
 export const FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'] as const
 export type ImageFormat = (typeof FORMATS)[number]
 export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
-export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings'
+export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings' | 'complex'
 export class ImageConversionError extends Error {
     constructor(readonly reason: Failure) { super(reason) }
 }
@@ -115,7 +116,8 @@ function pngCrc(bytes: Uint8Array, start: number, end: number) {
     return (crc ^ 0xffffffff) >>> 0
 }
 
-// Inspect the container before allocating a decoder/canvas. Do not silently flatten an animation.
+// Native format envelopes; GIF instead goes through the complete bounded index decoder.
+// Inspect before allocating a decoder/canvas; never silently flatten an animation.
 export function inspectLocalImage(bytes: Uint8Array) {
     if (!bytes.length) fail('invalid')
     if (bytes.length > IMAGE_LIMITS.fileBytes) fail('large')
@@ -231,20 +233,35 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     scaledImageSize(1, 1, options.maximumSide)
     if (file.size > IMAGE_LIMITS.fileBytes) fail('large')
     const bytes = new Uint8Array(await file.arrayBuffer())
-    const info = inspectLocalImage(bytes)
     signal.throwIfAborted()
-    // Retype from the signature rather than trusting the extension or OS MIME.
-    const url = URL.createObjectURL(new Blob([bytes], { type: info.mime }))
-    const img = new Image()
     const canvas = document.createElement('canvas')
+    let nativeUrl: string | undefined, img: HTMLImageElement | undefined, gifCanvas: HTMLCanvasElement | undefined
     try {
-        img.src = url
-        await img.decode()
-        signal.throwIfAborted()
-        const original = dimensions(img.naturalWidth, img.naturalHeight)
-        // JPEG/WebP EXIF orientation can swap the displayed axes.
-        if (!(original.width === info.width && original.height === info.height) &&
-            !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
+        let original: ReturnType<typeof dimensions>
+        let source: CanvasImageSource
+        if (sniffRasterType(bytes) === 'image/gif') {
+            const deadline=performance.now()+GIF_DECODE_BUDGET_MS
+            const decoded=await decodeStaticGif(bytes,IMAGE_LIMITS,signal,deadline)
+            signal.throwIfAborted()
+            gifCanvas=document.createElement('canvas')
+            await paintStaticGif(gifCanvas,decoded,signal,deadline)
+            original=dimensions(decoded.width,decoded.height)
+            source=gifCanvas
+        } else {
+            const info = inspectLocalImage(bytes)
+            signal.throwIfAborted()
+            // Retype from the signature rather than trusting the extension or OS MIME.
+            nativeUrl = URL.createObjectURL(new Blob([bytes], { type: info.mime }))
+            img = new Image()
+            img.src = nativeUrl
+            await img.decode()
+            signal.throwIfAborted()
+            original = dimensions(img.naturalWidth, img.naturalHeight)
+            // JPEG/WebP EXIF orientation can swap the displayed axes.
+            if (!(original.width === info.width && original.height === info.height) &&
+                !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
+            source=img
+        }
         const size = scaledImageSize(original.width, original.height, options.maximumSide)
         canvas.width = size.width
         canvas.height = size.height
@@ -253,7 +270,9 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         if (format === 'image/jpeg' || format === 'image/bmp') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
         ctx.imageSmoothingEnabled = true
         ctx.imageSmoothingQuality = 'high'
-        ctx.drawImage(img, 0, 0, size.width, size.height)
+        ctx.drawImage(source, 0, 0, size.width, size.height)
+        // The validated GIF source is no longer needed during output encoding.
+        if (gifCanvas) gifCanvas.width=gifCanvas.height=0
         const blob = format === 'image/bmp' ? await encodeBmp24(ctx, size.width, size.height, signal) :
             await new Promise<Blob | null>(resolve =>
                 canvas.toBlob(resolve, format, format === 'image/png' ? undefined : options.quality / 100))
@@ -263,9 +282,13 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         if (sniffRasterType(new Uint8Array(await blob.slice(0, 64).arrayBuffer())) !== format) fail('output')
         signal.throwIfAborted()
         return { blob, ...size }
+    } catch(error) {
+        if (error instanceof GifDecodeError) fail(error.reason)
+        throw error
     } finally {
-        URL.revokeObjectURL(url)
-        img.removeAttribute('src')
+        if (nativeUrl) URL.revokeObjectURL(nativeUrl)
+        img?.removeAttribute('src')
+        if (gifCanvas) gifCanvas.width=gifCanvas.height=0
         canvas.width = canvas.height = 0
     }
 }

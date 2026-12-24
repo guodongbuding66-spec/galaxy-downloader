@@ -98,7 +98,7 @@ function normalizeUpstreamUrl(url: URL): URL {
     return normalizedUrl;
 }
 
-async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers, exact: boolean): Promise<Response> {
+async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers, exact: boolean, signal: AbortSignal): Promise<Response> {
     let current = exact ? initialUrl : normalizeUpstreamUrl(initialUrl);
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
         if (!isSafePublicImageUrl(current)) throw new Error('Image redirect target is not allowed');
@@ -107,6 +107,7 @@ async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers, exa
             headers: upstreamHeaders,
             redirect: 'manual',
             cache: 'no-store',
+            signal,
         });
         if (response.status >= 300 && response.status < 400) {
             const location = response.headers.get('location');
@@ -121,7 +122,12 @@ async function fetchUpstreamImage(initialUrl: URL, upstreamHeaders: Headers, exa
     throw new Error('Image exceeded redirect limit');
 }
 
-async function fetchImageCandidates(rawUrls: string[], upstreamHeaders: Headers, exact: boolean): Promise<Response> {
+class ImageUpstreamRejection extends Error {
+    constructor(readonly status: 401|403|429, readonly retryAfter?: string) {
+        super('Upstream image access denied or rate limited');
+    }
+}
+async function fetchImageCandidates(rawUrls: string[], upstreamHeaders: Headers, exact: boolean, signal: AbortSignal): Promise<Response> {
     let lastError: unknown = null;
 
     for (const rawUrl of rawUrls) {
@@ -131,13 +137,20 @@ async function fetchImageCandidates(rawUrls: string[], upstreamHeaders: Headers,
                 lastError = new Error('Image candidate is not allowed');
                 continue;
             }
-            const response = await fetchUpstreamImage(candidate, upstreamHeaders, exact);
+            signal.throwIfAborted();
+            const response = await fetchUpstreamImage(candidate, upstreamHeaders, exact, signal);
+            if (response.status === 401 || response.status === 403 || response.status === 429) {
+                const delay = response.headers.get('retry-after');
+                void response.body?.cancel().catch(() => undefined);
+                throw new ImageUpstreamRejection(response.status, delay && /^\d{1,8}$/.test(delay) ? delay : undefined);
+            }
             const contentType = (response.headers.get('content-type') || '').split(';')[0]!.trim().toLowerCase();
             const imageLike = SAFE_RASTER_CONTENT_TYPES.has(contentType) || GENERIC_BINARY_CONTENT_TYPES.has(contentType);
             if (response.status === 200 && response.body && imageLike) return response;
             void response.body?.cancel();
             lastError = new Error(`Image candidate failed (${response.status || 'invalid content'})`);
         } catch (error) {
+            if (error instanceof ImageUpstreamRejection || signal.aborted) throw error;
             lastError = error;
         }
     }
@@ -174,8 +187,10 @@ function unwrapNestedImageProxyUrl(targetUrl: URL): URL {
     }
 }
 
-function imageError(error: string, status: number): NextResponse {
-    const response = NextResponse.json({ error }, { status });
+function imageError(error: string, status: number, code?: string, retryAfter?: string): NextResponse {
+    const response = NextResponse.json(code ? { error, code } : { error }, { status });
+    response.headers.set('Cache-Control','no-store');
+    if (retryAfter) response.headers.set('Retry-After',retryAfter);
     setXRobotsTag(response.headers, ['noindex', 'nofollow', 'noarchive', 'noimageindex']);
     return response;
 }
@@ -223,14 +238,25 @@ export async function GET(request: NextRequest) {
     if (referer) upstreamHeaders.set('Referer', referer);
 
     let upstreamResponse: Response;
+    // Deadline for upstream headers/redirects, cleared before streaming so a
+    // valid slow image is not truncated merely because the header timer elapsed.
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(),15_000);
     try {
-        upstreamResponse = await fetchImageCandidates(exact ? [targetUrl.toString()] : originalImageCandidates(targetUrl.toString()), upstreamHeaders, exact);
+        upstreamResponse = await fetchImageCandidates(exact ? [targetUrl.toString()] : originalImageCandidates(targetUrl.toString()), upstreamHeaders, exact, AbortSignal.any([request.signal,timeout.signal]));
     } catch (error) {
-        console.error('Failed to fetch upstream image', {
-            url: targetUrl.toString(),
-            error: error instanceof Error ? error.message : String(error),
-        });
-        return imageError('Failed to fetch image from upstream', 502);
+        if (error instanceof ImageUpstreamRejection) {
+            if (error.status === 429) return imageError('Upstream image service rate limited the request.',429,'RATE_LIMITED',error.retryAfter);
+            return imageError('Upstream image service denied access.',error.status,error.status === 401 ? 'AUTH_REQUIRED' : 'ACCESS_DENIED');
+        }
+        if (timeout.signal.aborted) return imageError('Upstream image request timed out.',504,'UPSTREAM_ERROR');
+        if (request.signal.aborted) return imageError('Image request cancelled.',499);
+        // Signed query/path information and upstream debug content never go
+        // into logs or the public response.
+        console.warn('Image upstream fetch failed');
+        return imageError('Failed to fetch image from upstream', 502, 'UPSTREAM_ERROR');
+    } finally {
+        clearTimeout(timer);
     }
 
     const declaredLength = declaredContentLength(upstreamResponse.headers);

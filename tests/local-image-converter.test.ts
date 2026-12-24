@@ -136,12 +136,10 @@ describe('24-bit uncompressed BMP', () => {
     })
 })
 
-describe('GIF support boundary', () => {
-    it('refuses both a still and multi-image GIF until full LZW/frame validation exists', () => {
+describe('GIF uses a separate full index decoder', () => {
+    it('does not treat the native envelope inspector as a complete GIF validator', () => {
         const header=[71,73,70,56,57,97,1,0,1,0,128,0,0,0,0,0,255,255,255]
         const frame=[44,0,0,0,0,1,0,1,0,0,2,2,68,1,0]
-        for(const frames of [frame,[...frame,...frame]]) {
-            expect(()=>inspectLocalImage(Uint8Array.from([...header,...frames,59]))).toThrow('unsupported')
-        }
+        expect(()=>inspectLocalImage(Uint8Array.from([...header,...frame,59]))).toThrow('unsupported')
     })
 })

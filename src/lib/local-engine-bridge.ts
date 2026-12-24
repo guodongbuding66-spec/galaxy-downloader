@@ -1,3 +1,4 @@
+import { abortableResult } from '@/lib/abortable-result'
 import { isTerminalParseCode } from '@/lib/parse-access-policy'
 import {
   LOCAL_ENGINE_REQUIRED_VERSION,
@@ -321,27 +322,35 @@ async function bridgeFetch(
   timeoutMs = LOCAL_ENGINE_REQUEST_TIMEOUT_MS,
 ): Promise<Response> {
   let lastError: unknown = null
+  const callerSignal = init?.signal
 
   for (const baseUrl of candidateBaseUrls()) {
+    callerSignal?.throwIfAborted()
     const controller = new AbortController()
     const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs)
     try {
       const requestInit: LoopbackRequestInit = {
         cache: 'no-store',
         ...init,
-        signal: controller.signal,
+        // Keep the caller linked after response headers so cancellation also
+        // stops a body read. A local timeout still permits the existing
+        // alternate loopback address; caller cancellation never does.
+        signal: callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal,
         targetAddressSpace: 'loopback',
       }
-      const response = await fetch(`${baseUrl}${path}`, requestInit)
+      const response = await abortableResult(fetch(`${baseUrl}${path}`, requestInit), callerSignal)
+      callerSignal?.throwIfAborted()
       preferredBridgeBaseUrl = baseUrl
       return response
     } catch (error) {
+      callerSignal?.throwIfAborted()
       lastError = error
     } finally {
       window.clearTimeout(timeoutId)
     }
   }
 
+  callerSignal?.throwIfAborted()
   throw lastError instanceof Error ? lastError : new Error('Local engine bridge is unreachable')
 }
 
@@ -559,16 +568,19 @@ export function getLastLocalEngineBridgeDiagnostic(): string | null {
   return lastBridgeDiagnostic
 }
 
-export async function getLocalEngineBridgeStatus(): Promise<LocalEngineBridgeStatus | null> {
+export async function getLocalEngineBridgeStatus(signal?: AbortSignal): Promise<LocalEngineBridgeStatus | null> {
   try {
-    const response = await bridgeFetch('/status')
+    signal?.throwIfAborted()
+    const response = await bridgeFetch('/status', signal ? {signal} : undefined)
+    signal?.throwIfAborted()
     if (!response.ok) {
       lastBridgeDiagnostic = response.status === 403
         ? 'Galaxy Local Engine 拒绝了当前网站来源。请升级本地引擎或重新运行 install.cmd。'
         : localNetworkHelp(`HTTP ${response.status}`)
       return null
     }
-    const payload = await response.json() as unknown
+    const payload = await abortableResult(response.json(), signal) as unknown
+    signal?.throwIfAborted()
     const normalized = normalizeLocalEngineBridgeStatusPayload(payload)
     if (!normalized) {
       lastBridgeDiagnostic = 'Galaxy Local Engine 返回了无效状态，请重新启动本地引擎。'
@@ -582,12 +594,13 @@ export async function getLocalEngineBridgeStatus(): Promise<LocalEngineBridgeSta
     lastBridgeDiagnostic = null
     return normalized
   } catch (error) {
+    signal?.throwIfAborted()
     lastBridgeDiagnostic = localNetworkHelp(errorText(error))
     return null
   }
 }
 
-async function parseWithBrowser(sourceUrl: string, browser: LocalEngineBrowser): Promise<{
+async function parseWithBrowser(sourceUrl: string, browser: LocalEngineBrowser, signal?: AbortSignal): Promise<{
   payload: UnifiedParseResult | null
   response: Response
 }> {
@@ -595,12 +608,16 @@ async function parseWithBrowser(sourceUrl: string, browser: LocalEngineBrowser):
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url: sourceUrl, browser }),
+    ...(signal ? {signal} : {}),
   }, 48_000)
+  signal?.throwIfAborted()
 
   let payload: UnifiedParseResult | null = null
   try {
-    payload = await response.json() as UnifiedParseResult
+    payload = await abortableResult(response.json(), signal) as UnifiedParseResult
+    signal?.throwIfAborted()
   } catch {
+    signal?.throwIfAborted()
     // Preserve null; caller will report the HTTP failure.
   }
   return { payload, response }
@@ -628,10 +645,12 @@ function browserCookieDatabaseFailure(detail: string): boolean {
   return patterns.some((pattern) => normalized.includes(pattern))
 }
 
-export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedParseResult | null> {
+export async function parseWithLocalEngine(sourceUrl: string, signal?: AbortSignal): Promise<UnifiedParseResult | null> {
+  signal?.throwIfAborted()
   let authorizationRequired = false
   try {
-    const status = await getLocalEngineBridgeStatus()
+    const status = await getLocalEngineBridgeStatus(signal)
+    signal?.throwIfAborted()
     if (!status) return null
     if (status.bridgeProtocol < MIN_PARSE_BRIDGE_PROTOCOL) {
       lastBridgeDiagnostic = `本地引擎解析协议过低（当前 ${status.bridgeProtocol}，需要 ${MIN_PARSE_BRIDGE_PROTOCOL}+）。请升级 Galaxy Local Engine。`
@@ -642,7 +661,8 @@ export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedPa
       return null
     }
 
-    const publicAttempt = await parseWithBrowser(sourceUrl, 'none')
+    const publicAttempt = await parseWithBrowser(sourceUrl, 'none', signal)
+    signal?.throwIfAborted()
     if (publicAttempt.response.ok && publicAttempt.payload?.success && publicAttempt.payload.data) {
       lastBridgeDiagnostic = null
       return publicAttempt.payload
@@ -661,7 +681,9 @@ export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedPa
     let cookieFailureSeen = false
 
     for (const browser of browsers) {
-      const { payload, response } = await parseWithBrowser(sourceUrl, browser)
+      signal?.throwIfAborted()
+      const { payload, response } = await parseWithBrowser(sourceUrl, browser, signal)
+      signal?.throwIfAborted()
       if (response.ok && payload?.success && payload.data) {
         lastBridgeDiagnostic = null
         return payload
@@ -697,6 +719,7 @@ export async function parseWithLocalEngine(sourceUrl: string): Promise<UnifiedPa
       error: lastBridgeDiagnostic,
     }
   } catch (error) {
+    signal?.throwIfAborted()
     lastBridgeDiagnostic = localNetworkHelp(errorText(error))
     if (authorizationRequired) {
       return { success: false, code: 'AUTH_REQUIRED', status: 401, error: lastBridgeDiagnostic }
