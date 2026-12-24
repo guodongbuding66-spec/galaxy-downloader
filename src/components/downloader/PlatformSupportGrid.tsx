@@ -11,24 +11,36 @@ export function PlatformSupportGrid({ dict }: PlatformSupportGridProps) {
     const items = getPlatformSupportItems(dict);
 
     return (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+        <ul
+            role="list"
+            data-platform-support-grid
+            className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,5.5rem),1fr))] gap-1.5"
+        >
             {items.map((item) => (
-                <div key={item.key} className="group flex min-w-0 items-center gap-2.5 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 shadow-sm transition-[border-color,background-color,box-shadow,transform] duration-150 hover:-translate-y-0.5 hover:border-primary/30 hover:bg-primary/[0.025] hover:shadow-md motion-reduce:transform-none">
-                    <div
-                        className={cn(
-                            'relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border bg-card',
-                            item.visual.frameClassName,
-                        )}
+                <li
+                    key={item.key}
+                    data-platform-support-item={item.key}
+                    title={item.name}
+                    className={cn(
+                        'flex min-w-0 flex-col items-center gap-1 rounded-lg border px-1.5 py-1.5 text-center',
+                        'transition-colors duration-150 hover:border-primary/30',
+                        item.visual.frameClassName,
+                    )}
+                >
+                    <span
+                        data-platform-support-icon
+                        aria-hidden="true"
+                        className="relative flex h-6 w-6 shrink-0 items-center justify-center"
                     >
                         {item.visual.src && item.visual.darkSrc ? (
                             <>
-                                <Image src={item.visual.src} alt="" aria-hidden width={14} height={14} unoptimized className={cn('h-3.5 w-3.5 object-contain dark:hidden', item.visual.iconClassName)} />
-                                <Image src={item.visual.darkSrc} alt="" aria-hidden width={14} height={14} unoptimized className={cn('hidden h-3.5 w-3.5 object-contain dark:block', item.visual.iconClassName)} />
+                                <Image src={item.visual.src} alt="" width={20} height={20} unoptimized className={cn('h-5 w-5 object-contain dark:hidden', item.visual.iconClassName)} />
+                                <Image src={item.visual.darkSrc} alt="" width={20} height={20} unoptimized className={cn('hidden h-5 w-5 object-contain dark:block', item.visual.iconClassName)} />
                             </>
                         ) : item.visual.src ? (
-                            <Image src={item.visual.src} alt="" aria-hidden width={14} height={14} unoptimized className={cn('h-3.5 w-3.5 object-contain', item.visual.iconClassName)} />
+                            <Image src={item.visual.src} alt="" width={20} height={20} unoptimized className={cn('h-5 w-5 object-contain', item.visual.iconClassName)} />
                         ) : (
-                            <span className="text-[9px] font-semibold uppercase text-foreground/80">
+                            <span className="text-[10px] font-semibold uppercase text-foreground/80">
                                 {item.visual.fallbackLabel || item.name.slice(0, 2)}
                             </span>
                         )}
@@ -37,10 +49,12 @@ export function PlatformSupportGrid({ dict }: PlatformSupportGridProps) {
                                 {item.visual.badgeLabel}
                             </span>
                         ) : null}
-                    </div>
-                    <p className="min-w-0 truncate text-sm font-semibold leading-5 text-foreground">{item.name}</p>
-                </div>
+                    </span>
+                    <span data-platform-support-name className="w-full min-w-0 text-xs font-medium leading-tight text-foreground [overflow-wrap:anywhere]">
+                        {item.name}
+                    </span>
+                </li>
             ))}
-        </div>
+        </ul>
     );
 }

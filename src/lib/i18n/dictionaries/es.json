@@ -353,7 +353,7 @@
                 ]
             },
             "telegram": {
-                "name": "Telegrama",
+                "name": "Telegram",
                 "summary": "Enlace de vídeo/mensaje",
                 "features": [
                     "Video",
@@ -385,7 +385,7 @@
                 ]
             },
             "tiktok": {
-                "name": "tiktok",
+                "name": "TikTok",
                 "summary": "Vídeo/Audio",
                 "features": [
                     "Video",
@@ -403,7 +403,7 @@
                 ]
             },
             "x": {
-                "name": "incógnita",
+                "name": "X",
                 "summary": "Vídeo/Audio",
                 "features": [
                     "Video",
@@ -411,7 +411,7 @@
                 ]
             },
             "threads": {
-                "name": "Trapos",
+                "name": "Threads",
                 "summary": "Publicación de vídeo/imagen",
                 "features": [
                     "Video",
@@ -435,14 +435,14 @@
                 ]
             },
             "dailymotion": {
-                "name": "movimiento diario",
+                "name": "Dailymotion",
                 "summary": "Descarga de contenido",
                 "features": [
                     "Descarga de contenido"
                 ]
             },
             "streamable": {
-                "name": "Transmitible",
+                "name": "Streamable",
                 "summary": "Descarga de contenido",
                 "features": [
                     "Descarga de contenido"
@@ -456,14 +456,14 @@
                 ]
             },
             "newgrounds": {
-                "name": "Nuevos terrenos",
+                "name": "Newgrounds",
                 "summary": "Descarga de contenido",
                 "features": [
                     "Descarga de contenido"
                 ]
             },
             "tumblr": {
-                "name": "tumblr",
+                "name": "Tumblr",
                 "summary": "Descarga de contenido",
                 "features": [
                     "Descarga de contenido"
@@ -491,14 +491,14 @@
                 ]
             },
             "twitch": {
-                "name": "Contracción nerviosa",
+                "name": "Twitch",
                 "summary": "Descarga de contenido",
                 "features": [
                     "Descarga de contenido"
                 ]
             },
             "soundcloud": {
-                "name": "Nube de sonido",
+                "name": "SoundCloud",
                 "summary": "Descarga de contenido",
                 "features": [
                     "Descarga de contenido"
