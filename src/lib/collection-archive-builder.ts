@@ -8,6 +8,7 @@ import { buildOfflineReader, offlineCollectionMarkdown, type ReaderEntry } from 
 import { matchesArchiveRasterEnvelope } from './archive-raster-envelope'
 import { createIntegrityWriter, type IntegrityWriter } from './collection-integrity'
 import { buildIntegrityVerifier } from './collection-integrity-verifier'
+import { packCollectionZip } from './collection-zip-finalize'
 import { escapeDocumentMarkdownLiteral } from './document-source-url'
 type Status = (value: string) => void
 type ArchiveOptions = {
@@ -162,7 +163,7 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
   await writer.add('verify.html',buildIntegrityVerifier(options.locale || 'en',copy))
   await writer.add('archive-report.json',JSON.stringify({savedAssets:stats.saved,savedSubtitleTracks:stats.savedSubtitles,bytes:stats.used,failures:stats.failures,skippedAssets:stats.skipped.length,skipped:stats.skipped,imageRateLimited:stats.imageRateLimited},null,2))
   writer.finish()
-  const blob=await zip.generateAsync({type:'blob',compression:'STORE'})
+  const blob=await packCollectionZip(zip,task.signal,percent=>setMessage(copy.archivePacking+' '+percent+'%'))
   if(task.signal.aborted)throw new DOMException('Cancelled','AbortError')
   return {blob, saved:stats.saved, failed:stats.failures.length, skipped:stats.skipped.length, imageRateLimited:stats.imageRateLimited}
 }

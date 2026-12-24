@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent, type
 import { useAppLocale } from '@/i18n/client'
 import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
-import { checkBatch, convertLocalImage, DEFAULT_IMAGE_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, type Failure, type ImageFormat } from '@/lib/local-image-converter'
+import { IMAGE_TARGET_COPY } from '@/lib/image-target-copy'
+import { checkBatch, convertLocalImage, DEFAULT_IMAGE_QUALITY, DEFAULT_MINIMUM_TARGET_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, parseSizeTargetKiB, parseTargetMinimumQuality, type Failure, type ImageFormat, type ImageConversionOptions } from '@/lib/local-image-converter'
 
 const subscribeReady = () => () => {}
 const clientReady = () => true
@@ -19,6 +20,7 @@ export function LocalImageConverter() {
     const locale = useAppLocale()
     const c = IMAGE_COPY[locale]
     const l = IMAGE_LAYOUT_COPY[locale]
+    const t = IMAGE_TARGET_COPY[locale]
     const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady)
     const [files, setFiles] = useState<QueuedFile[]>([])
     const queue = useRef<QueuedFile[]>([])
@@ -31,9 +33,17 @@ export function LocalImageConverter() {
     const [targetWidth, setTargetWidth] = useState('')
     const [targetHeight, setTargetHeight] = useState('')
     const [allowUpscale, setAllowUpscale] = useState(false)
+    const [sizeTarget, setSizeTarget] = useState('')
+    const [minimumQualityInput, setMinimumQualityInput] = useState(String(DEFAULT_MINIMUM_TARGET_QUALITY))
     const maximumSide = parseMaximumSide(maximum)
     const exactSize = parseExactImageSize(targetWidth, targetHeight)
     const validSize = resizeMode === 'long-edge' ? maximumSide !== undefined : exactSize !== undefined
+    const lossy = format === 'image/jpeg' || format === 'image/webp'
+    const targetBytes = lossy ? parseSizeTargetKiB(sizeTarget) : null
+    const minimumQuality = parseTargetMinimumQuality(minimumQualityInput)
+    const targetActive = targetBytes !== null
+    const validTargetQuality = minimumQuality !== undefined && minimumQuality <= quality
+    const validTarget = targetBytes === null || (targetBytes !== undefined && validTargetQuality)
     const [rows, setRows] = useState<Row[]>([])
     const [status, setStatus] = useState<''|'working'|'ready'|'cancelled'|'batch'|'zipError'>('')
     const [zip, setZip] = useState('')
@@ -116,11 +126,14 @@ export function LocalImageConverter() {
         replaceQueue(queue.current.filter(item=>item.id!==id))
     }
     const start = async () => {
-        if (task.current || !queue.current.length || !validSize) return
+        if (task.current || !queue.current.length || !validSize || !validTarget) return
         const selected = queue.current.map(item=>item.file)
-        const options = resizeMode === 'long-edge'
+        const options: ImageConversionOptions = resizeMode === 'long-edge'
             ? {maximumSide:maximumSide!,quality}
             : {maximumSide:null,quality,exact:{...exactSize!,mode:resizeMode,allowUpscale}}
+        if (targetBytes !== null && targetBytes !== undefined && minimumQuality !== undefined) {
+            options.target = {maximumBytes:targetBytes,minimumQuality}
+        }
         clearOutputs()
         const controller = new AbortController()
         const {signal} = controller
@@ -135,16 +148,23 @@ export function LocalImageConverter() {
                 signal.throwIfAborted()
                 let row: Row
                 try {
-                    const {blob, width, height} = await convertLocalImage(file, format, signal, options)
+                    const {blob, width, height, qualityUsed} = await convertLocalImage(file, format, signal, options)
                     signal.throwIfAborted()
                     if (total + blob.size > IMAGE_LIMITS.batchBytes) throw new ImageConversionError('output')
                     total += blob.size
                     const name = nextImageName(file.name, format, used)
                     entries.push({name,blob})
-                    row = {source:file.name, name, url:keep(blob), detail:width + ' × ' + height + ' px · ' + (blob.size < 1024 ? blob.size.toLocaleString(locale) + ' B' : (blob.size / 1024).toLocaleString(locale, {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' KiB')}
+                    const bytes = qualityUsed !== undefined || blob.size < 1024 ? blob.size.toLocaleString(locale) + ' B' :
+                        (blob.size / 1024).toLocaleString(locale, {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' KiB'
+                    const detail = width + ' × ' + height + ' px · ' + bytes +
+                        (qualityUsed !== undefined ? ' · '+t.qualityUsed+': '+qualityUsed+'%' : '')
+                    row = {source:file.name, name, url:keep(blob), detail}
                 } catch (e) {
                     signal.throwIfAborted()
                     row = {source:file.name, error:e instanceof ImageConversionError ? e.reason : 'invalid'}
+                    if(e instanceof ImageConversionError&&e.reason==='targetUnmet'&&e.smallestTestedBytes!==undefined) {
+                        row.detail=t.smallestTested+': '+e.smallestTestedBytes.toLocaleString(locale)+' B'
+                    }
                 }
                 setRows(prev => [...prev, row])
             }
@@ -233,18 +253,36 @@ export function LocalImageConverter() {
                 </label>
             </div>}
             {format === 'image/png' || format === 'image/bmp' ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
-                <label className="flex flex-wrap justify-between gap-2 text-sm font-medium" htmlFor="image-quality">{c.quality}<span aria-hidden="true">{quality}%</span></label>
+                <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-size-target">{t.size}
+                    <input id="image-size-target" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={sizeTarget} placeholder={t.noTarget}
+                        disabled={!ready||busy} aria-invalid={targetBytes===undefined} aria-describedby={targetBytes===undefined?'image-target-hint image-target-error':'image-target-hint'}
+                        onChange={e=>{clearOutputs();setSizeTarget(e.target.value)}}/>
+                </label>
+                <p id="image-target-hint" className="text-xs text-muted-foreground">{t.hint}</p>
+                {targetBytes===undefined&&<p id="image-target-error" role="alert" className="text-xs text-destructive">{t.sizeError}</p>}
+                <label className="flex flex-wrap justify-between gap-2 text-sm font-medium" htmlFor="image-quality">{targetActive?t.maximumQuality:c.quality}<span aria-hidden="true">{quality}%</span></label>
                 <input id="image-quality" type="range" className="w-full min-w-0 accent-primary" min={1} max={100} step={1}
                     disabled={!ready || busy} value={quality} aria-valuetext={quality+'%'} aria-describedby="image-quality-hint"
                     onChange={e=>{clearOutputs();setQuality(Number(e.target.value))}}/>
                 <p id="image-quality-hint" className="text-xs text-muted-foreground">{c.qualityHint}</p>
+                {targetActive&&<>
+                    <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-minimum-quality">{t.minimumQuality}
+                        <input id="image-minimum-quality" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={minimumQualityInput}
+                            disabled={!ready||busy} aria-invalid={!validTargetQuality} aria-describedby={!validTargetQuality?'image-target-bounds image-target-quality-error':'image-target-bounds'}
+                            onChange={e=>{clearOutputs();setMinimumQualityInput(e.target.value)}}/>
+                    </label>
+                    {!validTargetQuality&&<p id="image-target-quality-error" role="alert" className="text-xs text-destructive">{t.qualityError}</p>}
+                    <p id="image-target-bounds" className="text-xs text-muted-foreground">{t.boundsHint}</p>
+                </>}
             </div>}
-            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize} onClick={()=>void start()}>{c.start}</button>
+            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize || !validTarget} onClick={()=>void start()}>{c.start}</button>
             {busy && <button type="button" className={cls} onClick={()=>task.current?.abort()}>{c.stop}</button>}
         </div>
         <p role="status" aria-live="polite" className="text-sm">{status && c[status]} {files.length > 0 && status && (status==='working'||status==='ready'||status==='cancelled') && rows.length + ' / ' + files.length}{rows.length > 0 && ' · '+c.ok+': '+rows.filter(r=>r.url).length+' · '+c.failed+': '+rows.filter(r=>r.error).length}</p>
         {rows.length > 0 && <ul className="divide-y rounded-md border px-3">{rows.map((r,i)=><li key={i} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-            <span className="min-w-0 break-all">{r.source}{r.error ? ' · '+(r.error==='coverTooSmall'?l.coverTooSmall:c[r.error]) : ' → '+r.name+' · '+r.detail}</span>
+            <span className="min-w-0 break-all">{r.source}{r.error ?
+                ' · '+(r.error==='coverTooSmall'?l.coverTooSmall:r.error==='targetUnmet'?t.targetUnmet:c[r.error])+(r.detail?' · '+r.detail:'')
+                : ' → '+r.name+' · '+r.detail}</span>
             {r.url && <a className={'font-medium underline'+(savePaused?' cursor-not-allowed opacity-50':'')}
                 href={r.url} download={r.name} onClick={saveClick} aria-disabled={savePaused}
                 aria-describedby="image-download-hint">{c.save}</a>}
