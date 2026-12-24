@@ -10,7 +10,7 @@ import { matchesArchiveRasterEnvelope } from './archive-raster-envelope'
 type Status = (value: string) => void
 type ArchiveOptions = {
   task: AbortController
-  copy: Pick<CollectionLabels, 'archivingImages' | 'archivingSubtitles' | 'offlineTitle' | 'failed' | 'noCaption'>
+  copy: CollectionLabels
   locale?: Locale
   setMessage: Status
   media: boolean
@@ -111,10 +111,10 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
   for (let n=0;n<rows.length;n++) {
     if (task.signal.aborted) throw new DOMException('Cancelled','AbortError')
     const row=rows[n]!, data=row.data
-    const entry: ReaderEntry = {row, images: [], files: [], failures: 0}
+    const entry: ReaderEntry = {row, images: [], files: [], failures: 0, failureDetails: []}
     entries.push(entry)
     const priorFailures = stats.failures.length
-    if (!data) { stats.failures.push(row.url + ': ' + row.error); entry.failures=1; continue }
+    if (!data) { const detail=row.url + ': ' + (row.error || copy.failed); stats.failures.push(detail); entry.failures=1; entry.failureDetails=[detail]; continue }
     const folder=zip.folder(String(n+1).padStart(3,'0'))!
     folder.file('caption.txt',collectionText(data))
     folder.file('metadata.json',JSON.stringify({title:data.title,author:data.author,publishedAt:data.publishedAt,source:row.url,platform:data.platform,images:imageSources(data),video:data.downloadVideoUrl || data.originDownloadVideoUrl,watermarkStatus:'unverified'},null,2))
@@ -124,7 +124,8 @@ export async function buildCollectionArchive(rows: CollectionRow[], options: Arc
     if (subtitles) await archiveSubtitles(item)
     await archiveVideo(item, media)
     folder.file('caption.md',data.markdownContent ? offlineCollectionMarkdown(data.markdownContent,entry.images) : ('# '+data.title+'\n\n'+collectionText(data)))
-    entry.failures=stats.failures.length-priorFailures
+    entry.failureDetails=stats.failures.slice(priorFailures)
+    entry.failures=entry.failureDetails.length
   }
   if(task.signal.aborted)throw new DOMException('Cancelled','AbortError')
   zip.file('index.html',buildOfflineReader(entries,options.locale || 'en',copy))

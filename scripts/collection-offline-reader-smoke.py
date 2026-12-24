@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import zipfile
 import zlib
 
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 
 def make_png():
@@ -30,11 +30,12 @@ async def smoke(origin, chromium):
         try:
             for lang,width,labels in [
                 ("en", 1280, ("Batch captions & media collection", "Collect", "Export ZIP", "Offline collection")),
-                ("zh", 390, ("批量文案与图文采集", "开始采集", "整套 ZIP 归档", "离线图文集")),
+                ("zh", 320, ("批量文案与图文采集", "开始采集", "整套 ZIP 归档", "离线图文集")),
             ]:
                 data=make_png()
                 post="https://fixture.invalid/article"
                 second="https://fixture.invalid/second"
+                third="https://fixture.invalid/unavailable"
                 preview="https://image.invalid/pre(a,b).png?sig=x%2Fz"
                 original="https://image.invalid/original.png?sig=k%2Bz"
                 missing="https://image.invalid/missing.png"
@@ -49,10 +50,13 @@ async def smoke(origin, chromium):
                         await route.abort()
                     elif url.path=="/api/web-document":
                         source=parse_qs(url.query)["url"][0]
-                        assert source in (post,second)
+                        assert source in (post,second,third)
+                        if source==third:
+                            return await route.fulfill(status=400, json={"success":False,"code":"BAD_REQUEST","error":"Synthetic parse error"})
                         await route.fulfill(json={"success":True,"data":{
                             "platform":"generic", "kind":"image","url":source,"title":"Offline A" if source==post else "Offline B",
-                            "textContent":"Plain <literal> & proof.",
+                            "textContent":("Plain <literal> & proof. <script>window.fixtureMutation=1</script> " + "長文" * 1800 + " Alpha Pepper") if source==post else "ＢＥＴＡ 档案 Unique Apple",
+                            "author":"Fixture writer" if source==second else None,
                             "markdownContent":"![proof]("+preview+")\n![missing]("+missing+")\n[source]("+preview+")",
                             "images":[{"url":preview,"downloadUrl":original},{"url":missing}] if source==post else [],
                         }})
@@ -75,7 +79,7 @@ async def smoke(origin, chromium):
                 page.on("pageerror",lambda err: errors.append(str(err)))
                 await page.goto(origin+'/'+lang,wait_until="domcontentloaded")
                 await page.get_by_text(labels[0],exact=True).click()
-                await page.locator("#collection-links").fill(post+'\n'+second)
+                await page.locator("#collection-links").fill(post+'\n'+second+'\n'+third)
                 await page.get_by_role("button",name=labels[1],exact=True).click()
                 zip_button=page.get_by_role("button",name=labels[2],exact=True)
                 async with page.expect_download(timeout=30000) as event:
@@ -92,7 +96,7 @@ async def smoke(origin, chromium):
                         assert labels[3] in reader and 'src="./001/image-001.png"' in reader
                         assert "002/caption.md" in archive.namelist()
                         report=json.loads(archive.read("archive-report.json"))
-                        assert report["savedAssets"]==1 and len(report["failures"])==1,report
+                        assert report["savedAssets"]==1 and len(report["failures"])==2,report
                         for name in archive.namelist():
                             assert not name.startswith('/') and '..' not in Path(name).parts
                         archive.extractall(folder.name)
@@ -101,18 +105,84 @@ async def smoke(origin, chromium):
                     communications=[]
                     offline.on("request", lambda req: communications.append(req.url) if req.url.startswith(("http:","https:")) else None)
                     reader_page=await offline.new_page()
+                    reader_page.on("pageerror",lambda err: errors.append(str(err)))
                     await reader_page.goto((Path(folder.name)/'index.html').as_uri())
+                    await expect(reader_page.locator("#offline-filters")).to_be_visible()
+                    assert await reader_page.evaluate("window.fixtureMutation===undefined")
+                    assert await reader_page.locator("#offline-visible-count").text_content()=="3"
+                    query=reader_page.locator("#offline-query")
+                    visible=reader_page.locator("#reader-entries > article:visible")
+                    visible_toc=reader_page.locator("#reader-toc > li:visible")
+                    async def matches(ids):
+                        await expect(visible).to_have_count(len(ids))
+                        await expect(visible_toc).to_have_count(len(ids))
+                        assert await visible.evaluate_all("(els)=>els.map(e=>e.id)")==ids
+                        assert await reader_page.locator("#offline-visible-count").text_content()==str(len(ids))
+                        assert await reader_page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                    # Keyboard focus, checkbox via Space, combined filters, reset via Enter.
+                    await reader_page.keyboard.press("Tab")
+                    await expect(query).to_be_focused()
+                    await query.fill(" ＢｅＴＡ  apple ")
+                    await matches(["entry-2"])
+                    await reader_page.keyboard.press("Tab")
+                    await expect(reader_page.locator("#offline-failures")).to_be_focused()
+                    await reader_page.keyboard.press("Space")
+                    await matches([])
+                    await expect(reader_page.locator("#offline-empty")).to_be_visible()
+                    await reader_page.keyboard.press("Tab")
+                    await expect(reader_page.locator("#offline-reset")).to_be_focused()
+                    await reader_page.keyboard.press("Enter")
+                    await expect(query).to_be_focused()
+                    await matches(["entry-1","entry-2","entry-3"])
+                    await query.fill("fixture.invalid/second")
+                    await matches(["entry-2"])
+                    await query.fill("fixture writer")
+                    await matches(["entry-2"])
+                    await query.fill("档案")
+                    await matches(["entry-2"])
+                    await query.fill("bad_request")
+                    await matches(["entry-3"])
+                    await query.fill("complete matching")
+                    await matches(["entry-1"])
+                    await query.fill("")
+                    await reader_page.locator("#offline-failures").check()
+                    await matches(["entry-1","entry-3"])
+                    await reader_page.locator("#toc-3 a").focus()
+                    await reader_page.keyboard.press("Enter")
+                    await expect(reader_page.locator("#entry-3")).to_be_focused()
+                    await reader_page.locator("#entry-3 summary").focus()
+                    await reader_page.keyboard.press("Enter")
+                    await expect(reader_page.locator("#entry-3 details li")).to_be_visible()
+                    assert "BAD_REQUEST" in await reader_page.locator("#entry-3 details li").text_content()
+                    await reader_page.locator("#offline-reset").click()
+                    await matches(["entry-1","entry-2","entry-3"])
+                    await query.fill("alpha PEPPER")
+                    await matches(["entry-1"])
                     await reader_page.get_by_role("link",name="Offline A",exact=True).click()
                     picture=reader_page.locator("article img")
                     await picture.scroll_into_view_if_needed()
                     await picture.evaluate("(img) => img.decode()")
                     assert await picture.evaluate("(img) => img.naturalWidth")==2
-                    assert await reader_page.locator('article').count()==2
+                    assert await reader_page.locator('article').count()==3
                     assert await reader_page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                    assert await reader_page.locator("script,iframe,audio,video,form").count()==0
+                    assert await reader_page.locator("script").count()==1
+                    assert await reader_page.locator("iframe,audio,video,form").count()==0
+                    # A static reader remains readable even with JS disabled, and CSP rejects
+                    # an unrelated inline script in an isolated synthetic copy.
+                    static=await browser.new_context(viewport={"width":width,"height":800},offline=True,java_script_enabled=False)
+                    static_page=await static.new_page()
+                    await static_page.goto((Path(folder.name)/'index.html').as_uri())
+                    await expect(static_page.locator("#offline-filters")).to_be_hidden()
+                    await expect(static_page.locator("article:visible")).to_have_count(3)
+                    await static.close()
+                    probe=Path(folder.name)/'probe.html'
+                    probe.write_text(reader.replace("</body>",'<script>document.body.dataset.fixtureProbe="ran"</script></body>'),encoding="utf-8")
+                    await reader_page.goto(probe.as_uri())
+                    await expect(reader_page.locator("#offline-filters")).to_be_visible()
+                    assert await reader_page.evaluate("document.body.dataset.fixtureProbe===undefined")
                     assert not communications and not errors and images==[original] and failed==[missing],(communications,errors,images,failed)
-                    print(json.dumps({"lang":lang,"width":width,"rows":2,"saved":1,"failed":1,"imageSHA256":hashlib.sha256(data).hexdigest(),
-                                      "offlineWidth":2,"offlineNetworkRequests":0,"horizontalOverflow":0}),flush=True)
+                    print(json.dumps({"lang":lang,"width":width,"rows":3,"saved":1,"failed":2,"imageSHA256":hashlib.sha256(data).hexdigest(),
+                                      "offlineWidth":2,"offlineNetworkRequests":0,"horizontalOverflow":0,"searchAndFailures":True,"noScriptFallback":True,"cspBlockedProbe":True}),flush=True)
                     await offline.close()
                 finally:
                     folder.cleanup()
