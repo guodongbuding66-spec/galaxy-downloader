@@ -1,0 +1,211 @@
+name: Seventh web follow-up candidate acceptance (no deployment)
+
+on:
+  push:
+    branches:
+      - 'qa/galaxy-seventh-web-acceptance-v2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seventh-web-v2-candidate-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: a097d7fd93ab8f36e00055c523a888e925a0bbef
+
+      - name: Verify exact candidate tree before all acceptance tests
+        run: |
+          test "$(git rev-parse HEAD)" = a097d7fd93ab8f36e00055c523a888e925a0bbef
+          test "$(git rev-parse HEAD^{tree})" = 937bc2eb2d52e90ab07c847b7076871d029ee377
+          test -z "$(git status --porcelain)"
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+          pnpm install --frozen-lockfile
+          python3 -m pip install -r local-engine/requirements.txt
+
+      - name: Validate Python media policies
+        run: |
+          python3 -m py_compile \
+            local-engine/entrypoint.py \
+            local-engine/engine.py \
+            local-engine/bridge.py \
+            local-engine/bridge_submission_policy.py \
+            local-engine/batch_identity.py \
+            local-engine/batch_input.py \
+            local-engine/batch_submission.py \
+            local-engine/batch_bridge.py \
+            local-engine/archive_policy.py \
+            local-engine/media_cleanup.py \
+            local-engine/media_cleanup_suggestions.py \
+            local-engine/media_cleanup_workbench.py \
+            local-engine/media_policy.py \
+            local-engine/bilibili_danmaku_convert.py \
+            local-engine/nfo_sidecar.py \
+            local-engine/nfo_integration_policy.py \
+            local-engine/media_format_catalog.py \
+            local-engine/exact_format_policy.py \
+            local-engine/workspace_policy.py \
+            local-engine/recovery_policy.py \
+            local-engine/pause_resume_policy.py \
+            local-engine/resume_bridge.py \
+            local-engine/gallery_dl_runtime.py \
+            local-engine/local_task_provider.py \
+            local-engine/gallery_dl_executor.py \
+            local-engine/gallery_dl_bridge.py \
+            local-engine/recovery_display.py \
+            local-engine/failure_policy.py \
+            local-engine/runtime_health.py \
+            local-engine/runtime_storage.py \
+            local-engine/ai_models.py \
+            local-engine/tool_manager.py \
+            local-engine/ffmpeg_manager.py \
+            local-engine/ffmpeg_online_installer.py \
+            local-engine/ffmpeg_update_status.py \
+            local-engine/managed_tool_metadata.py \
+            local-engine/managed_tool_registry.py \
+            local-engine/managed_tool_actions.py \
+            local-engine/tool_artifacts.py \
+            local-engine/tool_sources.py \
+            local-engine/tool_install_layout.py \
+            local-engine/job_queue.py \
+            local-engine/queue_controls.py \
+            local-engine/job_history.py \
+            local-engine/desktop_hooks.py \
+            local-engine/desktop_ui.py \
+            local-engine/desktop_quick_download.py \
+            local-engine/desktop_gallery_dl.py \
+            local-engine/desktop_extras.py \
+            local-engine/desktop_manager.py \
+            local-engine/desktop_runtime.py \
+            local-engine/desktop_tools.py \
+            local-engine/task_center.py \
+            local-engine/update_check.py \
+            local-engine/browser_auth.py \
+            local-engine/wechat_channels.py \
+            local-engine/image_archive_policy.py \
+            local-engine/image_bridge.py \
+            local-engine/image_download.py \
+            local-engine/web_document.py \
+            local-engine/document_policy.py \
+            local-engine/document_markdown.py \
+            local-engine/dynamic_document.py \
+            local-engine/url_policy.py \
+            local-engine/external_ytdlp.py \
+            container-backend/app/main.py \
+            container-backend/app/playback.py \
+            container-backend/app/server.py
+          python3 scripts/test-local-engine-policy.py
+          python3 scripts/test-local-url-policy.py
+          python3 scripts/test-local-document-policy.py
+          python3 scripts/test-local-browser-auth.py
+          python3 scripts/test-local-image-download.py
+          python3 scripts/test-local-image-bridge.py
+          python3 scripts/test-local-batch-input.py
+          python3 scripts/test-local-batch-submission.py
+          python3 scripts/test-local-batch-bridge.py
+          python3 scripts/test-local-batch-identity.py
+          python3 scripts/test-local-job-queue.py
+          python3 scripts/test-local-bridge-submission.py
+          python3 scripts/test-local-bridge-format-catalog.py
+          python3 scripts/test-local-gallery-dl-executor.py
+          python3 scripts/test-local-gallery-dl-bridge.py
+          python3 scripts/test-local-desktop-gallery-dl.py
+          python3 scripts/test-local-archive-policy.py
+          python3 scripts/test-local-media-cleanup.py
+          python3 scripts/test-local-media-cleanup-suggestions.py
+          python3 scripts/test-local-media-cleanup-workbench.py
+          python3 scripts/test-local-media-policy.py
+          python3 scripts/test-local-bilibili-danmaku-convert.py
+          python3 scripts/test-local-nfo-sidecar.py
+          python3 scripts/test-local-nfo-integration.py
+          python3 scripts/test-local-media-format-catalog.py
+          python3 scripts/test-local-exact-format-policy.py
+          python3 scripts/test-local-desktop-quick-download.py
+          python3 scripts/test-local-image-archive-policy.py
+          python3 scripts/test-local-manager-policy.py
+          python3 scripts/test-local-runtime-policy.py
+          python3 scripts/test-local-runtime-storage.py
+          python3 scripts/test-local-ai-models.py
+          python3 scripts/test-local-tool-manager.py
+          python3 scripts/test-local-ffmpeg-manager.py
+          python3 scripts/test-local-managed-tool-metadata.py
+          python3 scripts/test-local-managed-tool-registry.py
+          python3 scripts/test-local-managed-tool-actions.py
+          python3 scripts/test-local-ffmpeg-online-installer.py
+          python3 scripts/test-local-ffmpeg-update-status.py
+          python3 scripts/test-local-tool-artifacts.py
+          python3 scripts/test-local-tool-sources.py
+          python3 scripts/test-local-tool-install-layout.py
+          python3 scripts/test-local-recovery-policy.py
+          python3 scripts/test-local-pause-resume.py
+          python3 scripts/test-local-desktop-hooks.py
+          python3 scripts/test-local-desktop-managed-tool-actions.py
+          python3 scripts/test-local-release-notes.py
+
+      # The container Worker has separate dependencies and a dedicated
+      # typecheck in container-backend-ci.yml.
+      - name: Typecheck web application, Worker and tests
+        run: pnpm exec tsc --noEmit
+
+      - name: Verify deploy wrapper with local stub (no deployment)
+        run: node --test scripts/tests/deploy-with-retry.test.mjs
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Run lint
+        run: pnpm lint
+
+      - name: Build production bundle
+        run: pnpm build
+
+      - name: Install Chromium for viewport regression
+        run: |
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps chromium
+
+      - name: Validate platform catalog across responsive layouts
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > /tmp/galaxy-layout-worker.log 2>&1 &
+          worker=$!
+          trap 'kill "$worker" 2>/dev/null || true; tail -n 30 /tmp/galaxy-layout-worker.log' EXIT
+          ready=false
+          for attempt in $(seq 1 90); do
+            if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8787/build-info.json; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = true
+          python3 scripts/local-image-queue-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/image-cross-admission-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-offline-reader-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-integrity-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-cancel-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-archive-denial-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-zip-packing-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/collection-snapshot-smoke.py --origin http://127.0.0.1:8787

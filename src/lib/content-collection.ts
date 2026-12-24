@@ -75,10 +75,9 @@ function csvCell(value: unknown): string {
   if (/^[\s\uFEFF]*[=+@-]/.test(text) || /^[\t\r\n]/.test(text)) text = "'" + text
   return '"' + text.replace(/"/g, '""') + '"'
 }
-export const COLLECTION_COLUMNS = ['source','platform','title','author','published','caption','images','video','status','error','text_scope'] as const
 export function collectionMatrix(rows: CollectionRow[]): unknown[][] {
   return [
-    [...COLLECTION_COLUMNS],
+    ['source','platform','title','author','published','caption','images','video','status','error','text_scope'],
     ...rows.map(({url,data,error}) => [url,data?.platform,data?.title,data?.author,data?.publishedAt,data ? collectionText(data) : '',data ? imageSources(data).length : 0,data?.downloadVideoUrl || data?.originDownloadVideoUrl || '',data ? 'ok' : 'failed',error,data?.textScope || '']),
   ]
 }
