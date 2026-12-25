@@ -199,6 +199,7 @@ jobs:
           done
           test "$ready" = true
           python3 scripts/navigation-accessibility-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/locale-navigation-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-grid-layout-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787

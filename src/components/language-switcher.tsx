@@ -11,6 +11,7 @@ import { LOCALE_COOKIE_NAME, LOCALE_COOKIE_MAX_AGE } from '@/lib/constants'
 import { cn } from '@/lib/utils'
 
 interface LanguageSwitcherProps {
+    onNavigate?: () => void
     compact?: boolean
     defaultOpen?: boolean
     fullWidth?: boolean
@@ -23,6 +24,7 @@ function setLocaleCookie(locale: Locale) {
 }
 
 export function LanguageSwitcher({
+    onNavigate,
     compact = false,
     defaultOpen = false,
     fullWidth = false,
@@ -53,8 +55,12 @@ export function LanguageSwitcher({
 
         const newPath = `/${locale}${pathWithoutLocale ? '/' + pathWithoutLocale : ''}${window.location.search}${window.location.hash}`
         setLocaleCookie(locale)
-        router.push(newPath)
         setIsOpen(false)
+        if (onNavigate) onNavigate() // The mobile dialog restores its own trigger.
+        else if (dropdownRef.current?.contains(document.activeElement)) {
+            triggerRef.current?.focus({ preventScroll: true })
+        }
+        router.push(newPath)
     }
 
     useEffect(() => {

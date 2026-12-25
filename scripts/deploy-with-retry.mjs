@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { assertDeploy } from './worker-build-policy.mjs'
 
 const retryableError = /\[code:\s*971\]/i
 function integerOption(key, fallback, min, max) {
@@ -12,7 +13,10 @@ function integerOption(key, fallback, min, max) {
 }
 const maxAttempts = integerOption('CF_DEPLOY_MAX_ATTEMPTS', 4, 1, 10)
 const baseDelayMs = integerOption('CF_DEPLOY_RETRY_DELAY_MS', 60000, 0, 600000)
-const deployArguments = ['exec', 'vinext', 'deploy', ...process.argv.slice(2)]
+let deployArguments
+
+try { deployArguments = assertDeploy(process.argv.slice(2)) }
+catch (error) { console.error(error.message); process.exit(2) }
 
 function runDeploy() {
   return new Promise((resolve) => {
