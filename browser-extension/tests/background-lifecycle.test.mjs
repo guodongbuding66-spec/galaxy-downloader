@@ -6,6 +6,7 @@ import test from "node:test";
 const SETTINGS = "galaxyMediaCaptureSettings";
 const HISTORY = "galaxyDownloadCenterIds";
 async function worker(initial = {}) {
+  let tabUrl="https://sample.invalid/";
   let listener, webListener, finish, seq = 0;
   const storage = { ...initial };
   const gate = new Promise(resolve => { finish = resolve; });
@@ -17,7 +18,7 @@ async function worker(initial = {}) {
     }},
     runtime: {getURL: file => 'chrome-extension://self/'+file, onMessage:{addListener(fn){listener=fn;}}},
     downloads:{async download(){return ++seq;}},
-    tabs:{onRemoved:event,onUpdated:event,async get(id){return {id,url:"https://sample.invalid/"}}},
+    tabs:{onRemoved:event,onUpdated:event,async get(id){return {id,url:tabUrl}}},
     webRequest:{onHeadersReceived:{addListener(fn){webListener=fn;}}},
     action:{onClicked:event, async setBadgeText(){},async setBadgeBackgroundColor(){}},
   };
@@ -30,7 +31,7 @@ async function worker(initial = {}) {
       if (!answered && !async) reject(Error("closed message port"));
     });
   }
-  return {finish,message,storage,webListener};
+  return {finish,message,storage,webListener,setTabUrl(value){tabUrl=value;}};
 }
 worker.serial=0;
 test("first response on cold start reflects stored discovery policy",async()=>{
@@ -67,4 +68,19 @@ test("network-only media after worker restart respects its real top-level page",
     const result=await h.message({type:"galaxy:get-candidates"});
     assert.equal(result.count,ignored?0:1);
   }
+});
+
+test("explicit product capture only admits current top frame and same SKU, and rechecks active tab before download",async()=>{
+  const h=await worker();h.finish();
+  const id="700380885",page="https://www.homedepot.com/p/shed/"+id+"#overlay";
+  const sender={frameId:0,url:page,tab:{id:4,url:page}};
+  const msg={type:"galaxy:download-observed",pageUrl:page,pageProductId:id,candidate:{url:"https://images.thdstatic.com/productImages/test/svn/item_1000.jpg",mediaKind:"image"}};
+  h.setTabUrl(page);
+  assert.equal((await h.message(msg,sender)).ok,true);
+  for(const from of [{...sender,frameId:1},{...sender,url:page.replace(id,"700380884")},{...sender,tab:{id:4,url:"https://other.example/"}}])assert.equal((await h.message(msg,from)).ok,false);
+  for(const url of ["https://evil.invalid/productImages/test/svn/item_1000.jpg","https://images.thdstatic.com/payment.png"])
+    assert.equal((await h.message({...msg,candidate:{...msg.candidate,url}},sender)).ok,false);
+  h.setTabUrl(page.replace(id,"700380884"));
+  assert.equal((await h.message(msg,sender)).ok,false);
+  assert.deepEqual(h.storage[HISTORY],[1]);
 });
