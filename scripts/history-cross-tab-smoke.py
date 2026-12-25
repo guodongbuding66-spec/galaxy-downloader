@@ -90,7 +90,7 @@ async def profile(browser, origin, mode):
             return await r.fulfill(status=200, json={'success': True, 'data': {'title': title, 'desc': 'Synthetic local text only', 'type': 'document', 'platform': 'generic', 'url': source, 'images': []}})
         if url.path.startswith('/api/'):
             return await r.abort()
-        await r.continue_()
+        return await r.continue_()
 
     await context.route('**/*', route)
     pending_tasks = []
