@@ -99,6 +99,8 @@ export interface Dictionary {
         downloading: string;
     };
     errors: {
+        onlineSourceDenied: string;
+        productIdentityUnverified: string;
         emptyUrl: string;
         downloadError: string;
         localImageAckUnknown: string;

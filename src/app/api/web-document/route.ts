@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { extractDocumentMarkdown } from '@/lib/document-markdown'
 import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
+import { homeDepotProductId } from '@/lib/home-depot-product'
+import { hasProductAccessChallenge } from '@/lib/document-public-body'
 import { declaredDirectMediaType, hasKnownMediaPath, MAX_MEDIA_BYTES, normalizedContentType, type DirectMediaType } from '@/lib/direct-media-file'
 import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
@@ -65,8 +67,18 @@ type ParsedResource =
     | { kind: 'media'; media: DirectMediaType; size: number | null; finalUrl: URL; rangeSupported?: false }
     | { kind: 'image'; contentType: string; size: number | null; finalUrl: URL }
     | { kind: 'unhandled' }
+    | { kind: 'product-identity-unverified' }
 
 class UnsafeSourceUrlError extends Error {}
+
+// Unlike a 403 from a parser service, this status came from the actual
+// source (or a validated redirect) during the document request itself.
+class SourceResponseError extends Error {
+    constructor(readonly upstreamStatus: number) { super(`Page request failed (${upstreamStatus})`) }
+}
+const definitiveSourceErrors: Record<number,string> = {
+    401:'AUTH_REQUIRED', 403:'ACCESS_DENIED', 404:'NOT_FOUND', 410:'NOT_FOUND', 429:'RATE_LIMITED', 451:'CONTENT_RESTRICTED',
+}
 
 function discardBody(response: Response) {
     void response.body?.cancel().catch(() => undefined)
@@ -76,8 +88,10 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
     let current = startUrl
     const pinterestPage = isPinterestSource(startUrl)
     let boundPinterestPin = pinterestPinId(startUrl)
+    const requestedHomeDepotProduct = homeDepotProductId(startUrl)
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
         if (!isSafePublicHttpUrl(current)) throw new UnsafeSourceUrlError('URL or redirect destination is not allowed')
+        if (requestedHomeDepotProduct && (homeDepotProductId(current) !== requestedHomeDepotProduct || (startUrl.protocol === 'https:' && current.protocol !== 'https:'))) return { kind: 'product-identity-unverified' }
         if (pinterestPage) {
             const currentPin = pinterestPinId(current)
             // A short link may resolve to a public Pin. Once known, keep that
@@ -107,10 +121,14 @@ async function fetchResource(startUrl: URL, signal: AbortSignal, allowDocument: 
         }
         if (!response.ok) {
             discardBody(response)
-            throw new Error(`Page request failed (${response.status})`)
+            throw new SourceResponseError(response.status)
         }
 
         const contentType = response.headers.get('content-type') || ''
+        if (requestedHomeDepotProduct && !/\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) {
+            discardBody(response)
+            return { kind: 'product-identity-unverified' }
+        }
         const media = declaredDirectMediaType(contentType)
         const size = declaredContentLength(response.headers)
         const genericOgg = normalizedContentType(contentType) === 'application/ogg'
@@ -333,17 +351,21 @@ export async function GET(request: NextRequest) {
         const resource = await fetchResource(parsed, request.signal, !directOnly)
         if (resource.kind === 'media') return noStoreJson(directMediaResult(sourceUrl, resource))
         if (resource.kind === 'image') return noStoreJson(directImageResult(sourceUrl, resource))
+        if (resource.kind === 'product-identity-unverified') {
+            return noStoreJson({success:false,code:'NOT_FOUND',status:404,error:'The requested product identity could not be verified.',details:{parser:'web-document',noFallback:true,productIdentityUnverified:true},url:sourceUrl},404)
+        }
         if (resource.kind === 'unhandled') {
             return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'Prefer the media parser for this platform', url: sourceUrl }, 422)
         }
         const { html, finalUrl } = resource
-        if (CHALLENGE_RE.test(`${finalUrl.toString()}\n${html.slice(0, 1_500_000)}`)) {
+        const isHomeDepotProduct = Boolean(homeDepotProductId(parsed))
+        if (isHomeDepotProduct ? hasProductAccessChallenge(html) : CHALLENGE_RE.test(`${finalUrl.toString()}\n${html.slice(0, 1_500_000)}`)) {
             return noStoreJson({
                 success: false,
                 code: 'AUTH_REQUIRED',
                 status: 401,
                 error: 'The target page returned a CAPTCHA or automated-access challenge.',
-                details: { parser: 'web-document', documentChallenge: true },
+                details: { parser: 'web-document', documentChallenge: true, ...(isHomeDepotProduct ? {noFallback:true} : {}) },
                 url: sourceUrl,
             }, 401)
         }
@@ -359,6 +381,9 @@ export async function GET(request: NextRequest) {
         const document = socialFallback || targetedSocial
             ? extractSocialPostFromHtml(finalUrl.toString(), html)
             : extractWebDocumentFromHtml(finalUrl.toString(), html)
+        if (!document && homeDepotProductId(parsed)) {
+            return noStoreJson({success:false,code:'NOT_FOUND',status:404,error:'No matching public Home Depot product gallery found.',details:{parser:'web-document',noFallback:true,productIdentityUnverified:true},url:sourceUrl},404)
+        }
         if (!document || isKuaishouMarketingShell(sourceUrl, document)) {
             return noStoreJson({ success: false, code: 'UNSUPPORTED_PLATFORM', status: 422, error: 'No downloadable document media found', url: sourceUrl }, 422)
         }
@@ -408,6 +433,14 @@ export async function GET(request: NextRequest) {
             },
         })
     } catch (error) {
+        if (error instanceof SourceResponseError && definitiveSourceErrors[error.upstreamStatus]) {
+            const status = error.upstreamStatus
+            return noStoreJson({
+                success: false, status, code: definitiveSourceErrors[status], error: error.message,
+                details: { parser: 'web-document', upstreamStatus: status, noFallback: true },
+                url: sourceUrl,
+            }, status)
+        }
         if (error instanceof UnsafeSourceUrlError) {
             return noStoreJson({ success: false, code: 'BAD_REQUEST', status: 400, error: error.message, url: sourceUrl }, 400)
         }

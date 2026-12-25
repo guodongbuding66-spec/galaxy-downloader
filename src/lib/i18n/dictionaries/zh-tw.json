@@ -30,6 +30,8 @@
         "downloading": "解析中..."
     },
     "errors": {
+        "productIdentityUnverified": "無法確認此圖集屬於連結指定的商品，未下載任何圖片。",
+        "onlineSourceDenied": "來源網站拒絕了線上解析請求（HTTP 403），未取得頁面內容。",
         "emptyUrl": "連結不能為空。",
         "downloadError": "處理時發生未知錯誤。",
         "localImageAckUnknown": "本機引擎可能已接收請求。為避免重複儲存，未啟動網頁下載。請先查看本機工作中心，再決定是否重試。",
@@ -55,6 +57,7 @@
         "noVideoSelected": "請選擇影片檔案",
         "noAudioSelected": "請選擇音訊檔案",
         "api": {
+            "LOCAL_ENGINE_PARSE_FAILED": "線上解析與本機引擎皆未完成解析。請確認連結；若使用桌面版，請檢查引擎連線。",
             "BAD_REQUEST": "請求參數或格式不正確。",
             "INVALID_JSON": "請求內容 JSON 格式不正確。",
             "UNSUPPORTED_PLATFORM": "暫不支援此連結平台。",

@@ -66,6 +66,53 @@ function readTag(html:string,start:number):{name:string;closing:boolean;attribut
     throw new Error('Unclosed or oversized tag')
 }
 
+/** Product pages can carry stale structured records even when their actual
+ * response is an access-denial overlay. Scan the complete bounded response,
+ * not script configuration or only the first part of the body. */
+export function hasProductAccessChallenge(html:string):boolean{
+    if(html.length>8*1024*1024)return true
+    const phrase=/\b(?:access denied|request (?:was |has been )?blocked|verify (?:that )?you are human|are you a human|robot check|security check|unusual traffic|automated access|enter the characters you see below|press and hold to verify)\b/i
+    let p=0,tail='',tokens=0
+    function append(value:string){
+        const text=(tail+' '+decodeDocumentEntities(value)).replace(/\s+/gu,' ')
+        tail=text.slice(-200)
+        return phrase.test(text)
+    }
+    try{
+        while(p<html.length){
+            if(++tokens>MAX_TOKEN_COUNT)return true
+            const lt=html.indexOf('<',p)
+            if(lt<0)return append(html.slice(p))
+            if(append(html.slice(p,lt)))return true
+            p=lt
+            if(html.startsWith('<!--',p)){
+                const end=html.indexOf('-->',p+4)
+                if(end<0)return true
+                p=end+3;continue
+            }
+            if(html.startsWith('<!',p)||html.startsWith('<?',p)){
+                const end=html.indexOf('>',p+2)
+                if(end<0)return true
+                p=end+1;continue
+            }
+            const tag=readTag(html,p)
+            if(!tag){p++;continue}
+            p=tag.end
+            if(tag.closing)continue
+            if(tag.name==='iframe'&&/(?:captcha|challenge-platform|perimeterx|px-captcha)/i.test(tag.attributes.src||''))return true
+            if(/^(?:px-captcha|cf-challenge-running|challenge-form)$/.test(tag.attributes.id||''))return true
+            if(RAW.has(tag.name)&&tag.name!=='title'){
+                const end=new RegExp('</'+tag.name+'\\s*>','ig')
+                end.lastIndex=p
+                const match=end.exec(html)
+                if(!match)return true
+                p=end.lastIndex
+            }
+        }
+    }catch{return true}
+    return false
+}
+
 // Preserve the established Product schema media route without scanning generic
 // hydration JSON. Accept only a genuine, unique top-level/graph Product and
 // its directly declared video.contentUrl; no nested search, player guesses,

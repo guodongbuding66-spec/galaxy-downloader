@@ -23,6 +23,7 @@ export const API_ERROR_CODES = [
     'FEEDBACK_SUBMIT_FAILED',
     'MEDIA_PROCESSOR_INIT_FAILED',
     'PARSE_FAILED',
+    'LOCAL_ENGINE_PARSE_FAILED',
 ] as const
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

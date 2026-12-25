@@ -30,6 +30,8 @@
         "downloading": "Analizando..."
     },
     "errors": {
+        "productIdentityUnverified": "No se pudo verificar que la galería corresponda al producto del enlace. No se descargó ninguna imagen.",
+        "onlineSourceDenied": "El sitio de origen rechazó la solicitud del analizador en línea (HTTP 403). No se obtuvo el contenido de la página.",
         "emptyUrl": "El enlace no puede estar vacío.",
         "downloadError": "Se produjo un error desconocido durante el procesamiento.",
         "localImageAckUnknown": "Es posible que el motor local ya haya aceptado la solicitud. Para evitar duplicados, no se inició una descarga en el navegador. Consulta el centro de tareas antes de volver a intentarlo.",
@@ -55,6 +57,7 @@
         "noVideoSelected": "Selecciona un archivo de video.",
         "noAudioSelected": "Selecciona un archivo de audio.",
         "api": {
+            "LOCAL_ENGINE_PARSE_FAILED": "No se pudo analizar el enlace en línea ni con el motor local. Comprueba el enlace y, si usas la aplicación de escritorio, su conexión.",
             "BAD_REQUEST": "Los parámetros de la solicitud no son válidos.",
             "INVALID_JSON": "El formato del cuerpo de la solicitud no es válido.",
             "UNSUPPORTED_PLATFORM": "Esta plataforma no es compatible.",

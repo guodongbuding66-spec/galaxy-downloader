@@ -41,6 +41,11 @@ export function resolveApiErrorMessageWithFallback(
     if (isApiRequestError(error)) {
         const {code, fallbackMessage} = error
 
+        if (code === 'NOT_FOUND' && error.details?.parser === 'web-document'
+            && error.details?.productIdentityUnverified === true && dict.errors.productIdentityUnverified) return dict.errors.productIdentityUnverified
+        if (code === 'ACCESS_DENIED' && error.details?.parser === 'web-document'
+            && error.details?.upstreamStatus === 403 && dict.errors.onlineSourceDenied) return dict.errors.onlineSourceDenied
+
         if (code && code in dict.errors.api) {
             return dict.errors.api[code as keyof typeof dict.errors.api]
         }
