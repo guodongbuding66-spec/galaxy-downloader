@@ -1,0 +1,372 @@
+name: Native frozen source QA (no publishing)
+'on':
+  push:
+    branches:
+    - qa/native-web-guard-mobile-20261225-nativeqa
+    paths:
+    - .github/workflows/native-frozen-source-qa.yml
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: native-qa-immutable-aa25c75676d3b088c9f87b2df9156f0cf1182719
+  cancel-in-progress: false
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONUTF8: '1'
+  EXPECTED_SOURCE: aa25c75676d3b088c9f87b2df9156f0cf1182719
+  EXPECTED_TREE: a1781ad9b1831c6c2c496125bf16b58b0f8de108
+jobs:
+  windows:
+    name: 'Native Windows: ${{ matrix.arch }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arch: x64
+          runner: windows-latest
+          python_arch: x64
+        - arch: arm64
+          runner: windows-11-arm
+          python_arch: arm64
+      max-parallel: 2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      with:
+        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Verify immutable source and tree
+      shell: bash
+      run: 'set -euo pipefail
+
+        test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE"
+
+        test "$(git rev-parse --verify ''HEAD^{tree}'')" = "$EXPECTED_TREE"
+
+        test -z "$(git status --porcelain --untracked-files=no)"
+
+        echo "Verified native source and tree: $EXPECTED_SOURCE $EXPECTED_TREE"'
+    - name: Prepare isolated bounded frozen GUI test
+      shell: bash
+      run: "cat > \"$RUNNER_TEMP/galaxy-frozen-ui.py\" <<'PYFROZEN'\n\"\"\"Run a frozen UI with an empty profile; enforce timeout and exit status.\"\"\"\nimport os,sys,tempfile,subprocess,signal\nfrom pathlib import Path\ntarget=Path(sys.argv[1]).resolve(strict=True)\nlaunchservices=len(sys.argv)>2 and sys.argv[2]=='launchservices'\nchild_env={k:v for k,v in os.environ.items() if k.upper() in {\n 'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS',\n 'DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','LANG','LC_ALL','TERM'}}\nwith tempfile.TemporaryDirectory(prefix='galaxy-blank-',dir=os.environ['RUNNER_TEMP']) as tmp:\n    env=child_env.copy()\n    paths={k:str(Path(tmp)/v) for k,v in {'HOME':'home','USERPROFILE':'home','APPDATA':'appdata',\n      'LOCALAPPDATA':'localappdata','TEMP':'tmp','TMP':'tmp','TMPDIR':'tmp','GALAXY_HOME':'runtime',\n      'XDG_CONFIG_HOME':'config','XDG_CACHE_HOME':'cache','XDG_DATA_HOME':'data','XDG_STATE_HOME':'state'}.items()}\n    for p in paths.values():Path(p).mkdir(exist_ok=True)\n    env.update(paths);env['GALAXY_PORTABLE']='0'\n    if launchservices:\n        command=['/usr/bin/open','-W','-n','-a',str(target)]\n        for key in [*paths,'GALAXY_PORTABLE']:command+=['--env',key+'='+env[key]]\n        command+=['--args','--ui-smoke-test']\n    else:command=[str(target),'--ui-smoke-test']\n    win=os.name=='nt'\n    proc=subprocess.Popen(command,cwd=tmp,env=env,start_new_session=not win)\n    try:code=proc.wait(timeout=120)\n    except subprocess.TimeoutExpired:\n\
+        \        if win:subprocess.run(['taskkill','/T','/F','/PID',str(proc.pid)],check=False)\n        else:\n            try:os.killpg(proc.pid,signal.SIGKILL)\n            except ProcessLookupError:pass\n        proc.wait(timeout=10);raise\n    if code:raise SystemExit(code)\n    print('PASS: native UI construction and clean exit:',target.name,'with a blank temporary profile')\nPYFROZEN"
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+      with:
+        python-version: '3.12'
+        architecture: ${{ matrix.python_arch }}
+    - name: Validate native runner and Python architecture
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$pythonMachine = (python -c \"import platform; print(platform.machine())\").Trim().ToLowerInvariant()\nif ('${{ matrix.arch }}' -eq 'arm64') {\n  if ($pythonMachine -notin @('arm64', 'aarch64')) {\n    throw \"Expected native ARM64 Python but found '$pythonMachine'\"\n  }\n}\nelse {\n  if ($pythonMachine -notin @('amd64', 'x86_64', 'x64')) {\n    throw \"Expected native x64 Python but found '$pythonMachine'\"\n  }\n}\nWrite-Host \"Native Python architecture: $pythonMachine\"\n"
+    - name: Install build dependencies
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python -m pip install -r local-engine/requirements.txt
+
+        '
+    - name: Generate branded Windows icon
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python local-engine/generate_icon.py --output local-engine/GalaxyLocalEngine.ico'
+      shell: pwsh
+    - name: Compile-check engine source
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python -m py_compile local-engine/entrypoint.py local-engine/engine.py local-engine/bridge.py local-engine/bridge_submission_policy.py local-engine/archive_policy.py local-engine/media_cleanup.py local-engine/media_cleanup_workbench.py local-engine/media_policy.py local-engine/workspace_policy.py local-engine/recovery_policy.py local-engine/failure_policy.py local-engine/runtime_health.py local-engine/runtime_storage.py local-engine/ai_models.py local-engine/tool_manager.py local-engine/ffmpeg_manager.py local-engine/ffmpeg_online_installer.py local-engine/ffmpeg_update_status.py local-engine/managed_tool_metadata.py local-engine/managed_tool_registry.py local-engine/tool_artifacts.py local-engine/tool_sources.py local-engine/tool_install_layout.py local-engine/job_queue.py local-engine/queue_controls.py local-engine/job_history.py local-engine/desktop_hooks.py local-engine/desktop_ui.py local-engine/desktop_extras.py local-engine/desktop_manager.py local-engine/desktop_runtime.py local-engine/desktop_tools.py local-engine/task_center.py local-engine/update_check.py local-engine/browser_auth.py local-engine/image_archive_policy.py local-engine/image_bridge.py local-engine/image_download.py local-engine/web_document.py local-engine/document_policy.py local-engine/document_markdown.py local-engine/dynamic_document.py local-engine/url_policy.py local-engine/external_ytdlp.py local-engine/wechat_channels.py'
+      shell: pwsh
+    - name: Drive native format and recovery controls offline
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        $ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python scripts/test-native-quick-formats.py --size 960 680 --scale 1.333
+
+        python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+    - name: Validate source self-test and version
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\npython local-engine/entrypoint.py --self-test\n$expected = (Get-Content 'local-engine/VERSION' -Raw).Trim()\n$actual = (python local-engine/entrypoint.py --version | Select-Object -Last 1).Trim()\nif ($actual -ne $expected) {\n  throw \"Engine version '$actual' does not match VERSION '$expected'\"\n}\n"
+    - name: Build portable executable
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        pyinstaller --noconfirm --clean --onefile --windowed --name GalaxyLocalEngine --icon "local-engine/GalaxyLocalEngine.ico" --collect-all yt_dlp --add-data "local-engine/VERSION;." local-engine/entrypoint.py'
+      shell: pwsh
+    - name: Build native messaging connector
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        $ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
+
+        python local-engine/test_packaged_native_host.py dist/GalaxyNativeHost.exe
+
+        '
+    - name: Verify packaged executable architecture
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        ./scripts/test-windows-pe-architecture.ps1 -Architecture ''${{ matrix.arch }}'' -Path ''dist/GalaxyLocalEngine.exe'''
+    - name: Validate packaged executable
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$process = Start-Process -FilePath 'dist/GalaxyLocalEngine.exe' -ArgumentList '--self-test' -PassThru\nif (-not $process.WaitForExit(120000)) {\n  Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue\n  throw 'GalaxyLocalEngine.exe self-test timed out after 120 seconds'\n}\nif ($process.ExitCode -ne 0) {\n  throw \"GalaxyLocalEngine.exe self-test exited with $($process.ExitCode)\"\n}\n\npython \"$env:RUNNER_TEMP/galaxy-frozen-ui.py\" (Resolve-Path \"dist/GalaxyLocalEngine.exe\").Path\n"
+    - name: Assemble release package
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        New-Item -ItemType Directory -Force -Path dist/package | Out-Null
+
+        Copy-Item dist/GalaxyLocalEngine.exe dist/package/GalaxyLocalEngine.exe
+
+        Copy-Item dist/GalaxyNativeHost.exe dist/package/GalaxyNativeHost.exe
+
+        Copy-Item local-engine/register-native-host.ps1 dist/package/register-native-host.ps1
+
+        Copy-Item local-engine/install.cmd dist/package/install.cmd
+
+        Copy-Item local-engine/install.ps1 dist/package/install.ps1
+
+        Copy-Item local-engine/uninstall.cmd dist/package/uninstall.cmd
+
+        Copy-Item local-engine/uninstall.ps1 dist/package/uninstall.ps1
+
+        Copy-Item local-engine/README.md dist/package/README.md
+
+        Copy-Item ''local-engine/使用说明.txt'' ''dist/package/使用说明.txt''
+
+        Copy-Item local-engine/VERSION dist/package/VERSION
+
+        '
+    - name: Add verified offline FFmpeg and yt-dlp
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        ./local-engine/prepare-bundle.ps1 -PackageDir dist/package -Architecture ''${{ matrix.arch }}'''
+    - name: Verify release package architecture
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n./scripts/test-windows-pe-architecture.ps1 -Architecture '${{ matrix.arch }}' -Path @(\n  'dist/package/GalaxyLocalEngine.exe',\n  'dist/package/GalaxyNativeHost.exe',\n  'dist/package/yt-dlp.exe',\n  'dist/package/ffmpeg/bin/ffmpeg.exe',\n  'dist/package/ffmpeg/bin/ffprobe.exe'\n)"
+    - name: Run packaged FFmpeg media cleanup regression
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python scripts/test-local-media-cleanup-integration.py --ffmpeg-dir dist/package/ffmpeg/bin'
+      shell: pwsh
+    - name: Validate release package contents
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$required = @(\n  'GalaxyLocalEngine.exe',\n  'GalaxyNativeHost.exe',\n  'register-native-host.ps1',\n  'yt-dlp.exe',\n  'ffmpeg\\bin\\ffmpeg.exe',\n  'ffmpeg\\bin\\ffprobe.exe',\n  'install.cmd',\n  'install.ps1',\n  'uninstall.cmd',\n  'uninstall.ps1',\n  'README.md',\n  '使用说明.txt',\n  'VERSION'\n)\nforeach ($file in $required) {\n  if (-not (Test-Path (Join-Path 'dist/package' $file))) {\n    throw \"Release package is missing $file\"\n  }\n}\n"
+    - name: Validate installer and protocol lifecycle
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$testInstall = Join-Path $env:RUNNER_TEMP ('GalaxyLocalEngineTest-${{ matrix.arch }}')\n& 'dist/package/install.ps1' -InstallDir $testInstall -NoLaunch\npython \"$env:RUNNER_TEMP/galaxy-frozen-ui.py\" (Join-Path $testInstall \"GalaxyLocalEngine.exe\")\n\n\n$protocolCommandPath = 'HKCU:\\Software\\Classes\\galaxy-downloader\\shell\\open\\command'\nif (-not (Test-Path $protocolCommandPath)) {\n  throw 'galaxy-downloader protocol registration was not created'\n}\n$registeredCommand = (Get-Item $protocolCommandPath).GetValue('')\n$expectedExe = Join-Path $testInstall 'GalaxyLocalEngine.exe'\nif ($registeredCommand -notlike \"*$expectedExe*\") {\n  throw \"Protocol command does not target the installed executable: $registeredCommand\"\n}\n\nforeach ($file in @('GalaxyNativeHost.exe', 'register-native-host.ps1', 'VERSION', 'yt-dlp.exe', 'ffmpeg\\bin\\ffmpeg.exe', 'ffmpeg\\bin\\ffprobe.exe')) {\n  if (-not (Test-Path (Join-Path $testInstall $file))) {\n    throw \"Portable install is missing $file\"\n  }\n}\nif (-not (Test-Path (Join-Path $testInstall 'downloads'))) {\n  throw 'Portable installer did not create downloads folder'\n}\n\n$externalYtDlp = Join-Path $testInstall 'yt-dlp.exe'\n$externalVersion = (& $externalYtDlp --version | Select-Object -Last 1).Trim()\nif (-not $externalVersion) {\n  throw 'Bundled yt-dlp.exe did not report a version'\n}\nWrite-Host \"Bundled yt-dlp version: $externalVersion\"\n\n$nativeRegistration = Join-Path $testInstall 'register-native-host.ps1'\n$nativeHosts\
+        \ = @{\n  Chrome = 'HKCU:\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.galaxy_downloader.local_engine'\n  Edge = 'HKCU:\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.galaxy_downloader.local_engine'\n  Firefox = 'HKCU:\\Software\\Mozilla\\NativeMessagingHosts\\com.galaxy_downloader.local_engine'\n}\nforeach ($browser in @('Chrome','Edge','Firefox')) {\n  if ($browser -eq 'Firefox') { & $nativeRegistration -Browser $browser }\n  else { & $nativeRegistration -Browser $browser -ExtensionId ('a' * 32) }\n  $manifestPath = (Get-Item $nativeHosts[$browser]).GetValue('')\n  $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json\n  if ($manifest.path -ne (Join-Path $testInstall 'GalaxyNativeHost.exe')) { throw \"$browser connector points to the wrong executable\" }\n  if ($browser -eq 'Firefox') {\n    if ($manifest.allowed_extensions[0] -ne 'galaxy-media-capture@galaxy-downloader') { throw 'Firefox ID mismatch' }\n  } elseif ($manifest.allowed_origins[0] -ne ('chrome-extension://' + ('a' * 32) + '/')) { throw \"$browser ID mismatch\" }\n}\n\n& 'dist/package/uninstall.ps1' -InstallDir $testInstall\nforeach ($key in $nativeHosts.Values) {\n  if (Test-Path $key) { throw \"Native host registration remained after uninstall: $key\" }\n}\nif (Test-Path 'HKCU:\\Software\\Classes\\galaxy-downloader') {\n  throw 'galaxy-downloader protocol registration remained after uninstall'\n}\nRemove-Item -Recurse -Force $testInstall -ErrorAction SilentlyContinue\n"
+    if: github.repository == 'guodongbuding66-spec/galaxy-downloader' && github.event.repository.private == false && ((github.event_name == 'push' && github.ref == 'refs/heads/qa/native-web-guard-mobile-20261225-nativeqa') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+  unix:
+    if: github.repository == 'guodongbuding66-spec/galaxy-downloader' && github.event.repository.private == false && ((github.event_name == 'push' && github.ref == 'refs/heads/qa/native-web-guard-mobile-20261225-nativeqa') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    name: 'Native Unix: ${{ matrix.label }}'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - label: Linux arm64 release
+          runner: ubuntu-24.04-arm
+          os_name: linux
+          arch: arm64
+          artifact: GalaxyLocalEngine-Linux-arm64
+          archive: GalaxyLocalEngine-Linux-arm64.tar.gz
+        - label: macOS Intel release
+          runner: macos-15-intel
+          os_name: darwin
+          arch: amd64
+          artifact: GalaxyLocalEngine-macOS-x64
+          archive: GalaxyLocalEngine-macOS-x64.zip
+        - label: macOS Apple Silicon release
+          runner: macos-15
+          os_name: darwin
+          arch: arm64
+          artifact: GalaxyLocalEngine-macOS-arm64
+          archive: GalaxyLocalEngine-macOS-arm64.zip
+      max-parallel: 2
+    steps:
+    - name: Checkout release source
+      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      with:
+        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Verify immutable source and tree
+      shell: bash
+      run: 'set -euo pipefail
+
+        test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE"
+
+        test "$(git rev-parse --verify ''HEAD^{tree}'')" = "$EXPECTED_TREE"
+
+        test -z "$(git status --porcelain --untracked-files=no)"
+
+        echo "Verified native source and tree: $EXPECTED_SOURCE $EXPECTED_TREE"'
+    - name: Prepare isolated bounded frozen GUI test
+      shell: bash
+      run: "cat > \"$RUNNER_TEMP/galaxy-frozen-ui.py\" <<'PYFROZEN'\n\"\"\"Run a frozen UI with an empty profile; enforce timeout and exit status.\"\"\"\nimport os,sys,tempfile,subprocess,signal\nfrom pathlib import Path\ntarget=Path(sys.argv[1]).resolve(strict=True)\nlaunchservices=len(sys.argv)>2 and sys.argv[2]=='launchservices'\nchild_env={k:v for k,v in os.environ.items() if k.upper() in {\n 'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS',\n 'DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','LANG','LC_ALL','TERM'}}\nwith tempfile.TemporaryDirectory(prefix='galaxy-blank-',dir=os.environ['RUNNER_TEMP']) as tmp:\n    env=child_env.copy()\n    paths={k:str(Path(tmp)/v) for k,v in {'HOME':'home','USERPROFILE':'home','APPDATA':'appdata',\n      'LOCALAPPDATA':'localappdata','TEMP':'tmp','TMP':'tmp','TMPDIR':'tmp','GALAXY_HOME':'runtime',\n      'XDG_CONFIG_HOME':'config','XDG_CACHE_HOME':'cache','XDG_DATA_HOME':'data','XDG_STATE_HOME':'state'}.items()}\n    for p in paths.values():Path(p).mkdir(exist_ok=True)\n    env.update(paths);env['GALAXY_PORTABLE']='0'\n    if launchservices:\n        command=['/usr/bin/open','-W','-n','-a',str(target)]\n        for key in [*paths,'GALAXY_PORTABLE']:command+=['--env',key+'='+env[key]]\n        command+=['--args','--ui-smoke-test']\n    else:command=[str(target),'--ui-smoke-test']\n    win=os.name=='nt'\n    proc=subprocess.Popen(command,cwd=tmp,env=env,start_new_session=not win)\n    try:code=proc.wait(timeout=120)\n    except subprocess.TimeoutExpired:\n\
+        \        if win:subprocess.run(['taskkill','/T','/F','/PID',str(proc.pid)],check=False)\n        else:\n            try:os.killpg(proc.pid,signal.SIGKILL)\n            except ProcessLookupError:pass\n        proc.wait(timeout=10);raise\n    if code:raise SystemExit(code)\n    print('PASS: native UI construction and clean exit:',target.name,'with a blank temporary profile')\nPYFROZEN"
+    - name: Set up Python
+      if: matrix.os_name == 'darwin'
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+      with:
+        python-version: '3.12'
+    - name: Install Local Engine dependencies
+      if: matrix.os_name == 'darwin'
+      run: python -m pip install -r local-engine/requirements.txt
+    - name: Install Linux package and AppIndicator build tools
+      if: matrix.os_name == 'linux'
+      run: "set -euo pipefail\nsudo apt-get update\nsudo apt-get install -y --no-install-recommends \\\n  desktop-file-utils \\\n  rpm \\\n  libarchive-tools \\\n  python3-venv \\\n  python3-tk \\\n  python3-gi \\\n  python3-gi-cairo \\\n  gir1.2-gtk-3.0 \\\n  gir1.2-ayatanaappindicator3-0.1 \\\n  libayatana-appindicator3-1 \\\n  dbus-x11 \\\n  xvfb \\\n  xauth\n/usr/bin/python3 -m venv --system-site-packages .venv-linux-package\n.venv-linux-package/bin/python -m pip install -r local-engine/requirements.txt\n.venv-linux-package/bin/python - <<'PY'\nimport importlib.util\nimport gi\ngi.require_version('Gtk', '3.0')\ngi.require_version('AyatanaAppIndicator3', '0.1')\nfrom gi.repository import AyatanaAppIndicator3, Gtk\nassert Gtk is not None\nassert AyatanaAppIndicator3 is not None\nassert importlib.util.find_spec('pystray') is not None\nassert importlib.util.find_spec('PIL') is not None\nassert importlib.util.find_spec('tkinter') is not None\nprint('Linux GI/AppIndicator/Tk build dependencies OK')\nPY\n"
+    - name: Drive native macOS controls offline
+      if: matrix.os_name == 'darwin'
+      run: 'set -eu
+
+        python scripts/test-native-quick-formats.py --size 960 680 --scale 1.333
+
+        python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+    - name: Drive native Linux ARM64 controls offline
+      if: matrix.os_name == 'linux'
+      run: 'set -eu
+
+        xvfb-run -a -s "-screen 0 1366x900x24" .venv-linux-package/bin/python scripts/test-native-quick-formats.py --size 960 680 --scale 1.333
+
+        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+    - name: Validate release source and bundle policy
+      run: "set -euo pipefail\nif [ '${{ matrix.os_name }}' = 'linux' ]; then\n  PYTHON='.venv-linux-package/bin/python'\nelse\n  PYTHON='python'\nfi\n\"$PYTHON\" -m py_compile local-engine/prepare-unix-bundle.py scripts/test-local-unix-bundle.py\n\"$PYTHON\" scripts/test-local-release-gates.py\n\"$PYTHON\" scripts/test-local-unix-bundle.py\n\"$PYTHON\" local-engine/prepare-unix-bundle.py --package-dir unused --os '${{ matrix.os_name }}' --architecture '${{ matrix.arch }}' --print-plan\n\"$PYTHON\" local-engine/entrypoint.py --self-test\n"
+    - name: Validate Linux desktop package contract
+      if: matrix.os_name == 'linux'
+      run: 'set -euo pipefail
+
+        .venv-linux-package/bin/python -m py_compile local-engine/linux_release.py scripts/test-local-linux-release.py scripts/test-local-packaged-linux-tray.py
+
+        .venv-linux-package/bin/python scripts/test-local-linux-release.py
+
+        .venv-linux-package/bin/python local-engine/linux_release.py --package-dir unused --architecture ''${{ matrix.arch }}'' --print-plan
+
+        '
+    - name: Validate macOS DMG package contract
+      if: matrix.os_name == 'darwin'
+      run: 'set -euo pipefail
+
+        python -m py_compile local-engine/macos_release.py scripts/test-local-macos-release.py
+
+        python scripts/test-local-macos-release.py
+
+        python local-engine/macos_release.py --output-dir dist --architecture ''${{ matrix.arch }}'' --print-plan
+
+        command -v ditto
+
+        command -v hdiutil
+
+        '
+    - name: Build Linux portable executable
+      if: matrix.os_name == 'linux'
+      run: .venv-linux-package/bin/pyinstaller --noconfirm --clean --onefile --name GalaxyLocalEngine --collect-all yt_dlp --hidden-import pystray._appindicator --hidden-import gi --hidden-import gi.repository.Gtk --hidden-import gi.repository.AyatanaAppIndicator3 --add-data 'local-engine/VERSION:.' local-engine/entrypoint.py
+    - name: Validate frozen Linux AppIndicator runtime
+      if: matrix.os_name == 'linux'
+      env:
+        PYSTRAY_BACKEND: appindicator
+        GDK_BACKEND: x11
+        NO_AT_BRIDGE: '1'
+      run: timeout 35s dbus-run-session -- xvfb-run -a .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py dist/GalaxyLocalEngine --port 18736
+    - name: Assemble Linux release package
+      if: matrix.os_name == 'linux'
+      run: "set -euo pipefail\nmkdir -p dist/package\ncp dist/GalaxyLocalEngine dist/package/GalaxyLocalEngine\ncp local-engine/README.md dist/package/README.md\ncp 'local-engine/使用说明.txt' 'dist/package/使用说明.txt'\ncp local-engine/VERSION dist/package/VERSION\n.venv-linux-package/bin/python local-engine/prepare-unix-bundle.py --package-dir dist/package --os linux --architecture '${{ matrix.arch }}'\nchmod +x dist/package/GalaxyLocalEngine dist/package/yt-dlp dist/package/ffmpeg/bin/ffmpeg dist/package/ffmpeg/bin/ffprobe\ndist/package/GalaxyLocalEngine --self-test\nGALAXY_HOME=\"$RUNNER_TEMP/galaxy-linux-native-smoke\" GALAXY_PORTABLE=0 \\\n  timeout 45s xvfb-run -a -s \"-screen 0 640x480x24\" dist/package/GalaxyLocalEngine --ui-smoke-test\ndist/package/yt-dlp --version\ndist/package/ffmpeg/bin/ffmpeg -version | head -n 1\ndist/package/ffmpeg/bin/ffprobe -version | head -n 1\ntar -C dist/package -czf 'dist/${{ matrix.archive }}' .\nsha256sum 'dist/${{ matrix.archive }}' > 'dist/${{ matrix.archive }}.sha256'\n"
+    - name: Validate assembled Linux portable tray
+      if: matrix.os_name == 'linux'
+      env:
+        PYSTRAY_BACKEND: appindicator
+        GDK_BACKEND: x11
+        NO_AT_BRIDGE: '1'
+      run: timeout 35s dbus-run-session -- xvfb-run -a .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py dist/package/GalaxyLocalEngine --port 18737
+    - name: Build AppImage DEB and RPM
+      if: matrix.os_name == 'linux'
+      run: .venv-linux-package/bin/python local-engine/linux_release.py --package-dir dist/package --output-dir dist --architecture '${{ matrix.arch }}'
+    - name: Smoke test Linux desktop packages
+      if: matrix.os_name == 'linux'
+      env:
+        PYSTRAY_BACKEND: appindicator
+        GDK_BACKEND: x11
+        NO_AT_BRIDGE: '1'
+      run: "set -euo pipefail\nprefix='dist/${{ matrix.artifact }}'\n\ntest -x \"$prefix.AppImage\"\nAPPIMAGE_EXTRACT_AND_RUN=1 \"$prefix.AppImage\" --self-test\ntimeout 35s dbus-run-session -- xvfb-run -a \\\n  .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py \"$prefix.AppImage\" --port 18738\n(\n  cd dist\n  rm -rf squashfs-root\n  './${{ matrix.artifact }}.AppImage' --appimage-extract >/dev/null\n  desktop-file-validate 'squashfs-root/galaxy-local-engine.desktop'\n  test -x 'squashfs-root/AppRun'\n  'squashfs-root/AppRun' --self-test\n)\n\nrm -rf dist/deb-root\nmkdir -p dist/deb-root\ndpkg-deb --info \"$prefix.deb\" >/dev/null\ndpkg-deb --extract \"$prefix.deb\" dist/deb-root\ndesktop-file-validate dist/deb-root/usr/share/applications/galaxy-local-engine.desktop\ngrep -F 'MimeType=x-scheme-handler/galaxy-downloader;' dist/deb-root/usr/share/applications/galaxy-local-engine.desktop\ntest -x dist/deb-root/usr/bin/galaxy-local-engine\ndist/deb-root/opt/galaxy-local-engine/GalaxyLocalEngine --self-test\ntimeout 35s dbus-run-session -- xvfb-run -a \\\n  .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py \\\n  dist/deb-root/opt/galaxy-local-engine/GalaxyLocalEngine --port 18739\n\nrm -rf dist/rpm-root\nmkdir -p dist/rpm-root\nrpm -qip \"$prefix.rpm\" >/dev/null\nrpm -qlp \"$prefix.rpm\" | grep -Fx '/usr/bin/galaxy-local-engine'\nbsdtar -tf \"$prefix.rpm\" >/dev/null\nbsdtar -xf \"$prefix.rpm\" -C dist/rpm-root\ndesktop-file-validate dist/rpm-root/usr/share/applications/galaxy-local-engine.desktop\ngrep -F 'MimeType=x-scheme-handler/galaxy-downloader;'\
+        \ dist/rpm-root/usr/share/applications/galaxy-local-engine.desktop\ntest -x dist/rpm-root/usr/bin/galaxy-local-engine\ndist/rpm-root/opt/galaxy-local-engine/GalaxyLocalEngine --self-test\ntimeout 35s dbus-run-session -- xvfb-run -a \\\n  .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py \\\n  dist/rpm-root/opt/galaxy-local-engine/GalaxyLocalEngine --port 18740\n\nfor package in \"$prefix.AppImage\" \"$prefix.deb\" \"$prefix.rpm\"; do\n  sha256sum \"$package\" > \"$package.sha256\"\ndone\n\nset -euo pipefail\nprefix='dist/${{ matrix.artifact }}'\nexpected='galaxy-local-engine'\nif dpkg-query -W -f='${Status}' \"$expected\" 2>/dev/null | grep -q '^install ok installed$';then\n  echo \"Unexpected pre-existing package; not altering runner\";exit 1\nfi\nsudo -n dpkg -i \"$prefix.deb\"\ntrap 'sudo -n dpkg --purge galaxy-local-engine >/dev/null 2>&1 || true' EXIT\ntest \"$(dpkg-query -W -f='${Status}' \"$expected\")\" = 'install ok installed'\ntest \"$(dpkg-query -W -f='${Architecture}' \"$expected\")\" = arm64\ntest -x /usr/bin/galaxy-local-engine\nxvfb-run -a .venv-linux-package/bin/python \"$RUNNER_TEMP/galaxy-frozen-ui.py\" /usr/bin/galaxy-local-engine\nsudo -n dpkg --purge \"$expected\"\ntest ! -e /usr/bin/galaxy-local-engine\ntest ! -e /opt/galaxy-local-engine/GalaxyLocalEngine\nif dpkg-query -W -f='${Status}' \"$expected\" 2>/dev/null | grep -q '^install ok installed$';then exit 1;fi\ntrap - EXIT\n# An actual Fedora ARM64 RPM install, not an extract or \"rpm --nodeps\" on Ubuntu.\nfedora='registry.fedoraproject.org/fedora@sha256:da76c50fa434a1d3edfaf75c3f1eb520a75d1c192fa4e235597c5c03494aeb15'\n\
+        container=$(docker create --platform linux/arm64 --mount \"type=bind,src=$PWD/$prefix.rpm,dst=/qa/galaxy.rpm,readonly\" \"$fedora\" sleep 1800)\ntrap 'docker rm -f \"$container\" >/dev/null' EXIT\ndocker start \"$container\" >/dev/null\ndocker exec \"$container\" bash -euc 'test \"$(uname -m)\" = aarch64; dnf -y install xorg-x11-server-Xvfb gtk3 dbus-daemon /qa/galaxy.rpm; test \"$(rpm -q --qf \"%{ARCH}\" galaxy-local-engine)\" = aarch64'\ndocker network disconnect bridge \"$container\"\ndocker exec \"$container\" bash -euc '\n  mkdir -p /tmp/qa-home /tmp/qa-runtime\n  export HOME=/tmp/qa-home GALAXY_HOME=/tmp/qa-runtime GALAXY_PORTABLE=0 DISPLAY=:89\n  Xvfb :89 -screen 0 1280x900x24 -nolisten tcp >/tmp/qa-xvfb.log 2>&1 & x=$!\n  trap \"kill $x 2>/dev/null || true\" EXIT\n  for _ in {1..40};do test -S /tmp/.X11-unix/X89 && break;sleep .25;done\n  test -S /tmp/.X11-unix/X89\n  test -x /usr/bin/galaxy-local-engine\n  timeout 120s /usr/bin/galaxy-local-engine --self-test\n  timeout 120s /usr/bin/galaxy-local-engine --ui-smoke-test\n  rpm -e galaxy-local-engine\n  ! rpm -q galaxy-local-engine\n  test ! -e /usr/bin/galaxy-local-engine\n  test ! -e /opt/galaxy-local-engine/GalaxyLocalEngine\n'\n"
+    - name: Build macOS application bundle
+      if: matrix.os_name == 'darwin'
+      run: pyinstaller --noconfirm --clean --windowed --name GalaxyLocalEngine --collect-all yt_dlp --add-data 'local-engine/VERSION:.' local-engine/entrypoint.py
+    - name: Assemble macOS release package
+      if: matrix.os_name == 'darwin'
+      run: 'set -euo pipefail
+
+        test -d dist/GalaxyLocalEngine.app
+
+        MACOS_DIR=''dist/GalaxyLocalEngine.app/Contents/MacOS''
+
+        python local-engine/prepare-unix-bundle.py --package-dir "$MACOS_DIR" --os darwin --architecture ''${{ matrix.arch }}''
+
+        printf ''1\n'' > "$MACOS_DIR/installed.flag"
+
+        chmod +x "$MACOS_DIR/GalaxyLocalEngine" "$MACOS_DIR/yt-dlp" "$MACOS_DIR/ffmpeg/bin/ffmpeg" "$MACOS_DIR/ffmpeg/bin/ffprobe"
+
+        TEST_HOME="$RUNNER_TEMP/galaxy-macos-home-${{ matrix.arch }}"
+
+        rm -rf "$TEST_HOME"
+
+        mkdir -p "$TEST_HOME"
+
+        HOME="$TEST_HOME" "$MACOS_DIR/GalaxyLocalEngine" --self-test
+
+        "$MACOS_DIR/yt-dlp" --version
+
+        "$MACOS_DIR/ffmpeg/bin/ffmpeg" -version | head -n 1
+
+        "$MACOS_DIR/ffmpeg/bin/ffprobe" -version | head -n 1
+
+        mkdir -p dist/package
+
+        mv dist/GalaxyLocalEngine.app dist/package/GalaxyLocalEngine.app
+
+        cp local-engine/README.md dist/package/README.md
+
+        cp ''local-engine/使用说明.txt'' dist/package/使用说明.txt
+
+        cp local-engine/VERSION dist/package/VERSION
+
+        ditto -c -k --sequesterRsrc --keepParent dist/package ''dist/${{ matrix.archive }}''
+
+        shasum -a 256 ''dist/${{ matrix.archive }}'' > ''dist/${{ matrix.archive }}.sha256''
+
+        '
+    - name: Build and smoke test macOS DMG
+      if: matrix.os_name == 'darwin'
+      run: "set -euo pipefail\nDMG='dist/${{ matrix.artifact }}.dmg'\npython local-engine/macos_release.py \\\n  --app dist/package/GalaxyLocalEngine.app \\\n  --output-dir dist \\\n  --architecture '${{ matrix.arch }}'\ntest -f \"$DMG\"\nhdiutil verify \"$DMG\"\n\nMOUNT=\"$RUNNER_TEMP/galaxy-dmg-${{ matrix.arch }}\"\nDMG_HOME=\"$RUNNER_TEMP/galaxy-dmg-home-${{ matrix.arch }}\"\nrm -rf \"$MOUNT\" \"$DMG_HOME\"\nmkdir -p \"$MOUNT\" \"$DMG_HOME\"\ncleanup_dmg() {\n  hdiutil detach \"$MOUNT\" >/dev/null 2>&1 || hdiutil detach -force \"$MOUNT\" >/dev/null 2>&1 || true\n}\ntrap cleanup_dmg EXIT\nhdiutil attach \"$DMG\" -readonly -nobrowse -mountpoint \"$MOUNT\" >/dev/null\ntest -d \"$MOUNT/GalaxyLocalEngine.app\"\ntest -L \"$MOUNT/Applications\"\ntest \"$(readlink \"$MOUNT/Applications\")\" = '/Applications'\ntest -f \"$MOUNT/GalaxyLocalEngine.app/Contents/MacOS/installed.flag\"\nHOME=\"$DMG_HOME\" \"$MOUNT/GalaxyLocalEngine.app/Contents/MacOS/GalaxyLocalEngine\" --self-test\nHOME=\"$DMG_HOME\" GALAXY_HOME=\"$DMG_HOME/runtime\" GALAXY_PORTABLE=0 \\\n  python - \"$MOUNT/GalaxyLocalEngine.app/Contents/MacOS/GalaxyLocalEngine\" <<'PYSMOKE'\nimport subprocess, sys\nsubprocess.run([sys.argv[1], \"--ui-smoke-test\"], timeout=45, check=True)\nPYSMOKE\nCOPY_ROOT=\"$(mktemp -d \"$RUNNER_TEMP/galaxy-install.XXXXXX\")\"\nmkdir -p \"$COPY_ROOT/Applications\"\nCOPIED=\"$COPY_ROOT/Applications/GalaxyLocalEngine.app\"\nditto \"$MOUNT/GalaxyLocalEngine.app\" \"$COPIED\"\ncleanup_dmg\ntrap - EXIT\ntest ! -d \"$MOUNT/GalaxyLocalEngine.app\"\npython \"$RUNNER_TEMP/galaxy-frozen-ui.py\" \"$COPIED/Contents/MacOS/GalaxyLocalEngine\"\
+        \npython \"$RUNNER_TEMP/galaxy-frozen-ui.py\" \"$COPIED\" launchservices\nshasum -a 256 \"$DMG\" > \"$DMG.sha256\"\n"
