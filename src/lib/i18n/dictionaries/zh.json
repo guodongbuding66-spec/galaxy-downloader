@@ -30,6 +30,8 @@
         "downloading": "解析中..."
     },
     "errors": {
+        "productIdentityUnverified": "无法确认该图集属于链接指定的商品，未下载任何图片。",
+        "onlineSourceDenied": "来源网站拒绝了在线解析请求（HTTP 403），未取得页面内容。",
         "emptyUrl": "链接不能为空。",
         "downloadError": "处理时发生未知错误。",
         "localImageAckUnknown": "本地引擎可能已经接收请求。为避免重复保存，未启动网页下载。请先查看本地任务中心，再决定是否重试。",
@@ -55,6 +57,7 @@
         "noVideoSelected": "请选择视频文件",
         "noAudioSelected": "请选择音频文件",
         "api": {
+            "LOCAL_ENGINE_PARSE_FAILED": "在线解析和本地引擎均未完成解析。请核对链接；如在使用桌面端，请检查引擎连接。",
             "BAD_REQUEST": "请求参数或格式不正确。",
             "INVALID_JSON": "请求体 JSON 格式不正确。",
             "UNSUPPORTED_PLATFORM": "暂不支持该链接平台。",

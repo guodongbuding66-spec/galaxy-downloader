@@ -30,6 +30,8 @@
         "downloading": "Parsing..."
     },
     "errors": {
+        "productIdentityUnverified": "The gallery could not be verified for the product in this link. No images were downloaded.",
+        "onlineSourceDenied": "The source site refused the online parser’s request (HTTP 403). No page content was retrieved.",
         "emptyUrl": "URL cannot be empty.",
         "downloadError": "An unknown error occurred during processing.",
         "localImageAckUnknown": "The Local Engine may already have accepted the request. To prevent duplicate saves, no browser download was started. Check the task center before retrying.",
@@ -55,6 +57,7 @@
         "noVideoSelected": "Please select a video file",
         "noAudioSelected": "Please select an audio file",
         "api": {
+            "LOCAL_ENGINE_PARSE_FAILED": "The link could not be parsed online or with the Local Engine. Check the link and, if you use the desktop app, its connection.",
             "BAD_REQUEST": "The request parameters are invalid.",
             "INVALID_JSON": "The request body format is invalid.",
             "UNSUPPORTED_PLATFORM": "This platform is not supported.",

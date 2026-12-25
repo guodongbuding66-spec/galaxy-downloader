@@ -41,3 +41,17 @@ it('falls back to generic message when error payload is empty', () => {
     expect(resolveApiErrorMessage(error, dict as never)).toBe('Generic error')
 })
 })
+
+it.each(['en','zh','zh-tw','es','ja','ru'])('localizes source HTTP 403 and optional local failure for %s',async(lang)=>{
+    const locale=(await import(`../src/lib/i18n/dictionaries/${lang}.json`)).default
+    const denied=new ApiRequestError({code:'ACCESS_DENIED',status:403,details:{parser:'web-document',upstreamStatus:403}})
+    const msg=resolveApiErrorMessage(denied,locale)
+    expect(msg).toBe(locale.errors.onlineSourceDenied)
+    expect(msg).toContain('403')
+    const mismatch=new ApiRequestError({code:'NOT_FOUND',status:404,details:{parser:'web-document',productIdentityUnverified:true}})
+    expect(resolveApiErrorMessage(mismatch,locale)).toBe(locale.errors.productIdentityUnverified)
+    const realMissing=new ApiRequestError({code:'NOT_FOUND',status:404,details:{parser:'web-document',upstreamStatus:404}})
+    expect(resolveApiErrorMessage(realMissing,locale)).toBe(locale.errors.api.NOT_FOUND)
+    const offline=new ApiRequestError({code:'LOCAL_ENGINE_PARSE_FAILED',fallbackMessage:'无法访问 Galaxy Local Engine'})
+    expect(resolveApiErrorMessage(offline,locale)).toBe(locale.errors.api.LOCAL_ENGINE_PARSE_FAILED)
+})

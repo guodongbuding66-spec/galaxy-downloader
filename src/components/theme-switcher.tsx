@@ -89,7 +89,19 @@ export function ThemeSwitcher({ compact = false, fullWidth = false }: ThemeSwitc
         function handleMobileBreakpoint() {
             if (desktop.matches) return
             setIsOpen(false)
-            document.querySelector<HTMLButtonElement>('header [data-mobile-nav-trigger]')?.focus()
+            const target = document.querySelector<HTMLButtonElement>('header [data-mobile-nav-trigger]')
+            target?.focus({ preventScroll: true })
+            // The media-query event and CSS layout update do not necessarily
+            // complete in the same frame. Retry only if focus was lost, never
+            // steal focus from another control the user selected meanwhile.
+            if (target && document.activeElement !== target) {
+                requestAnimationFrame(() => {
+                    if (!desktop.matches && target.isConnected &&
+                        (document.activeElement === document.body || containerRef.current?.contains(document.activeElement))) {
+                        target.focus({ preventScroll: true })
+                    }
+                })
+            }
         }
         document.addEventListener('pointerdown', handleClickOutside)
         desktop.addEventListener('change', handleMobileBreakpoint)
