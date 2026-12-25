@@ -224,6 +224,28 @@ async function batchDownloadCandidates(tabId, ids) {
   return { started, failed, rejected, requested: uniqueIds.length, limit: MAX_BATCH_DOWNLOADS };
 }
 
+function productPageIdentity(value) {
+  try {
+    const u = new URL(value);
+    if (u.protocol !== "https:" || u.username || u.password || u.port ||
+        !(u.hostname === "homedepot.com" || u.hostname.endsWith(".homedepot.com"))) return "";
+    return u.pathname.match(/^\/(?:p|pep)\/(?:[^/]+\/)?(\d{6,16})\/?$/)?.[1] || "";
+  } catch { return ""; }
+}
+
+function isProductGalleryMessage(message, sender, pageUrl, candidate) {
+  const id=String(message.pageProductId||"");
+  if (!id || sender.frameId !== 0 || productPageIdentity(pageUrl) !== id ||
+      productPageIdentity(sender.url) !== id || productPageIdentity(sender.tab?.url) !== id ||
+      candidate?.mediaKind !== "image") return false;
+  try {
+    const u=new URL(candidate.url);
+    return u.protocol === "https:" && u.hostname === "images.thdstatic.com" &&
+      !u.username && !u.password && !u.port &&
+      /^\/productImages\/[a-z0-9-]+\/[a-z0-9_-]+\/[a-z0-9_.-]+\.(?:jpe?g|png|webp|avif|gif)$/i.test(u.pathname);
+  } catch { return false; }
+}
+
 function handleMessage(message, sender, sendResponse) {
   if (message?.type === "galaxy:remember-download") {
     // Only the extension's own options document may register blob/direct
@@ -287,6 +309,23 @@ function handleMessage(message, sender, sendResponse) {
     if (!candidate || !filterCandidatesForSettings([candidate], pageUrl, settings).length || !canDirectDownload(candidate)) {
       sendResponse({ ok: false, error: "This observed element is not an allowed direct-download source." });
       return false;
+    }
+    // For a user-triggered structured product batch, bind every submission
+    // to the top-level current SKU, not a stale SPA page or another origin.
+    if (message.pageProductId !== undefined) {
+      if (!isProductGalleryMessage(message, sender, pageUrl, candidate)) {
+        sendResponse({ok:false,error:"The current product page could not be verified."});return false;
+      }
+      chrome.tabs.get(tabId).then(current=>{
+        if (productPageIdentity(current?.url)!==String(message.pageProductId) ||
+            !filterCandidatesForSettings([candidate], current.url, settings).length) {
+          throw Error("The product page changed or capture is disabled.");
+        }
+        addCandidates(tabId, [candidate], pageUrl);
+        return downloadCandidate(candidate,{saveAs:message.saveAs});
+      }).then(downloadId=>sendResponse({ok:true,downloadId}),
+        error=>sendResponse({ok:false,error:String(error?.message||error)}));
+      return true;
     }
     addCandidates(tabId, [candidate], pageUrl);
     downloadCandidate(candidate, { saveAs: message.saveAs })

@@ -269,7 +269,7 @@
 
   function extractPostText() {
     const structured = globalThis.GalaxyPostAssets?.fromPage(document,location.href);
-    if(structured?.caption)return {text:structured.caption,source:"当前作品正文（匹配作品 ID 的页面数据）"};
+    if(structured?.caption)return {text:structured.caption,source:structured.platform==="homedepot"?"当前公开商品摘要（匹配商品 ID 的页面数据）":"当前作品正文（匹配作品 ID 的页面数据）"};
     const hostname = location.hostname.toLowerCase();
     const selectors = /(^|\.)douyin\.com$/.test(hostname) ? ["[data-e2e=video-desc]", "[data-e2e=video-detail-desc]"] : /(^|\.)xiaohongshu\.com$/.test(hostname) ? ["#detail-desc"] : [];
     for (const selector of selectors) {
@@ -285,17 +285,24 @@
     return null;
   }
   async function downloadPostImages() {
+    const product=Boolean(globalThis.GalaxyPostAssets?.productId(location.href));
     const post=globalThis.GalaxyPostAssets?.fromPage(document,location.href);
-    if(!post?.images?.length){setStatus("未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
+    if(!post?.images?.length){setStatus(product?"未能确认当前可见的公开商品图集。请确认商品页正常显示后重试；未下载任何图片。":"未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
     const page=location.href;postImagesButton.disabled=true;
-    let accepted=0,failed=0;
+    let accepted=0,failed=0,changed=false,unavailable=false;
+    const limit=Math.min(20,post.images.length);
     try{
       for(const [index,url] of post.images.entries()){
-        if(location.href!==page)break;
-        if(index>=20)break;
-        try{const response=await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,candidate:{url,mediaKind:"image",source:"meta-media",label:"Post original candidate"},saveAs:false});if(response?.ok)accepted++;else failed++;}catch{failed++;}
+        if(location.href!==page){changed=true;break;}
+        if(index>=limit)break;
+        if(product&&!globalThis.GalaxyPostAssets?.confirmProductImage(document,location.href,post.pageProductId,url)){
+          unavailable=true;break;
+        }
+        try{const response=await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,...(product?{pageProductId:post.pageProductId}:{}),candidate:{url,mediaKind:"image",source:"meta-media",label:product?`Product ${post.pageProductId} · ${index+1}`:"Post original candidate"},saveAs:false});if(response?.ok)accepted++;else failed++;}catch{failed++;}
       }
-      setStatus("作品原图候选：已提交 "+accepted+"，失败 "+failed+(post.images.length>20?"（每批最多 20 张，请在图片分类继续选择）":"")+"；水印状态未验证。",failed?"warn":"success");
+      changed ||= location.href!==page;
+      const omitted=post.images.length-accepted-failed;
+      setStatus((product?"公开商品图集":"作品原图候选")+"：已提交 "+accepted+"，提交失败 "+failed+(omitted>0?"，未提交 "+omitted+" 项":"")+(changed?"；页面已切换，停止提交。":unavailable?"；当前公开商品或访问状态无法确认，停止提交。":"；请在下载中心确认完成状态。")+" 水印状态未验证。",failed||omitted||changed||unavailable?"warn":"success");
     }finally{postImagesButton.disabled=false;}
   }
   function renderCaption() {
@@ -316,8 +323,14 @@
     if (dialog) dialog.classList.remove("open");
   }
 
+  function updatePostButton(){
+    const product=Boolean(globalThis.GalaxyPostAssets?.productId(location.href));
+    postImagesButton.textContent=product?"下载商品图集":"作品原图";
+    postImagesButton.title=product?"仅下载当前正常显示公开商品明确列出的图集（每批最多20张）":"只保存当前作品结构化数据提供的图片（每批最多20张）";
+  }
   function toggleBrowser() {
     install();
+    updatePostButton();
     const opening = !dialog.classList.contains("open");
     dialog.classList.toggle("open", opening);
     if (opening) void refreshCandidates();
@@ -395,7 +408,7 @@
       catch (error) { setStatus(String(error?.message || error), "error"); }
     });
     const captionButton=document.createElement("button");captionButton.type="button";captionButton.textContent="提取文案";captionButton.addEventListener("click",()=>{captionPanel.hidden=!captionPanel.hidden;if(!captionPanel.hidden)renderCaption();captionButton.setAttribute("aria-expanded",String(!captionPanel.hidden));});captionButton.setAttribute("aria-expanded","false");
-    postImagesButton=document.createElement("button");postImagesButton.type="button";postImagesButton.textContent="作品原图";postImagesButton.title="只保存当前作品结构化数据提供的图片（每批最多20张）";postImagesButton.addEventListener("click",()=>void downloadPostImages());
+    postImagesButton=document.createElement("button");postImagesButton.type="button";updatePostButton();postImagesButton.addEventListener("click",event=>{if(event.isTrusted)void downloadPostImages();});
     toolbar.append(summaryNode, selectButton, refresh, batchButton, center, captionButton, postImagesButton);
     captionPanel=document.createElement("section");captionPanel.className="caption-panel";captionPanel.hidden=true;
 
@@ -420,6 +433,7 @@
     }
     if (message?.type === "galaxy:page-reset") {
       selectedIds.clear();
+      if(postImagesButton)updatePostButton();
       if(captionPanel){captionPanel.hidden=true;captionPanel.replaceChildren();}
       candidates = [];
       if (dialog?.classList.contains("open")) void refreshCandidates();

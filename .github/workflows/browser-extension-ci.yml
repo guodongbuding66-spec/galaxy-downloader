@@ -107,6 +107,33 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  public-product-mv3-browser:
+    # Independent real extension smoke; no OCR build, external source pages,
+    # store signing, user browser profile, or production credentials needed.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install real Chromium and isolated TLS fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssl libnss3-tools
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Verify unpacked MV3 product capture, exact bytes and access-policy stops
+        run: python browser-extension/tests/test_product_gallery_browser.py
+      - name: Upload real product-capture smoke evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-extension-product-smoke
+          path: artifacts/extension-product/
+          if-no-files-found: warn
+          retention-days: 7
+
   enhanced-package:
     # Playwright 1.51 supports Noble; ubuntu-latest may move independently.
     runs-on: ubuntu-24.04
