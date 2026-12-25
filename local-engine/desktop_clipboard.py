@@ -218,13 +218,16 @@ def _install_clipboard_controls(window, engine_module) -> None:
 
     row = ui.tk.Frame(panel, bg=ui.PANEL_2)
     row.pack(fill="x", pady=(8, 0))
+    row.grid_columnconfigure(0, weight=1)
     ui.ttk.Checkbutton(
         row,
         text="监听剪贴板",
         variable=window._clipboard_monitor_var,
         command=lambda: _toggle_monitor(window, engine_module),
-    ).pack(side="left")
-    ui._label(
+    ).grid(row=0, column=0, sticky="w")
+    # Give the status its own wrapping line instead of competing for the
+    # preview button's width at high DPI or in a compact main pane.
+    status = ui._label(
         row,
         variable=window._clipboard_status_var,
         size=7,
@@ -232,7 +235,9 @@ def _install_clipboard_controls(window, engine_module) -> None:
         bg=ui.PANEL_2,
         wraplength=440,
         justify="left",
-    ).pack(side="left", padx=(10, 8), fill="x", expand=True)
+    )
+    status.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+    row.bind("<Configure>", lambda event: status.configure(wraplength=max(1, event.width)), add="+")
     window._clipboard_preview_button = ui.ActionButton(
         row,
         text="预览剪贴板链接",
@@ -240,7 +245,7 @@ def _install_clipboard_controls(window, engine_module) -> None:
         kind="ghost",
         compact=True,
     )
-    window._clipboard_preview_button.pack(side="right")
+    window._clipboard_preview_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
     window._clipboard_preview_button.state(["disabled"])
 
     if enabled:

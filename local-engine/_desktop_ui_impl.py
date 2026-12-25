@@ -629,9 +629,8 @@ def _build_advanced_panel(window, engine_module) -> None:
 
     presets = tk.Frame(panel, bg=PANEL_2)
     presets.pack(fill="x")
-    _label(presets, "快捷方案", size=8, weight="bold", bg=PANEL_2).pack(
-        side="left", padx=(LAYOUT["none"], LAYOUT["inline"])
-    )
+    preset_title = _label(presets, "快捷方案", size=8, weight="bold", bg=PANEL_2)
+    preset_buttons = []
     for key, label in (("standard", "标准"), ("course", "课程/播客"), ("clean", "去赞助"), ("fast", "高速")):
         button = ActionButton(
             presets,
@@ -642,7 +641,23 @@ def _build_advanced_panel(window, engine_module) -> None:
         )
         if key == "fast" and not aria2c_available(engine_module):
             button.state(["disabled"])
-        button.pack(side="left", padx=(LAYOUT["none"], LAYOUT["micro"]))
+        preset_buttons.append(button)
+
+    preset_columns = None
+    def reflow_presets(event=None):
+        nonlocal preset_columns
+        required = max(button.winfo_reqwidth() for button in preset_buttons) + 8
+        count = max(1, min(len(preset_buttons), presets.winfo_width() // required))
+        if count == preset_columns:
+            return
+        preset_columns = count
+        for col in range(len(preset_buttons)):
+            presets.grid_columnconfigure(col, weight=1 if col < count else 0, uniform="preset" if col < count else "")
+        preset_title.grid(row=0, column=0, columnspan=count, sticky="w", pady=(LAYOUT["none"], LAYOUT["micro"]))
+        for index, button in enumerate(preset_buttons):
+            button.grid(row=1 + index // count, column=index % count, sticky="ew", padx=LAYOUT["micro"], pady=LAYOUT["micro"])
+    presets.bind("<Configure>", reflow_presets, add="+")
+    presets.after_idle(reflow_presets)
 
     window._preset_status_var = tk.StringVar(value="所有高级项默认关闭；快捷方案只修改下面这些默认值。")
     _label(panel, variable=window._preset_status_var, size=7, color=SUBTLE, bg=PANEL_2).pack(
@@ -658,17 +673,34 @@ def _build_advanced_panel(window, engine_module) -> None:
     left.grid(row=0, column=0, sticky="new", padx=(LAYOUT["none"], LAYOUT["content"]))
     right = tk.Frame(columns, bg=PANEL_2)
     right.grid(row=0, column=1, sticky="new", padx=(LAYOUT["content"], LAYOUT["none"]))
+    stacked_fields = None
+    def reflow_fields(event=None):
+        nonlocal stacked_fields
+        scale = float(window.tk.call("tk", "scaling"))
+        stacked = columns.winfo_width() < max(620, round(620 * scale / (4 / 3)))
+        if stacked == stacked_fields:
+            return
+        stacked_fields = stacked
+        columns.grid_columnconfigure(0, weight=1, uniform="" if stacked else "advanced")
+        columns.grid_columnconfigure(1, weight=0 if stacked else 1, uniform="" if stacked else "advanced")
+        left.grid_configure(row=0, column=0, padx=(LAYOUT["none"], LAYOUT["none"]) if stacked else (LAYOUT["none"], LAYOUT["content"]))
+        right.grid_configure(row=1 if stacked else 0, column=0 if stacked else 1,
+                             padx=(LAYOUT["none"], LAYOUT["none"]) if stacked else (LAYOUT["content"], LAYOUT["none"]),
+                             pady=(LAYOUT["content"], LAYOUT["none"]) if stacked else (LAYOUT["none"], LAYOUT["none"]))
+    columns.bind("<Configure>", reflow_fields, add="+")
+    columns.after_idle(reflow_fields)
 
     _label(left, "片段与章节", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     segment = tk.Frame(left, bg=PANEL_2)
     segment.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
+    segment.grid_columnconfigure(1, weight=1)
     _label(segment, "开始", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=0, sticky="w")
     _entry(segment, window._media_pref_vars["segmentStart"], width=11).grid(
-        row=0, column=1, padx=(LAYOUT["inline"], LAYOUT["content"])
+        row=0, column=1, sticky="ew", padx=(LAYOUT["inline"], LAYOUT["none"])
     )
-    _label(segment, "结束", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=2, sticky="w")
+    _label(segment, "结束", size=7, color=MUTED, bg=PANEL_2).grid(row=1, column=0, sticky="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
     _entry(segment, window._media_pref_vars["segmentEnd"], width=11).grid(
-        row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["none"])
+        row=1, column=1, sticky="ew", padx=(LAYOUT["inline"], LAYOUT["none"]), pady=(LAYOUT["micro"], LAYOUT["none"])
     )
     _label(left, "例如 01:20 → 03:45；留空表示完整视频。", size=7, color=SUBTLE, bg=PANEL_2).pack(
         anchor="w", pady=(LAYOUT["micro"], LAYOUT["micro"])
@@ -690,6 +722,7 @@ def _build_advanced_panel(window, engine_module) -> None:
     ).pack(side="left", padx=(LAYOUT["inline"], LAYOUT["none"]))
     language = tk.Frame(left, bg=PANEL_2)
     language.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
+    language.grid_columnconfigure(1, weight=1)
     _label(language, "字幕语言", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=0, sticky="w")
     _entry(language, window._media_pref_vars["subtitleLanguages"], width=22).grid(
         row=0, column=1, padx=(LAYOUT["inline"], LAYOUT["none"]), sticky="ew"
@@ -724,6 +757,7 @@ def _build_advanced_panel(window, engine_module) -> None:
     _label(right, "下载器", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     aria2 = _check(right, "aria2c 多连接加速（yt-dlp 仍负责解析）", window._media_pref_vars["useAria2c"])
     aria2.pack(anchor="w", pady=(LAYOUT["inline"], LAYOUT["none"]))
+    right.bind("<Configure>", lambda event: aria2.configure(wraplength=max(1, event.width - 24), justify="left"), add="+")
     if not aria2c_available(engine_module):
         aria2.configure(state="disabled", disabledforeground=SUBTLE)
         _label(

@@ -3,8 +3,9 @@ from __future__ import annotations
 import tkinter as tk
 import webbrowser
 from tkinter import ttk
+import tkinter.font as tkfont
 
-from desktop_design_tokens import LAYOUT, TYPE, font
+from desktop_design_tokens import LAYOUT, TYPE, font, target_padding
 from desktop_hooks import run_after_build_ui_hooks
 from media_policy import aria2c_available
 
@@ -121,25 +122,208 @@ def _metric(master, title: str, variable: tk.Variable) -> tk.Frame:
     return cell
 
 
+def _scroll_ancestors(widget):
+    """Return workbench scroll surfaces in innermost-to-outermost order."""
+    parent = getattr(widget, "master", None)
+    while parent is not None:
+        if isinstance(parent, tk.Canvas) and hasattr(parent, "_galaxy_scroll_window"):
+            yield parent
+        parent = getattr(parent, "master", None)
+
+
+def _scroll_focus_bounds(canvas, widget):
+    """Calculate focused widget bounds in canvas logical coordinates."""
+    inner, item = canvas._galaxy_scroll_window
+    y = float(canvas.coords(item)[1])
+    child = widget
+    # Root coordinates may be stale while a canvas child is clipped. Compute
+    # the logical position through the geometry-manager hierarchy instead.
+    while child is not inner:
+        parent = getattr(child, "master", None)
+        if parent is None or parent is canvas:
+            return
+        if isinstance(parent, tk.Canvas) and hasattr(parent, "_galaxy_scroll_window"):
+            nested_inner, nested_item = parent._galaxy_scroll_window
+            if child is nested_inner:
+                y += parent.coords(nested_item)[1] - parent.canvasy(0)
+            else:
+                y += child.winfo_y()
+        else:
+            y += child.winfo_y()
+        child = parent
+    return y, y + max(1, widget.winfo_height())
+
+
+def _reveal_scroll_focus(canvas, widget):
+    """Minimally scroll a canvas to expose the current keyboard focus."""
+    region = canvas.bbox("all")
+    bounds = _scroll_focus_bounds(canvas, widget)
+    if region is None or bounds is None:
+        return
+    y, end = bounds
+    height = end - y
+    viewport_height = canvas.winfo_height()
+    top = canvas.canvasy(0)
+    bottom = top + viewport_height
+    if viewport_height <= 1 or region[3] - region[1] <= viewport_height:
+        return
+    if height > viewport_height or y < top:
+        target = y
+    elif end > bottom:
+        target = end - viewport_height
+    else:
+        return
+    span = region[3] - region[1]
+    fraction = (target - region[1]) / span
+    canvas.yview_moveto(max(0.0, min(1.0, fraction)))
+
+
+def _install_scroll_keyboard_policy(toplevel):
+    """One focus listener per workbench, including nested scroll regions."""
+    if hasattr(toplevel, "_galaxy_scroll_keyboard_policy"):
+        return toplevel._galaxy_scroll_keyboard_policy
+    pending = None
+    active_focus = None
+    manual_away = set()
+
+    def current_focus():
+        nonlocal active_focus
+        try:
+            focused = toplevel.focus_get()
+            if focused is not None and focused.winfo_toplevel() is not toplevel:
+                focused = None
+        except (tk.TclError, KeyError):
+            # Native Tk message boxes may register a Tcl window that has no
+            # corresponding Python widget. Treat their focus as external.
+            focused = None
+        if focused is not active_focus:
+            # Real keyboard/pointer focus changes resume automatic reveal.
+            # Repeated FocusIn or periodic geometry events on the same
+            # control must not erase an intentional scroll-away.
+            active_focus = focused
+            manual_away.clear()
+        return focused
+
+    def note_manual_scroll(canvas):
+        try:
+            focused = current_focus()
+            if focused is None or canvas not in _scroll_ancestors(focused):
+                return
+            bounds = _scroll_focus_bounds(canvas, focused)
+            if bounds is None:
+                return
+            top = canvas.canvasy(0)
+            bottom = top + canvas.winfo_height()
+            if bounds[0] >= top and bounds[1] <= bottom:
+                # Manual scrolling has returned to the selected control.
+                manual_away.discard(canvas)
+            else:
+                # The user deliberately moved away from this focus. Keep
+                # their viewport until they change focus or scroll it back.
+                manual_away.add(canvas)
+        except tk.TclError:
+            pass
+
+    def reveal():
+        nonlocal pending
+        pending = None
+        try:
+            focused = current_focus()
+            if focused is None:
+                return
+            # The inner viewport moves first; ancestors then reveal its
+            # focused child, without changing focus or traversing again.
+            for canvas in _scroll_ancestors(focused):
+                if canvas in manual_away:
+                    continue
+                _reveal_scroll_focus(canvas, focused)
+                canvas.update_idletasks()
+        except tk.TclError:
+            pass
+
+    def schedule(_event=None, *, surface=None):
+        nonlocal pending
+        # Only geometry changes on a focused control's actual scroll chain
+        # can require reveal. A queue/status pane's periodic reflow must not
+        # yank another independent workbench viewport away from its user.
+        if surface is not None:
+            focused = current_focus()
+            if focused is None or surface not in _scroll_ancestors(focused):
+                return
+        if pending is None:
+            try:
+                pending = toplevel.after_idle(reveal)
+            except tk.TclError:
+                pass
+
+    def page(event):
+        # Editable/text and list controls keep their own navigation keys.
+        widget = event.widget
+        if isinstance(widget, (tk.Text, tk.Listbox, tk.Entry, ttk.Entry, ttk.Combobox, ttk.Treeview, tk.Scale, ttk.Scale)):
+            return
+        if isinstance(widget, tk.Canvas) and hasattr(widget, "_galaxy_scroll_window"):
+            canvas = widget
+        else:
+            canvas = next(_scroll_ancestors(widget), None)
+        if canvas is not None:
+            canvas.yview_scroll(-1 if event.keysym == "Prior" else 1, "pages")
+            note_manual_scroll(canvas)
+            return "break"
+
+    toplevel.bind("<FocusIn>", schedule, add="+")
+    toplevel.bind("<FocusOut>", schedule, add="+")
+    toplevel.bind("<Prior>", page, add="+")
+    toplevel.bind("<Next>", page, add="+")
+    toplevel._galaxy_scroll_keyboard_policy = (schedule, note_manual_scroll)
+    return schedule, note_manual_scroll
+
+
 def _scroll_surface(parent, *, bg, padding=12):
     """Independently scrollable content; never clip expanded settings."""
     outer = tk.Frame(parent, bg=bg)
     outer.grid_columnconfigure(0, weight=1)
     outer.grid_rowconfigure(0, weight=1)
     canvas = tk.Canvas(outer, bg=bg, bd=0, highlightthickness=0, takefocus=True, width=1, height=1)
-    bar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    bar = ttk.Scrollbar(outer, orient="vertical")
     canvas.configure(yscrollcommand=bar.set)
     canvas.grid(row=0, column=0, sticky="nsew")
     bar.grid(row=0, column=1, sticky="ns")
     inner = tk.Frame(canvas, bg=bg, padx=padding, pady=padding)
     item = canvas.create_window(0, 0, anchor="nw", window=inner)
-    def fit(_event=None):
+    canvas._galaxy_scroll_window = (inner, item)
+    schedule_focus, note_manual_scroll = _install_scroll_keyboard_policy(parent.winfo_toplevel())
+    inner_size = None
+
+    def scrollbar_command(*args):
+        result = canvas.yview(*args)
+        if args:
+            note_manual_scroll(canvas)
+        return result
+
+    def wheel_scroll(delta):
+        canvas.yview_scroll(delta, "units")
+        note_manual_scroll(canvas)
+
+    bar.configure(command=scrollbar_command)
+
+    def fit(event=None):
+        nonlocal inner_size
         canvas.configure(scrollregion=canvas.bbox("all"))
+        if event is not None:
+            size = (event.width, event.height)
+            if size != inner_size:
+                inner_size = size
+                # Geometry reflow may push the selected control offscreen;
+                # pure scroll-position changes must not snap back to it.
+                schedule_focus(surface=canvas)
+
+    def resize(event):
+        canvas.itemconfigure(item, width=event.width)
+        schedule_focus(surface=canvas)
+
     inner.bind("<Configure>", fit, add="+")
-    canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width), add="+")
-    canvas.bind("<Prior>", lambda _event: canvas.yview_scroll(-1, "pages"), add="+")
-    canvas.bind("<Next>", lambda _event: canvas.yview_scroll(1, "pages"), add="+")
-    canvas.bind("<MouseWheel>", lambda event: canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"), add="+")
+    canvas.bind("<Configure>", resize, add="+")
+    canvas.bind("<MouseWheel>", lambda event: wheel_scroll(-1 if event.delta > 0 else 1), add="+")
     def wheel(event):
         widget = event.widget
         if isinstance(widget, (tk.Text, tk.Listbox, ttk.Combobox, ttk.Treeview)):
@@ -148,7 +332,7 @@ def _scroll_surface(parent, *, bg, padding=12):
             if widget is inner:
                 delta = -1 if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0 else 1
                 if canvas.yview() != (0.0, 1.0):
-                    canvas.yview_scroll(delta, "units")
+                    wheel_scroll(delta)
                     return "break"
                 return
             widget = getattr(widget, "master", None)
@@ -171,6 +355,30 @@ def _arrange_buttons(parent, *, columns=2, leading=None):
         row = 1
     for index, widget in enumerate(widgets):
         widget.grid(row=row + index // columns, column=index % columns, sticky="ew", padx=3, pady=3)
+
+
+def _reserve_advanced_actions(panel) -> None:
+    """Keep hook-provided entry buttons at their natural size, wrapping copy."""
+    for card in panel.winfo_children():
+        if not isinstance(card, tk.Frame):
+            continue
+        packed = [w for w in card.winfo_children() if w.winfo_manager() == "pack"]
+        descriptions = [w for w in packed if isinstance(w, tk.Frame) and w.pack_info().get("side") == "left"]
+        actions = [w for w in packed if isinstance(w, tk.Button) and w.pack_info().get("side") == "right"]
+        if len(descriptions) != 1 or len(actions) != 1:
+            continue
+        description, action = descriptions[0], actions[0]
+        # The packer allocates in order. Let the action reserve its natural
+        # width before a long label can consume the entire row.
+        action.pack_configure(before=description, padx=(8, 0))
+        labels = [w for w in description.winfo_children() if isinstance(w, tk.Label)]
+        def wrap_copy(event, labels=labels):
+            for label in labels:
+                label.configure(wraplength=max(1, event.width), justify="left")
+        description.bind("<Configure>", wrap_copy, add="+")
+        for label in labels:
+            # Give the first geometry computation a bounded natural request.
+            label.configure(wraplength=320, justify="left")
 
 
 def _build_quick_panel_v17(window, engine_module) -> None:
@@ -197,13 +405,17 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     title_block = tk.Frame(head, bg=ui.PANEL_2)
     title_block.pack(side="left", fill="x", expand=True)
     _label(title_block, "快速下载", size="title_sm", weight="bold", bg=ui.PANEL_2).pack(anchor="w")
-    _label(
+    description = _label(
         title_block,
         "粘贴网页链接，本机解析真实图片、视频和音频资源",
         size="body_sm",
         color=ui.MUTED,
         bg=ui.PANEL_2,
-    ).pack(anchor="w", pady=(3, 0))
+        wraplength=400,
+        justify="left",
+    )
+    description.pack(anchor="w", pady=(3, 0))
+    title_block.bind("<Configure>", lambda event: description.configure(wraplength=max(1, event.width)), add="+")
     badge = tk.Label(
         head,
         text="LOCAL",
@@ -213,7 +425,9 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         padx=9,
         pady=5,
     )
-    badge.pack(side="right", anchor="n")
+    # Reserve the full status chip before the descriptive copy expands.
+    badge.pack(side="right", anchor="n", before=title_block, padx=(8, 0))
+    window._quick_local_badge = badge
 
     url_row = tk.Frame(panel, bg=ui.PANEL_2)
     url_row.pack(fill="x", pady=(14, 0))
@@ -421,21 +635,64 @@ def install_native_desktop_v17(engine_module, ui_module):
         rail_outer, rail = _scroll_surface(body, bg=ui.PANEL, padding=12)
         rail_outer.grid(row=0, column=2, sticky="nsew")
         current_layout = None
+        nav_min_width = 166
 
         def reflow(event=None):
-            nonlocal current_layout
+            nonlocal current_layout, nav_min_width
             width = body.winfo_width()
-            if width <= 1:
+            if width <= 1 or nav_title.winfo_manager() != "grid":
                 return
-            compact = width < 1140
-            if compact == current_layout:
+            # Canvas geometry intentionally does not propagate child widths.
+            # Account for the actual Tk font and scrollbar so the navigation
+            # labels are not clipped at high DPI (without shrinking text).
+            nav_bar = next(w for w in nav_outer.winfo_children() if isinstance(w, ttk.Scrollbar))
+            nav_controls = [w for w in header_actions.winfo_children() if w is not nav_title and w.winfo_manager() == "grid"]
+            required_nav = max(166, max((w.winfo_reqwidth() for w in nav_controls + [nav_title]), default=0) + nav_bar.winfo_reqwidth() + 26)
+            mode = (
+                "narrow" if width < required_nav + 560 + 32
+                else "compact" if width < 1140 + (required_nav - 166)
+                else "wide"
+            )
+            if mode != "narrow" and required_nav != nav_min_width:
+                body.grid_columnconfigure(0, minsize=required_nav)
+            nav_min_width = required_nav
+            if mode == current_layout:
                 return
-            current_layout = compact
-            body.grid_columnconfigure(2, minsize=0 if compact else 280)
-            body.grid_rowconfigure(0, weight=3 if compact else 1)
-            body.grid_rowconfigure(1, weight=1 if compact else 0, minsize=145 if compact else 0)
-            nav_outer.grid_configure(rowspan=2 if compact else 1)
-            rail_outer.grid_configure(row=1 if compact else 0, column=1 if compact else 2, pady=(8, 0) if compact else 0, padx=(0, 10) if compact else 0)
+            current_layout = mode
+            if mode == "narrow":
+                # On physically small displays, two side-by-side content
+                # columns would leave the URL entry and actions unusably thin.
+                # Stack the three existing scroll regions without hiding them.
+                nav_height = max(80, max((w.winfo_reqheight() for w in nav_controls), default=44) + 14)
+                for col in range(3):
+                    body.grid_columnconfigure(col, weight=1 if col == 0 else 0, minsize=0)
+                body.grid_rowconfigure(0, weight=0, minsize=nav_height)
+                body.grid_rowconfigure(1, weight=3, minsize=90)
+                body.grid_rowconfigure(2, weight=1, minsize=90)
+                nav_outer.grid_configure(row=0, column=0, rowspan=1, columnspan=1, padx=0, pady=0)
+                main_outer.grid_configure(row=1, column=0, rowspan=1, columnspan=1, padx=0, pady=(8, 0))
+                rail_outer.grid_configure(row=2, column=0, rowspan=1, columnspan=1, padx=0, pady=(8, 0))
+                header_actions.grid_columnconfigure(0, weight=1, uniform="action")
+                header_actions.grid_columnconfigure(1, weight=1, uniform="action")
+                nav_title.grid_configure(row=0, column=0, columnspan=2)
+                for index, widget in enumerate(nav_controls):
+                    widget.grid_configure(row=1 + index // 2, column=index % 2, columnspan=1)
+            else:
+                compact = mode == "compact"
+                body.grid_columnconfigure(0, weight=0, minsize=nav_min_width)
+                body.grid_columnconfigure(1, weight=1, minsize=430)
+                body.grid_columnconfigure(2, weight=0, minsize=0 if compact else 280)
+                body.grid_rowconfigure(0, weight=3 if compact else 1, minsize=0)
+                body.grid_rowconfigure(1, weight=1 if compact else 0, minsize=145 if compact else 0)
+                body.grid_rowconfigure(2, weight=0, minsize=0)
+                nav_outer.grid_configure(row=0, column=0, rowspan=2 if compact else 1, columnspan=1, padx=(0, 8), pady=0)
+                main_outer.grid_configure(row=0, column=1, rowspan=1, columnspan=1, padx=(0, 10), pady=0)
+                rail_outer.grid_configure(row=1 if compact else 0, column=1 if compact else 2, rowspan=1, columnspan=1, pady=(8, 0) if compact else 0, padx=(0, 10) if compact else 0)
+                header_actions.grid_columnconfigure(0, weight=1, uniform="action")
+                header_actions.grid_columnconfigure(1, weight=0, uniform="")
+                nav_title.grid_configure(row=0, column=0, columnspan=1)
+                for index, widget in enumerate(nav_controls):
+                    widget.grid_configure(row=1 + index, column=0, columnspan=1)
 
         body.bind("<Configure>", reflow, add="+")
 
@@ -481,11 +738,13 @@ def install_native_desktop_v17(engine_module, ui_module):
         toggle_row = tk.Frame(advanced, bg=ui.PANEL)
         toggle_row.pack(fill="x")
         window._advanced_toggle_var = tk.StringVar(value="高级下载设置  ›")
+        toggle_font = font("body", bold=True)
+        toggle_line_height = int(tkfont.Font(master=window, font=toggle_font).metrics("linespace"))
         toggle = tk.Button(
             toggle_row,
             textvariable=window._advanced_toggle_var,
             command=lambda: ui._toggle_advanced(window),
-            font=font("body", bold=True),
+            font=toggle_font,
             bg=ui.PANEL,
             fg=ui.TEXT,
             activebackground=ui.PANEL,
@@ -496,8 +755,8 @@ def install_native_desktop_v17(engine_module, ui_module):
             highlightbackground=ui.PANEL,
             highlightcolor=ui.FOCUS,
             cursor="hand2",
-            padx=0,
-            pady=8,
+            padx=6,
+            pady=target_padding(toggle_line_height),
             takefocus=True,
         )
         toggle.pack(side="left")
@@ -545,6 +804,8 @@ def install_native_desktop_v17(engine_module, ui_module):
         _arrange_buttons(header_actions, columns=1, leading=nav_title)
         _arrange_buttons(queue_head, columns=2, leading=queue_copy)
         _arrange_buttons(actions, columns=2)
+        _reserve_advanced_actions(window._advanced_panel)
+        window.after_idle(reflow)
         window._galaxy_ui_tick()
         window._galaxy_queue_tick()
 
