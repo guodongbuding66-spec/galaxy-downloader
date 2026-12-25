@@ -202,6 +202,7 @@ jobs:
           python3 scripts/locale-navigation-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-grid-layout-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/history-cross-tab-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/batch-receipt-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/public-photo-catalog-smoke.py --origin http://127.0.0.1:8787
