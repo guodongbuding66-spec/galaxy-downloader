@@ -8,13 +8,13 @@ name: Native Linux x64 frozen exact source QA (no publishing)
 permissions:
   contents: read
 concurrency:
-  group: native-linux-x64-exact-qa-3b27349f5d8999f0d17e5b3dc59261c594aca503
+  group: native-linux-x64-exact-qa-ef413a4b67c4f1c1b05fa7ab5b4d9669537fd4e7
   cancel-in-progress: false
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   PYTHONUTF8: '1'
-  EXPECTED_SOURCE: 3b27349f5d8999f0d17e5b3dc59261c594aca503
-  EXPECTED_TREE: ec485f1f9579d1754f5df9f28015f0686eabce8b
+  EXPECTED_SOURCE: ef413a4b67c4f1c1b05fa7ab5b4d9669537fd4e7
+  EXPECTED_TREE: 6c1377f26da4736ab68bd48cfe0584b99a333190
 jobs:
   linux_x64:
     if: github.repository == 'guodongbuding66-spec/galaxy-downloader' && github.event.repository.private == false && github.event_name
@@ -37,7 +37,7 @@ jobs:
     - name: Checkout release source
       uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
       with:
-        ref: 3b27349f5d8999f0d17e5b3dc59261c594aca503
+        ref: ef413a4b67c4f1c1b05fa7ab5b4d9669537fd4e7
         fetch-depth: 1
         persist-credentials: false
     - name: Verify immutable source and tree
