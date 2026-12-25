@@ -8,13 +8,13 @@ name: Native Linux x64 frozen exact source QA (no publishing)
 permissions:
   contents: read
 concurrency:
-  group: native-linux-x64-exact-qa-aa25c75676d3b088c9f87b2df9156f0cf1182719
+  group: native-linux-x64-exact-qa-3b27349f5d8999f0d17e5b3dc59261c594aca503
   cancel-in-progress: false
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   PYTHONUTF8: '1'
-  EXPECTED_SOURCE: aa25c75676d3b088c9f87b2df9156f0cf1182719
-  EXPECTED_TREE: a1781ad9b1831c6c2c496125bf16b58b0f8de108
+  EXPECTED_SOURCE: 3b27349f5d8999f0d17e5b3dc59261c594aca503
+  EXPECTED_TREE: ec485f1f9579d1754f5df9f28015f0686eabce8b
 jobs:
   linux_x64:
     if: github.repository == 'guodongbuding66-spec/galaxy-downloader' && github.event.repository.private == false && github.event_name
@@ -37,7 +37,7 @@ jobs:
     - name: Checkout release source
       uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
       with:
-        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        ref: 3b27349f5d8999f0d17e5b3dc59261c594aca503
         fetch-depth: 1
         persist-credentials: false
     - name: Verify immutable source and tree
@@ -92,7 +92,9 @@ jobs:
         xvfb-run -a -s "-screen 0 1366x900x24" .venv-linux-package/bin/python scripts/test-native-quick-formats.py --size
         960 680 --scale 1.333
 
-        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-task-recovery-interaction.py --scale 1.333
+
+        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-sender-lifecycle.py'
     - name: Validate release source and bundle policy
       run: "set -euo pipefail\nif [ '${{ matrix.os_name }}' = 'linux' ]; then\n  PYTHON='.venv-linux-package/bin/python'\n\
         else\n  PYTHON='python'\nfi\n\"$PYTHON\" -m py_compile local-engine/prepare-unix-bundle.py scripts/test-local-unix-bundle.py\n\

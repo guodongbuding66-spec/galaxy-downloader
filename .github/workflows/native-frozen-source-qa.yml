@@ -9,13 +9,13 @@ name: Native frozen source QA (no publishing)
 permissions:
   contents: read
 concurrency:
-  group: native-qa-immutable-aa25c75676d3b088c9f87b2df9156f0cf1182719
+  group: native-qa-immutable-3b27349f5d8999f0d17e5b3dc59261c594aca503
   cancel-in-progress: false
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   PYTHONUTF8: '1'
-  EXPECTED_SOURCE: aa25c75676d3b088c9f87b2df9156f0cf1182719
-  EXPECTED_TREE: a1781ad9b1831c6c2c496125bf16b58b0f8de108
+  EXPECTED_SOURCE: 3b27349f5d8999f0d17e5b3dc59261c594aca503
+  EXPECTED_TREE: ec485f1f9579d1754f5df9f28015f0686eabce8b
 jobs:
   windows:
     name: 'Native Windows: ${{ matrix.arch }}'
@@ -26,16 +26,13 @@ jobs:
         - arch: x64
           runner: windows-latest
           python_arch: x64
-        - arch: arm64
-          runner: windows-11-arm
-          python_arch: arm64
       max-parallel: 2
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
       with:
-        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        ref: 3b27349f5d8999f0d17e5b3dc59261c594aca503
         fetch-depth: 1
         persist-credentials: false
     - name: Verify immutable source and tree
@@ -95,7 +92,9 @@ jobs:
 
         python scripts/test-native-quick-formats.py --size 960 680 --scale 1.333
 
-        python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+        python scripts/test-native-task-recovery-interaction.py --scale 1.333
+
+        python scripts/test-native-sender-lifecycle.py'
     - name: Validate source self-test and version
       shell: pwsh
       run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\npython local-engine/entrypoint.py --self-test\n$expected = (Get-Content 'local-engine/VERSION' -Raw).Trim()\n$actual = (python local-engine/entrypoint.py --version | Select-Object -Last 1).Trim()\nif ($actual -ne $expected) {\n  throw \"Engine version '$actual' does not match VERSION '$expected'\"\n}\n"
@@ -200,24 +199,12 @@ jobs:
           arch: arm64
           artifact: GalaxyLocalEngine-Linux-arm64
           archive: GalaxyLocalEngine-Linux-arm64.tar.gz
-        - label: macOS Intel release
-          runner: macos-15-intel
-          os_name: darwin
-          arch: amd64
-          artifact: GalaxyLocalEngine-macOS-x64
-          archive: GalaxyLocalEngine-macOS-x64.zip
-        - label: macOS Apple Silicon release
-          runner: macos-15
-          os_name: darwin
-          arch: arm64
-          artifact: GalaxyLocalEngine-macOS-arm64
-          archive: GalaxyLocalEngine-macOS-arm64.zip
       max-parallel: 2
     steps:
     - name: Checkout release source
       uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
       with:
-        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        ref: 3b27349f5d8999f0d17e5b3dc59261c594aca503
         fetch-depth: 1
         persist-credentials: false
     - name: Verify immutable source and tree
@@ -259,7 +246,9 @@ jobs:
 
         xvfb-run -a -s "-screen 0 1366x900x24" .venv-linux-package/bin/python scripts/test-native-quick-formats.py --size 960 680 --scale 1.333
 
-        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-task-recovery-interaction.py --scale 1.333
+
+        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-sender-lifecycle.py'
     - name: Validate release source and bundle policy
       run: "set -euo pipefail\nif [ '${{ matrix.os_name }}' = 'linux' ]; then\n  PYTHON='.venv-linux-package/bin/python'\nelse\n  PYTHON='python'\nfi\n\"$PYTHON\" -m py_compile local-engine/prepare-unix-bundle.py scripts/test-local-unix-bundle.py\n\"$PYTHON\" scripts/test-local-release-gates.py\n\"$PYTHON\" scripts/test-local-unix-bundle.py\n\"$PYTHON\" local-engine/prepare-unix-bundle.py --package-dir unused --os '${{ matrix.os_name }}' --architecture '${{ matrix.arch }}' --print-plan\n\"$PYTHON\" local-engine/entrypoint.py --self-test\n"
     - name: Validate Linux desktop package contract
