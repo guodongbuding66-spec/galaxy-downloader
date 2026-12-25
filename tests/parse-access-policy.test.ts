@@ -113,3 +113,26 @@ describe('explicit terminal parse access policy',()=>{
         expect(calls).toHaveLength(4)
     })
 })
+
+describe('direct origin status vs unclassified intermediary errors',()=>{
+    it.each([[401,'AUTH_REQUIRED'],[403,'ACCESS_DENIED'],[404,'NOT_FOUND'],[410,'NOT_FOUND'],[429,'RATE_LIMITED'],[451,'CONTENT_RESTRICTED']] as const)(
+        'preserves direct source %s and stops other parsers',async(status,code)=>{
+        const sourceFetch=vi.fn(async()=>new Response('Unavailable',{status}))
+        vi.stubGlobal('fetch',sourceFetch)
+        const res=await webDocument(new NextRequest('https://fixture.invalid/api/web-document?url='+encodeURIComponent(source)))
+        expect(res.status).toBe(status)
+        const payload=await res.json()
+        expect(payload).toMatchObject({code,status,details:{parser:'web-document',upstreamStatus:status,noFallback:true}})
+        expect(sourceFetch).toHaveBeenCalledOnce()
+        const request=vi.fn(async()=>json(payload,status))
+        vi.stubGlobal('fetch',request)
+        await expect(requestUnifiedParse(source)).rejects.toMatchObject({code,status})
+        expect(request).toHaveBeenCalledOnce()
+    })
+    it('does not mark a source outage as access denial',async()=>{
+        vi.stubGlobal('fetch',vi.fn(async()=>new Response('Outage',{status:503})))
+        const res=await webDocument(new NextRequest('https://fixture.invalid/api/web-document?url='+encodeURIComponent(source)))
+        expect(res.status).toBe(502)
+        expect((await res.json()).details.noFallback).toBeUndefined()
+    })
+})

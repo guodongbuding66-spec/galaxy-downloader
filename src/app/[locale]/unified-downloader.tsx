@@ -166,9 +166,38 @@ export function UnifiedDownloader({
     const [showBackToTop, setShowBackToTop] = useState(false);
     const historyRef = useRef<HTMLDivElement>(null);
     const urlInputRef = useRef<HTMLTextAreaElement>(null);
-    const sharedRequest = useRef<{ key: string; promise: ReturnType<typeof requestUnifiedParse>; settled: boolean } | null>(null);
+    const sharedRequest = useRef<{ key: string; promise: ReturnType<typeof requestUnifiedParse>; controller: AbortController; settled: boolean } | null>(null);
+    const manualRequest = useRef<AbortController | null>(null);
+    const inputRevision = useRef(0);
     const requestId = useRef(0);
-    useEffect(() => () => { requestId.current += 1; }, []);
+    useEffect(() => () => {
+        requestId.current += 1;
+        manualRequest.current?.abort();
+        manualRequest.current = null;
+    }, []);
+
+    // Editing, clearing or replacing a link is an explicit change of intent.
+    // Invalidate before aborting so even an already-resolved stale response
+    // cannot publish a different product, toast or history record.
+    const replaceInput = useCallback((nextUrl: string) => {
+        inputRevision.current += 1;
+        requestId.current += 1;
+        const manual = manualRequest.current;
+        const shared = sharedRequest.current;
+        if (manual || (shared && !shared.settled)) {
+            manualRequest.current = null;
+            manual?.abort();
+            if (shared && !shared.settled) {
+                shared.settled = true;
+                shared.controller.abort();
+            }
+            setLoading(false);
+        }
+        setUrl(nextUrl);
+        setError('');
+        setParseResult(null);
+        setActivePreview(null);
+    }, []);
 
     const [downloadHistory, setDownloadHistory, historyHydrated] = useLocalStorageState<DownloadRecord[]>(DOWNLOAD_HISTORY_STORAGE_KEY, {
         defaultValue: [], decode: readRecentParseHistory
@@ -271,9 +300,12 @@ export function UnifiedDownloader({
         setParseResult(null);
         setActivePreview(null);
 
+        inputRevision.current += 1;
         const turn = ++requestId.current;
+        const controller = new AbortController();
+        manualRequest.current = controller;
         try {
-            const result = await requestUnifiedParse(url.trim());
+            const result = await requestUnifiedParse(url.trim(), controller.signal);
             if (turn !== requestId.current) return;
             publishResult(url.trim(), result);
             setUrl(current => current === url ? '' : current);
@@ -298,13 +330,16 @@ export function UnifiedDownloader({
             toast.error(dict.errors.downloadFailed, {
                 description: errorMessage
             });
+        } finally {
+            if (manualRequest.current === controller) {
+                manualRequest.current = null;
+                if (requestId.current === turn) setLoading(false);
+            }
         }
-
-        setLoading(false);
     };
 
     const handleRedownload = (url: string) => {
-        setUrl(url);
+        replaceInput(url);
         setParseResult(null);
         setActivePreview(null);
         toast(dict.toast.linkFilledForRedownload, {
@@ -351,8 +386,13 @@ export function UnifiedDownloader({
     useEffect(() => {
         if (!sharedPlaySourceUrl) {
             if (sharedRequest.current) {
+                const previous = sharedRequest.current;
                 sharedRequest.current = null;
-                setLoading(false);
+                if (!previous.settled) {
+                    previous.settled = true;
+                    previous.controller.abort();
+                }
+                if (!manualRequest.current) setLoading(false);
             }
             return;
         }
@@ -365,7 +405,15 @@ export function UnifiedDownloader({
         ].join('::');
         let task = sharedRequest.current;
         if (!task || task.key !== taskKey) {
-            task = { key: taskKey, promise: requestUnifiedParse(sharedPlaySourceUrl), settled: false };
+            if (task && !task.settled) {
+                task.settled = true;
+                task.controller.abort();
+            }
+            manualRequest.current?.abort();
+            manualRequest.current = null;
+            const controller = new AbortController();
+            task = { key: taskKey, promise: requestUnifiedParse(sharedPlaySourceUrl, controller.signal), controller, settled: false };
+            inputRevision.current += 1;
             sharedRequest.current = task;
             setLoading(true);
             setError('');
@@ -535,7 +583,7 @@ export function UnifiedDownloader({
                                         ref={urlInputRef}
                                         value={url}
                                         disabled={!formReady}
-                                        onChange={(e) => setUrl(e.target.value)}
+                                        onChange={(e) => replaceInput(e.target.value)}
                                         placeholder={formReady ? dict.unified.placeholder : dict.form.preparing}
                                         required
                                         className="min-h-[52px] resize-none border-0 bg-transparent py-2.5 pe-11 ps-3 text-sm leading-5 shadow-none focus-visible:ring-0"
@@ -549,11 +597,14 @@ export function UnifiedDownloader({
                                         title={dict.form.pasteButton}
                                         disabled={!formReady}
                                         onClick={async () => {
+                                            const revision = inputRevision.current;
                                             try {
                                                 const text = await navigator.clipboard.readText();
-                                                setUrl(text);
+                                                if (revision !== inputRevision.current) return;
+                                                replaceInput(text);
                                                 toast.success(dict.toast.linkFilled);
                                             } catch (err) {
+                                                if (revision !== inputRevision.current) return;
                                                 console.error('Failed to read clipboard:', err);
                                                 toast.error(dict.errors.clipboardFailed, {
                                                     description: dict.errors.clipboardPermission,
@@ -572,8 +623,7 @@ export function UnifiedDownloader({
                                         className="h-[52px] min-w-0 gap-1.5 whitespace-normal rounded-lg px-2"
                                         disabled={!formReady || !url.length}
                                         onClick={() => {
-                                            setUrl('');
-                                            setError('');
+                                            replaceInput('');
                                             urlInputRef.current?.focus();
                                         }}
                                     >

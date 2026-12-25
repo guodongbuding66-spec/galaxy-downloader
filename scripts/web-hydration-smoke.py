@@ -28,6 +28,7 @@ async def smoke(origin, chromium):
                 )
                 release_scripts = asyncio.Event()
                 response_pending = asyncio.Event()
+                request_started = asyncio.Event()
                 media_calls = []
                 page_errors = []
 
@@ -40,14 +41,18 @@ async def smoke(origin, chromium):
                         await request.continue_()
                     elif url.path == "/api/web-document":
                         media_calls.append(url.query)
-                        await response_pending.wait()
+                        source_url = parse_qs(url.query)["url"][0]
+                        first = len(media_calls) == 1
+                        if first:
+                            request_started.set()
+                            await response_pending.wait()
                         await request.fulfill(json={
                             "success": True,
                             "data": {
-                                "title": "Cold hydration test article",
+                                "title": "Cold hydration test article" if first else "Next draft test article",
                                 "desc": "Synthetic text only",
                                 "platform": "generic",
-                                "url": "https://example.invalid/qa",
+                                "url": source_url,
                                 "type": "document",
                                 "images": [],
                             },
@@ -86,17 +91,27 @@ async def smoke(origin, chromium):
                     assert not await recovery.is_visible(), "Hydration recovery notice persisted after readiness"
                     submit = form.locator("button[type=submit]")
                     await submit.click(timeout=15000)
+                    await asyncio.wait_for(request_started.wait(), timeout=15)
+                    if width == 390:
+                        await form.get_by_role("button", name="Clear link", exact=True).click()
                     await url.fill("https://example.invalid/next")
                     response_pending.set()
+                    # Cooldown may still apply; only the new request may publish.
+                    await submit.click(timeout=15000)
                     await page.wait_for_function(
-                        "localStorage.getItem('download-history')?.includes('Cold hydration test article')",
+                        "localStorage.getItem('download-history')?.includes('Next draft test article')",
                         timeout=15000,
                     )
-                    assert await url.input_value() == "https://example.invalid/next"
-                    assert len(media_calls) == 1, media_calls
+                    assert not await page.evaluate("Boolean(localStorage.getItem('download-history')?.includes('Cold hydration test article'))")
+                    assert await page.get_by_text("Cold hydration test article", exact=True).count() == 0
+                    await page.get_by_role("heading", name="Next draft test article", exact=True).wait_for(timeout=15000)
+                    await url.fill("https://example.invalid/third-draft")
+                    await page.get_by_role("heading", name="Next draft test article", exact=True).wait_for(state="detached", timeout=5000)
+                    assert await url.input_value() == "https://example.invalid/third-draft"
+                    assert len(media_calls) == 2, media_calls
                     assert not page_errors, page_errors
                     print(json.dumps({"width": width, "height": height, "cold": "blocked until ready",
-                                      "parseRequests": len(media_calls), "nextDraft": "preserved",
+                                      "parseRequests": len(media_calls), "nextDraft": "parsed", "staleResult": "discarded",
                                       "pageErrors": page_errors}), flush=True)
                 finally:
                     release_scripts.set()

@@ -5,6 +5,7 @@ import { extractGutenbergBookFragment, isGutenbergBookSource } from '@/lib/docum
 import { extractPinterestPin, isPinterestSource } from '@/lib/pinterest-pin'
 import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
 import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
+import { extractHomeDepotProduct, homeDepotProductId } from './home-depot-product'
 
 export type WebDocumentType = 'post' | 'article' | 'product' | 'gallery' | 'webpage'
 
@@ -661,6 +662,7 @@ export function extractWebDocumentFromHtml(sourceUrl: string, html: string): Par
         return null
     }
 
+    if (homeDepotProductId(base)) return extractHomeDepotProduct(base, html)
     if (isPinterestSource(base)) return extractPinterestPin(base, html)
     if (isOdyseePlaybackDocument(base, html)) return null
     const threadsIdentity = threadsPostIdentity(base)

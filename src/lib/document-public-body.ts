@@ -66,6 +66,151 @@ function readTag(html:string,start:number):{name:string;closing:boolean;attribut
     throw new Error('Unclosed or oversized tag')
 }
 
+/** Product pages can carry stale structured records even when their actual
+ * response is an access-denial overlay. Scan the complete bounded response,
+ * not script configuration or only the first part of the body. A malformed
+ * response is different from a proven gate, but neither authorizes capture. */
+export type ProductAccessState='clear'|'challenge'|'unverified'
+type ProductDocumentVisitor={
+    script?:(attributes:Readonly<Record<string,string>>,body:string)=>void;
+    tag?:(name:string,attributes:Readonly<Record<string,string>>)=>void;
+}
+export function productAccessState(html:string,visitor?:ProductDocumentVisitor):ProductAccessState{
+    if(html.length>8*1024*1024)return 'unverified'
+    const phrase=/\b(?:access (?:is |has been )?denied|request (?:was |is |has been )?blocked|verify (?:that )?you(?:['’]re| are) (?:a )?human|are you (?:a )?human|robot check|captcha challenge|human verification (?:required|challenge)|(?:complete|pass|verify) (?:the |a |this )?security check|security check (?:is )?required|unusual traffic|automated access (?:is |has been )?(?:denied|blocked|detected)|(?:detected|blocked|denied) (?:possible |suspected )?automated access|enter the characters you see below|press and hold to verify|(?:sign|log) in to (?:continue|proceed|view this (?:page|product)))\b/i
+    const heading=/^\s*(?:(?:security|browser) check|human verification|captcha)\s*[.!:]?\s*$/i
+    const blocks=new Set([...BLOCK,'html','head','body','h1','h2','h3','h4','h5','h6','li','ul','ol','dialog','form','br','hr','table','footer','nav','aside'])
+    const promptTags=new Set(['h1','h2','h3','legend','dialog','form'])
+    const implicitRules:[string[],string[],string[]][]=[
+        [['p'],[...blocks],['template','table','svg','math']],
+        [['li'],['li'],['ul','ol','template']],
+        [['td','th'],['td','th','tr'],['table','tr','template']],
+        [['tr'],['tr'],['table','tbody','thead','tfoot','template']],
+        [['dt','dd'],['dt','dd'],['dl','template']],
+        [['option'],['option'],['select','template']],
+    ]
+    // CSS visibility can be overridden on descendants and aria-hidden does
+    // not imply visual hiding. Only the unambiguous static non-display
+    // mechanisms and inert HTML templates suppress textual evidence.
+    function nonDisplay(tag:string,a:Record<string,string>):boolean{
+        const style=(a.style||'').replace(/\/\*[\s\S]*?\*\//g,'')
+        // Conflicting/unknown declarations are not proof of non-display.
+        // In particular display:none;display:block visibly overrides the
+        // first declaration, and aria-hidden alone is not visual hiding.
+        const declarations=style.split(';').map(value=>/^\s*(display|opacity)\s*:\s*(.*?)\s*$/i.exec(value)).filter((value):value is RegExpExecArray=>Boolean(value))
+        const displays=declarations.filter(value=>value[1]?.toLowerCase()==='display').map(value=>value[2]||'')
+        const opacities=declarations.filter(value=>value[1]?.toLowerCase()==='opacity').map(value=>value[2]||'')
+        const hiddenDisplay=displays.length>0&&displays.every(value=>/^none(?:\s*!important)?$/i.test(value))
+        const hiddenOpacity=opacities.length>0&&opacities.every(value=>/^0(?:\.0+)?(?:\s*!important)?$/i.test(value))
+        return tag==='template'||hiddenDisplay||hiddenOpacity||('hidden' in a&&displays.length===0)
+    }
+    type ProductFrame={tag:string;suppressed:boolean;suppressRoot:boolean;prompt?:string}
+    const stack:ProductFrame[]=[]
+    let p=0,tail='',tokens=0
+    function append(value:string){
+        if(!value||stack.at(-1)?.suppressed)return false
+        // Keep adjacent inline text fragments adjacent; add spaces only
+        // for actual whitespace or block boundaries. A denial word can
+        // itself be split across span/b elements.
+        const decoded=decodeDocumentEntities(value)
+        const text=(tail+decoded).replace(/\s+/gu,' ')
+        tail=text.slice(-256)
+        const active=stack.findLast(f=>f.prompt!==undefined)
+        if(active&&active.prompt!.length<=300)active.prompt=(active.prompt!+decoded).slice(0,301)
+        return phrase.test(text)
+    }
+    function close(name:string):ProductAccessState{
+        const index=stack.findLastIndex(f=>f.tag===name)
+        if(index<0)return 'clear'
+        // Do not let a malformed/unclosed invisible container conceal later
+        // text whose browser rendering cannot be inferred safely.
+        if(stack.slice(index+1).some(f=>f.suppressRoot))return 'unverified'
+        if(stack.slice(index).some(f=>!f.suppressed&&f.prompt!==undefined&&heading.test(f.prompt)))return 'challenge'
+        stack.length=index
+        return 'clear'
+    }
+    try{
+        while(p<html.length){
+            if(++tokens>MAX_TOKEN_COUNT||stack.length>2048)return 'unverified'
+            const lt=html.indexOf('<',p)
+            if(lt<0){if(append(html.slice(p)))return 'challenge';break}
+            if(append(html.slice(p,lt)))return 'challenge'
+            p=lt
+            if(html.startsWith('<!--',p)){
+                const end=html.indexOf('-->',p+4)
+                if(end<0)return 'unverified'
+                p=end+3;continue
+            }
+            if(html.startsWith('<!',p)||html.startsWith('<?',p)){
+                const end=html.indexOf('>',p+2)
+                if(end<0)return 'unverified'
+                p=end+1;continue
+            }
+            const tag=readTag(html,p)
+            if(!tag){if(append('<'))return 'challenge';p++;continue}
+            const pos=p
+            p=tag.end
+            if(tag.closing){
+                const closed=stack.findLast(f=>f.tag===tag.name)
+                const state=close(tag.name)
+                if(state!=='clear')return state
+                if(!closed?.suppressed&&blocks.has(tag.name)&&append(' '))return 'challenge'
+                continue
+            }
+            // Common implied end tags can make an allegedly hidden subtree
+            // visually non-hidden, even through intervening inline elements.
+            // Treat ambiguous hidden scope as unverified.
+            for(const [oldTags,newTags,boundaries] of implicitRules){
+                if(!newTags.includes(tag.name))continue
+                for(let index=stack.length-1;index>=0;index--){
+                    const frame=stack[index]!
+                    if(boundaries.includes(frame.tag))break
+                    if(!oldTags.includes(frame.tag))continue
+                    if(stack.slice(index).some(f=>f.suppressRoot))return 'unverified'
+                    stack.length=index;break
+                }
+            }
+            const inherited=Boolean(stack.at(-1)?.suppressed)
+            const ownHidden=nonDisplay(tag.name,tag.attributes)
+            const suppressed=inherited||ownHidden
+            if(!suppressed&&blocks.has(tag.name)&&append(' '))return 'challenge'
+            if(!suppressed){
+                if(tag.name==='iframe'&&/(?:captcha|challenge-platform|perimeterx|px-captcha)/i.test(tag.attributes.src||''))return 'challenge'
+                if(/^(?:px-captcha|cf-challenge-running|challenge-form)$/i.test(tag.attributes.id||''))return 'challenge'
+                const label=[tag.attributes['aria-label'],tag.attributes.title].filter(Boolean).join(' ')
+                if(phrase.test(label)||((promptTags.has(tag.name)||tag.attributes.role==='dialog')&&heading.test(label)))return 'challenge'
+                visitor?.tag?.(tag.name,tag.attributes)
+            }
+            if(RAW.has(tag.name)){
+                const end=new RegExp('</'+tag.name+'\\s*>','ig')
+                end.lastIndex=p
+                const match=end.exec(html)
+                if(!match)return 'unverified'
+                if(tag.name==='title'&&!suppressed){
+                    const title=decodeDocumentEntities(html.slice(p,match.index)).replace(/\s+/gu,' ')
+                    if(phrase.test(title)||heading.test(title))return 'challenge'
+                }
+                // Inline content of a script with src is not executed. Raw
+                // containers/comments/templates never yield child scripts.
+                if(tag.name==='script'&&!suppressed&&!('src' in tag.attributes)&&!stack.some(f=>['svg','math','object'].includes(f.tag))&&visitor?.script)visitor.script(tag.attributes,html.slice(p,match.index))
+                p=end.lastIndex;continue
+            }
+            const foreignSelfClose=html.slice(pos,p).endsWith('/>')&&(tag.name==='svg'||tag.name==='math'||stack.some(f=>f.tag==='svg'||f.tag==='math'))
+            if(!VOID.has(tag.name)&&!foreignSelfClose){
+                const prompt=promptTags.has(tag.name)||tag.attributes.role==='dialog'||tag.attributes.role==='alertdialog'
+                stack.push({tag:tag.name,suppressed,suppressRoot:ownHidden&&!inherited,...(prompt&&!suppressed?{prompt:''}:{})})
+            }
+        }
+    }catch{return 'unverified'}
+    if(stack.some(f=>f.suppressRoot))return 'unverified'
+    if(stack.some(f=>!f.suppressed&&f.prompt!==undefined&&heading.test(f.prompt)))return 'challenge'
+    return 'clear'
+}
+
+export function hasProductAccessChallenge(html:string):boolean{
+    return productAccessState(html)!=='clear'
+}
+
 // Preserve the established Product schema media route without scanning generic
 // hydration JSON. Accept only a genuine, unique top-level/graph Product and
 // its directly declared video.contentUrl; no nested search, player guesses,

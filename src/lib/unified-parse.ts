@@ -169,7 +169,7 @@ async function tryDocumentFirst(sourceUrl: string, signal?: AbortSignal): Promis
         signal?.throwIfAborted()
         // A source/redirect explicitly rejected by the first-party public URL
         // boundary must not be passed to a different backend as a workaround.
-        if (isTerminalParseFailure(error) || (error instanceof ApiRequestError && error.details?.parser === 'public-photo-catalog' && error.details.noFallback === true)) throw error
+        if (isTerminalParseFailure(error) || (error instanceof ApiRequestError && (error.details?.parser === 'public-photo-catalog' || error.details?.parser === 'web-document') && error.details.noFallback === true)) throw error
         // The document route deliberately returns UNSUPPORTED_PLATFORM for
         // video-first sites and pages without a meaningful gallery/article.
         // Ordinary public-network failures may fall through. An explicit
