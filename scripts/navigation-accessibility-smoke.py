@@ -127,7 +127,7 @@ def smoke(origin, chromium, fixture=False):
                             dialog.wait_for(state='hidden')
                             assert not page.evaluate('getComputedStyle(document.body).pointerEvents === "none"')
                             page.locator('header [data-theme-trigger]').wait_for()
-                            assert focused(page.locator('header [data-theme-trigger]'))
+                            expect(page.locator('header [data-theme-trigger]')).to_be_focused(timeout=3000)
                         else:
                             trigger = page.get_by_role('button', name=title + ': ' + dark)
                             trigger.wait_for(timeout=20000)
@@ -163,7 +163,7 @@ def smoke(origin, chromium, fixture=False):
                             menu.wait_for(state='hidden')
                             mobile_trigger = page.locator('header [data-mobile-nav-trigger]')
                             mobile_trigger.wait_for()
-                            assert focused(mobile_trigger)
+                            expect(mobile_trigger).to_be_focused(timeout=3000)
                             assert page.locator('header [data-theme-trigger]').get_attribute('aria-expanded') == 'false'
                         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), (locale, width)
                         assert not errors, (locale, width, errors)

@@ -1,6 +1,6 @@
 import type { ParsedWebDocument } from './web-document'
-import { hasProductAccessChallenge } from './document-public-body'
-import { decodeDocumentEntities, escapeDocumentMarkdownLiteral } from './document-source-url'
+import { productAccessState } from './document-public-body'
+import { decodeDocumentEntities, documentSrcset, escapeDocumentMarkdownLiteral } from './document-source-url'
 
 const MAX_SCRIPT = 2_500_000
 const MAX_IMAGES = 120
@@ -75,7 +75,35 @@ function catalogImage(value: unknown): ProductImage | null {
 
 export function extractHomeDepotProduct(base: URL, html: string): ParsedWebDocument | null {
     const id = homeDepotProductId(base)
-    if (!id || hasProductAccessChallenge(html)) return null
+    if (!id) return null
+    // Only script elements actually recognized by the bounded product
+    // HTML scanner may seed the gallery. Comments, inert templates, raw
+    // non-script containers, nested script-looking strings and external
+    // script tags' ignored inline bodies are not public structured records.
+    const scripts:{attributes:Readonly<Record<string,string>>;body:string}[]=[]
+    const literalImages=new Map<string,ProductImage>()
+    const access=productAccessState(html,{
+        script:(attributes,body)=>{
+            if(body.length<=MAX_SCRIPT)scripts.push({attributes,body})
+        },
+        tag:(name,attributes)=>{
+            // Public literal renditions from actual media elements may
+            // upgrade an already-identified image family. Never scan hidden
+            // markup, comments, script text, or detached templates for URLs.
+            const values=name==='img'||name==='source'
+                ? [...['src','data-src','data-original'].map(key=>attributes[key]||''),...['srcset','data-srcset'].flatMap(key=>documentSrcset(attributes[key],base).map(choice=>choice.url))]
+                : name==='link'&&(/(?:^|\s)image_src(?:\s|$)/i.test(attributes.rel||'')||attributes.as==='image')
+                    ? [attributes.href||'']
+                    : name==='meta'&&/^(?:og:image|twitter:image|twitter:image:src)$/i.test(attributes.property||attributes.name||'')
+                        ? [attributes.content||''] : []
+            for(const value of values){
+                const candidate=productImage(value.trim());if(!candidate)continue
+                const previous=literalImages.get(candidate.key)
+                if(previous?candidate.size>previous.size:literalImages.size<1200)literalImages.set(candidate.key,candidate)
+            }
+        },
+    })
+    if(access!=='clear')return null
     const images = new Map<string, ProductImage>()
     let name = '', description = '', productMatched = false
     function add(image: ProductImage | null) {
@@ -85,10 +113,13 @@ export function extractHomeDepotProduct(base: URL, html: string): ParsedWebDocum
     }
     // Only product-ID-matched structured records can introduce assets. An
     // advertisement, a recommendation, or a logo never gets a gallery entry.
-    for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-        const body = match[2]!.trim()
-        if (!body || body.length > MAX_SCRIPT) continue
-        if (/^window\.__APOLLO_STATE__\s*=/.test(body)) {
+    for (const script of scripts) {
+        const body=script.body.trim()
+        if(!body)continue
+        const type=(script.attributes.type||'').trim().toLowerCase()
+        const jsType=(!type||['text/javascript','application/javascript','module'].includes(type))
+        const language=(script.attributes.language||'').trim().toLowerCase()
+        if (jsType&&(!language||language==='javascript')&&/^window\.__APOLLO_STATE__\s*=/.test(body)) {
             const state = jsonObjectPrefix(body.replace(/^window\.__APOLLO_STATE__\s*=\s*/, ''))
             const product = record(state?.['base-catalog-' + id])
             const identities = record(product?.identifiers)
@@ -101,7 +132,7 @@ export function extractHomeDepotProduct(base: URL, html: string): ParsedWebDocum
             if (Array.isArray(media?.images)) for (const image of media.images.slice(0, MAX_IMAGES)) add(catalogImage(image))
             continue
         }
-        if (!/(?:^|\s)type\s*=\s*['"]application\/ld\+json['"]/i.test(match[1]!)) continue
+        if (type!=='application/ld+json')continue
         let data: unknown
         try { data = JSON.parse(body) } catch { continue }
         const dataRecord = record(data)
@@ -123,9 +154,8 @@ export function extractHomeDepotProduct(base: URL, html: string): ParsedWebDocum
     if (!productMatched || !images.size) return null
     // No page-wide gallery scan. Upgrade only already identified assets to
     // a larger, literal, public URL actually present on the page.
-    for (const match of html.matchAll(/https:\/\/images\.thdstatic\.com\/productImages\/[a-z0-9_./-]+\.(?:jpe?g|png|webp|avif|gif)(?![a-z0-9?&#%])/gi)) {
-        const candidate = productImage(match[0])
-        if (candidate && images.has(candidate.key) && !new URL(images.get(candidate.key)!.url).search) add(candidate)
+    for (const candidate of literalImages.values()) {
+        if (images.has(candidate.key) && !new URL(images.get(candidate.key)!.url).search) add(candidate)
     }
     const title = name || 'Home Depot ' + id
     return {

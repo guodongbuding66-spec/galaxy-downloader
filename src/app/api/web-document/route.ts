@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { extractDocumentMarkdown } from '@/lib/document-markdown'
 import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { homeDepotProductId } from '@/lib/home-depot-product'
-import { hasProductAccessChallenge } from '@/lib/document-public-body'
+import { productAccessState } from '@/lib/document-public-body'
 import { declaredDirectMediaType, hasKnownMediaPath, MAX_MEDIA_BYTES, normalizedContentType, type DirectMediaType } from '@/lib/direct-media-file'
 import { identifyOggMedia, OGG_PREFIX_BYTES, OGG_PREFIX_PROBE_LIMITS } from '@/lib/ogg-container'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
@@ -359,7 +359,11 @@ export async function GET(request: NextRequest) {
         }
         const { html, finalUrl } = resource
         const isHomeDepotProduct = Boolean(homeDepotProductId(parsed))
-        if (isHomeDepotProduct ? hasProductAccessChallenge(html) : CHALLENGE_RE.test(`${finalUrl.toString()}\n${html.slice(0, 1_500_000)}`)) {
+        const accessState = isHomeDepotProduct ? productAccessState(html) : 'clear'
+        if (accessState === 'unverified') {
+            return noStoreJson({success:false,code:'NOT_FOUND',status:404,error:'The public product page could not be verified.',details:{parser:'web-document',noFallback:true,productIdentityUnverified:true},url:sourceUrl},404)
+        }
+        if (isHomeDepotProduct ? accessState === 'challenge' : CHALLENGE_RE.test(`${finalUrl.toString()}\n${html.slice(0, 1_500_000)}`)) {
             return noStoreJson({
                 success: false,
                 code: 'AUTH_REQUIRED',

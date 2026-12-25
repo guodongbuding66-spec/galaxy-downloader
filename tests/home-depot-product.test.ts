@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { extractWebDocumentFromHtml } from '@/lib/web-document'
 import { GET } from '@/app/api/web-document/route'
+import { productAccessState } from '@/lib/document-public-body'
 
 const ID = '700000100'
 const WRONG = '700000200'
@@ -63,6 +64,76 @@ describe('Home Depot exact product gallery',()=>{
         expect(extractWebDocumentFromHtml(SOURCE,html)?.images).toHaveLength(10)
         vi.stubGlobal('fetch',vi.fn(async()=>new Response(html,{headers:{'Content-Type':'text/html'}})))
         expect((await GET(request(SOURCE))).status).toBe(200)
+    })
+    it.each([
+        '<template><dialog open>Access Denied</dialog><iframe src="https://example.invalid/captcha"></iframe></template>',
+        '<div hidden>Please complete the security check to continue</div>',
+        '<iframe hidden src="https://example.invalid/captcha"></iframe>',
+        '<div style="display:none"><dialog>Access Denied</dialog></div>',
+        '<p>Check the lock during your routine security check.</p>',
+        '<div data-note="a>b">Public product details</div>',
+    ])('allows dormant inert examples and ordinary product prose',async suffix=>{
+        const html=page(state()+ld()+suffix)
+        expect(productAccessState(html)).toBe('clear')
+        expect(extractWebDocumentFromHtml(SOURCE,html)?.images).toHaveLength(10)
+        vi.stubGlobal('fetch',vi.fn(async()=>new Response(html,{headers:{'Content-Type':'text/html'}})))
+        expect((await GET(request(SOURCE))).status).toBe(200)
+    })
+    it.each([
+        '<dialog open>Access De<span>nied</span></dialog>',
+        '<dialog>You must sign in to continue</dialog>',
+        '<h1>Security Check</h1>',
+        '<title>Security Check</title>',
+        '<div aria-hidden="true">Access Denied</div>',
+        '<div hidden style="display:block">Access Denied</div>',
+        '<div style="display:none;display:block">Access Denied</div>',
+        '<div>Access De<div hidden>unused</div>nied</div>',
+    ])('detects explicit access prompts even across inline text',async suffix=>{
+        const html=page(state()+ld()+suffix)
+        expect(productAccessState(html)).toBe('challenge')
+        expect(extractWebDocumentFromHtml(SOURCE,html)).toBeNull()
+        vi.stubGlobal('fetch',vi.fn(async()=>new Response(html,{headers:{'Content-Type':'text/html'}})))
+        expect((await GET(request(SOURCE))).status).toBe(401)
+    })
+    it.each([
+        '<div class="dangling"',
+        '<div hidden>unclosed container',
+        '<p hidden><div>Access Denied</div>',
+        '<p hidden><span><div>Access Denied</div></span>',
+    ])('fails closed but does not claim captcha or login on malformed markup',async suffix=>{
+        const html=page(state()+ld())+suffix
+        expect(productAccessState(html)).toBe('unverified')
+        expect(extractWebDocumentFromHtml(SOURCE,html)).toBeNull()
+        vi.stubGlobal('fetch',vi.fn(async()=>new Response(html,{headers:{'Content-Type':'text/html'}})))
+        const response=await GET(request(SOURCE));expect(response.status).toBe(404)
+        expect((await response.json()).details).toMatchObject({noFallback:true,productIdentityUnverified:true})
+    })
+    it.each([
+        '<!--'+state()+ld()+'-->',
+        '<template>'+state()+ld()+'</template>',
+        '<div hidden>'+state()+ld()+'</div>',
+        '<textarea>'+state()+ld()+'</textarea>',
+        '<noscript>'+state()+ld()+'</noscript>',
+        '<object>'+state()+ld()+'</object>',
+        '<svg>'+state()+ld()+'</svg>',
+        '<iframe>'+state()+ld()+'</iframe>',
+        '<script>const sample='+JSON.stringify(state()+ld())+'</script>',
+        state().replace('<script>','<script src="https://example.invalid/unrelated.js">'),
+        state().replace('<script>','<script type="text/plain">'),
+        state().replace('<script>','<script type="application/ld+json">'),
+    ])('does not treat inactive or nested script-looking records as current product data',async payload=>{
+        const html=page(payload)
+        expect(extractWebDocumentFromHtml(SOURCE,html)).toBeNull()
+        vi.stubGlobal('fetch',vi.fn(async()=>new Response(html,{headers:{'Content-Type':'text/html'}})))
+        const response=await GET(request(SOURCE));expect(response.status).toBe(404)
+        expect((await response.json()).details.noFallback).toBe(true)
+    })
+    it('does not use inert larger URL literals to promote a real image family',()=>{
+        const real=ld()
+        const html=page(real+'<!-- <img src="'+url(0,1000)+'"> --> <template><img src="'+url(0,1000)+'"></template><script>const sample="'+url(0,1000)+'";</script><img hidden src="'+url(0,1000)+'">')
+        expect(extractWebDocumentFromHtml(SOURCE,html)?.images.map(i=>i.url)).toEqual([url(0,100),url(1,100)])
+        const wrapped=page(real+'<img src="https://unrelated.invalid/?url='+url(0,1000)+'">')
+        expect(extractWebDocumentFromHtml(SOURCE,wrapped)?.images.map(i=>i.url)).toEqual([url(0,100),url(1,100)])
     })
     it('accepts the same-item canonical redirect',async()=>{
         const fetchMock=vi.fn(async (target:URL)=>target.href===SOURCE
