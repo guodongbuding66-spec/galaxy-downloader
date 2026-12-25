@@ -63,6 +63,7 @@ type WorkbenchCopy = {
     helperTitle: string;
     helperDescription: string;
     helperPreparing: string;
+    historyMemoryOnly: string;
 };
 
 const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
@@ -75,6 +76,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         helperTitle: '工具与平台说明',
         helperDescription: '历史记录、平台说明和辅助工具按需展开。',
         helperPreparing: '正在准备工具与平台目录，加载完成后可展开。',
+        historyMemoryOnly: '本次解析记录仅保存在当前页面会话中，浏览器无法安全同步持久化历史。',
     },
     'zh-tw': {
         inputLabel: '媒體連結或分享文字',
@@ -85,6 +87,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         helperTitle: '工具與平台說明',
         helperDescription: '歷史記錄、平台說明與輔助工具按需展開。',
         helperPreparing: '正在準備工具與平台目錄，載入完成後可展開。',
+        historyMemoryOnly: '本次解析記錄僅保存在目前頁面的工作階段中，瀏覽器無法安全同步持久化歷史。',
     },
     en: {
         inputLabel: 'Media URL or shared text',
@@ -95,6 +98,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         helperTitle: 'Tools and platform notes',
         helperDescription: 'History, platform notes and secondary tools stay collapsed until needed.',
         helperPreparing: 'Preparing tools and the platform directory. Open when ready.',
+        historyMemoryOnly: 'This parse history is saved in this page session only; safe persistent history synchronization is unavailable.',
     },
     ja: {
         inputLabel: 'メディアURLまたは共有テキスト',
@@ -105,6 +109,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         helperTitle: 'ツールとプラットフォーム情報',
         helperDescription: '履歴や補助ツールは必要なときだけ展開できます。',
         helperPreparing: 'ツールとプラットフォーム一覧を準備中です。読み込み後に展開できます。',
+        historyMemoryOnly: 'この解析履歴は現在のページのセッションにのみ保存されます。安全な履歴同期は利用できません。',
     },
     es: {
         inputLabel: 'URL del medio o texto compartido',
@@ -115,6 +120,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         helperTitle: 'Herramientas y notas de plataformas',
         helperDescription: 'El historial y las herramientas secundarias permanecen plegados hasta que los necesites.',
         helperPreparing: 'Preparando herramientas y directorio. Podrás abrirlos cuando estén listos.',
+        historyMemoryOnly: 'Este historial de análisis se guarda solo en la sesión de esta página; la sincronización persistente segura no está disponible.',
     },
     ru: {
         inputLabel: 'Ссылка на медиа или текст публикации',
@@ -125,6 +131,7 @@ const WORKBENCH_COPY: Record<string, WorkbenchCopy> = {
         helperTitle: 'Инструменты и сведения о платформах',
         helperDescription: 'История и вспомогательные инструменты раскрываются только при необходимости.',
         helperPreparing: 'Подготовка инструментов и каталога. Их можно открыть после загрузки.',
+        historyMemoryOnly: 'История этого разбора сохранена только в сеансе текущей страницы: безопасная синхронизация истории недоступна.',
     },
 };
 
@@ -204,13 +211,18 @@ export function UnifiedDownloader({
     });
     const { canPrompt, promptInstall, dismiss } = useInstallPrompt();
     const hasPromptedInstall = useRef(false);
+    const historyMemoryNotice = useRef(false);
     const addToHistory = useCallback((record: DownloadRecord) => {
-        setDownloadHistory(prev => readRecentParseHistory([record, ...prev]));
-    }, [setDownloadHistory]);
+        void setDownloadHistory(prev => readRecentParseHistory([record, ...prev])).then(result => {
+            if (result === 'persisted') historyMemoryNotice.current = false;
+            else if (!historyMemoryNotice.current) {
+                historyMemoryNotice.current = true;
+                toast.warning(workbenchCopy.historyMemoryOnly);
+            }
+        });
+    }, [setDownloadHistory, workbenchCopy.historyMemoryOnly]);
 
-    const clearDownloadHistory = () => {
-        setDownloadHistory([]);
-    };
+    const clearDownloadHistory = () => setDownloadHistory([], { clear: true });
 
     const openToolbarAudioTool = useCallback(() => {
         setAudioToolMounted(true);

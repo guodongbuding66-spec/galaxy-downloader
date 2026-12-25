@@ -1,5 +1,7 @@
 'use client';
 
+import type { LocalStorageUpdateResult } from '@/lib/local-storage-cell';
+
 import type { ReactNode, RefObject } from 'react';
 import dynamic from 'next/dynamic';
 import type { AudioExtractTask } from '@/components/audio-tool/types';
@@ -24,7 +26,7 @@ interface UnifiedDownloaderLowerSectionsProps {
     mobileAd?: ReactNode;
     mobileGuides?: ReactNode;
     downloadHistory: RecentParseRecord[];
-    clearHistory: () => void;
+    clearHistory: () => Promise<LocalStorageUpdateResult>;
     onRedownload: (url: string) => void;
     historyRef: RefObject<HTMLDivElement | null>;
     historyHydrated: boolean;
