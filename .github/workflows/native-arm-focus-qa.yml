@@ -1,0 +1,201 @@
+name: Native Windows ARM64 foreground and installer QA (no publishing)
+'on':
+  push:
+    branches:
+    - qa/native-web-guard-mobile-20261225-nativeqa
+    paths:
+    - .github/workflows/native-arm-focus-qa.yml
+permissions:
+  contents: read
+concurrency:
+  group: native-arm-focus-qa-aa25c75676d3b088c9f87b2df9156f0cf1182719
+  cancel-in-progress: false
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONUTF8: '1'
+  EXPECTED_SOURCE: aa25c75676d3b088c9f87b2df9156f0cf1182719
+  EXPECTED_TREE: a1781ad9b1831c6c2c496125bf16b58b0f8de108
+jobs:
+  windows:
+    name: 'Native Windows: ${{ matrix.arch }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arch: arm64
+          runner: windows-11-arm
+          python_arch: arm64
+      max-parallel: 2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      with:
+        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Verify immutable source and tree
+      shell: bash
+      run: 'set -euo pipefail
+
+        test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE"
+
+        test "$(git rev-parse --verify ''HEAD^{tree}'')" = "$EXPECTED_TREE"
+
+        test -z "$(git status --porcelain --untracked-files=no)"
+
+        echo "Verified native source and tree: $EXPECTED_SOURCE $EXPECTED_TREE"'
+    - name: Prepare isolated bounded frozen GUI test
+      shell: bash
+      run: "cat > \"$RUNNER_TEMP/galaxy-frozen-ui.py\" <<'PYFROZEN'\n\"\"\"Run a frozen UI with an empty profile; enforce timeout and exit status.\"\"\"\nimport os,sys,tempfile,subprocess,signal\nfrom pathlib import Path\ntarget=Path(sys.argv[1]).resolve(strict=True)\nlaunchservices=len(sys.argv)>2 and sys.argv[2]=='launchservices'\nchild_env={k:v for k,v in os.environ.items() if k.upper() in {\n 'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS',\n 'DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','LANG','LC_ALL','TERM'}}\nwith tempfile.TemporaryDirectory(prefix='galaxy-blank-',dir=os.environ['RUNNER_TEMP']) as tmp:\n    env=child_env.copy()\n    paths={k:str(Path(tmp)/v) for k,v in {'HOME':'home','USERPROFILE':'home','APPDATA':'appdata',\n      'LOCALAPPDATA':'localappdata','TEMP':'tmp','TMP':'tmp','TMPDIR':'tmp','GALAXY_HOME':'runtime',\n      'XDG_CONFIG_HOME':'config','XDG_CACHE_HOME':'cache','XDG_DATA_HOME':'data','XDG_STATE_HOME':'state'}.items()}\n    for p in paths.values():Path(p).mkdir(exist_ok=True)\n    env.update(paths);env['GALAXY_PORTABLE']='0'\n    if launchservices:\n        command=['/usr/bin/open','-W','-n','-a',str(target)]\n        for key in [*paths,'GALAXY_PORTABLE']:command+=['--env',key+'='+env[key]]\n        command+=['--args','--ui-smoke-test']\n    else:command=[str(target),'--ui-smoke-test']\n    win=os.name=='nt'\n    proc=subprocess.Popen(command,cwd=tmp,env=env,start_new_session=not win)\n    try:code=proc.wait(timeout=120)\n    except subprocess.TimeoutExpired:\n\
+        \        if win:subprocess.run(['taskkill','/T','/F','/PID',str(proc.pid)],check=False)\n        else:\n            try:os.killpg(proc.pid,signal.SIGKILL)\n            except ProcessLookupError:pass\n        proc.wait(timeout=10);raise\n    if code:raise SystemExit(code)\n    print('PASS: native UI construction and clean exit:',target.name,'with a blank temporary profile')\nPYFROZEN"
+    - name: Prepare strict normal-z foreground qualification (runner only)
+      shell: bash
+      run: "cat > \"$RUNNER_TEMP/galaxy-win-foreground.py\" <<'PYWIN'\n\"\"\"Qualification of an ephemeral Windows test desktop; no interaction outside our own window.\n\nRuns the original test unmodified in this process, only after the disposable\nprobe itself is foreground/hittable at normal (non-topmost) window level.\nAn occupied desktop raises an error; it never counts as a product pass.\n\"\"\"\nfrom __future__ import annotations\nimport os,sys,time,runpy\nfrom pathlib import Path\n\n\ndef await_ready(sample, raise_own, pump, clock=time.monotonic, seconds=6.0):\n    start=clock(); streak=0; first=last=None; raised=0\n    while clock()-start<seconds:\n        report=sample()\n        if first is None: first=report\n        last=report\n        if report['foreground_owned'] and report['all_points_owned'] and report['all_tk_hits'] and not report['topmost']:\n            streak+=1\n            if streak>=3: return first,last\n        else:\n            streak=0\n        # Request activation using ordinary documented behavior only. Never\n        # toggle always-on-top, send global keys or dismiss another window.\n        elapsed=clock()-start\n        if raised<3 and elapsed>=raised*1.2:\n            raise_own();raised+=1\n        pump()\n    raise RuntimeError(f\"RUNNER_DESKTOP_NOT_QUALIFIED: first={first}, last={last}\")\n\n\ndef qualify():\n    import ctypes, json, tkinter as tk\n    from ctypes import wintypes\n    user=ctypes.WinDLL('user32',use_last_error=True)\n    def fn(name,args,out):\n        f=getattr(user,name);f.argtypes=args;f.restype=out;return f\n    window_at=fn('WindowFromPoint',[wintypes.POINT],wintypes.HWND)\n\
+        \    owner=fn('GetWindowThreadProcessId',[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)],wintypes.DWORD)\n    cls=fn('GetClassNameW',[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int],ctypes.c_int)\n    outer=fn('GetAncestor',[wintypes.HWND,wintypes.UINT],wintypes.HWND)\n    foreground=fn('GetForegroundWindow',[],wintypes.HWND)\n    activate=fn('SetForegroundWindow',[wintypes.HWND],wintypes.BOOL)\n    def info(hwnd):\n        if not hwnd:return {'process':0,'class':'','ours':False}\n        p=wintypes.DWORD();owner(hwnd,ctypes.byref(p));buf=ctypes.create_unicode_buffer(128);cls(hwnd,buf,len(buf))\n        return {'process':int(p.value),'class':buf.value,'ours':p.value==os.getpid()}\n    w=tk.Tk();w.title('Galaxy QA: empty desktop readiness fixture');w.geometry(f'{min(960,w.winfo_screenwidth()-80)}x{min(630,w.winfo_screenheight()-100)}+30+25')\n    try:\n        pad=tk.Frame(w);pad.pack(fill='both',expand=True);w.update()\n        hwnd=outer(w.winfo_id(),2) # GA_ROOT\n        def activate_ours():w.lift();w.focus_force();activate(hwnd)\n        def sample():\n            w.update()\n            x,y,ww,hh=w.winfo_rootx(),w.winfo_rooty(),w.winfo_width(),w.winfo_height()\n            points=[(x+ww//2,y+hh//2),(x+ww*86//100,y+hh*36//100),(x+ww//4,y+hh*3//4)]\n            # Include the exact previously blocked point only if inside this probe.\n            if x<856<x+ww-1 and y<274<y+hh-1:points.append((856,274))\n            hit_windows=[window_at(wintypes.POINT(px,py)) for px,py in points]\n            hits=[{**info(h),'same_root':bool(h and outer(h,2)==hwnd)} for h in hit_windows]\n\
+        \            return {'foreground_owned':bool(foreground() and outer(foreground(),2)==hwnd and info(foreground())['ours']),'foreground':info(foreground()),\n                    'all_points_owned':all(i['ours'] and i['same_root'] for i in hits),'all_tk_hits':all(w.winfo_containing(*p) in (w,pad) for p in points),\n                    'points':list(zip(points,hits)),'topmost':bool(int(w.wm_attributes('-topmost')))}\n        def pump():w.update();time.sleep(.1)\n        first,last=await_ready(sample,activate_ours,pump)\n        print('Runner foreground qualification:',json.dumps({'first':first,'final':last}),flush=True)\n    finally:w.destroy()\n\n\nif __name__=='__main__':\n    if os.name!='nt' or len(sys.argv)<2:raise SystemExit('usage: Windows runner, original test path and its arguments')\n    target=Path(sys.argv[1]).resolve(strict=True)\n    if target.name not in {'test-native-quick-formats.py','test-native-task-recovery-interaction.py'}:raise SystemExit('unsupported target')\n    qualify()\n    sys.argv=[str(target),*sys.argv[2:]]\n    runpy.run_path(str(target),run_name='__main__')\nPYWIN"
+    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+      with:
+        python-version: '3.12'
+        architecture: ${{ matrix.python_arch }}
+    - name: Validate native runner and Python architecture
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$pythonMachine = (python -c \"import platform; print(platform.machine())\").Trim().ToLowerInvariant()\nif ('${{ matrix.arch }}' -eq 'arm64') {\n  if ($pythonMachine -notin @('arm64', 'aarch64')) {\n    throw \"Expected native ARM64 Python but found '$pythonMachine'\"\n  }\n}\nelse {\n  if ($pythonMachine -notin @('amd64', 'x86_64', 'x64')) {\n    throw \"Expected native x64 Python but found '$pythonMachine'\"\n  }\n}\nWrite-Host \"Native Python architecture: $pythonMachine\"\n"
+    - name: Install build dependencies
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python -m pip install -r local-engine/requirements.txt
+
+        '
+    - name: Generate branded Windows icon
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python local-engine/generate_icon.py --output local-engine/GalaxyLocalEngine.ico'
+      shell: pwsh
+    - name: Compile-check engine source
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python -m py_compile local-engine/entrypoint.py local-engine/engine.py local-engine/bridge.py local-engine/bridge_submission_policy.py local-engine/archive_policy.py local-engine/media_cleanup.py local-engine/media_cleanup_workbench.py local-engine/media_policy.py local-engine/workspace_policy.py local-engine/recovery_policy.py local-engine/failure_policy.py local-engine/runtime_health.py local-engine/runtime_storage.py local-engine/ai_models.py local-engine/tool_manager.py local-engine/ffmpeg_manager.py local-engine/ffmpeg_online_installer.py local-engine/ffmpeg_update_status.py local-engine/managed_tool_metadata.py local-engine/managed_tool_registry.py local-engine/tool_artifacts.py local-engine/tool_sources.py local-engine/tool_install_layout.py local-engine/job_queue.py local-engine/queue_controls.py local-engine/job_history.py local-engine/desktop_hooks.py local-engine/desktop_ui.py local-engine/desktop_extras.py local-engine/desktop_manager.py local-engine/desktop_runtime.py local-engine/desktop_tools.py local-engine/task_center.py local-engine/update_check.py local-engine/browser_auth.py local-engine/image_archive_policy.py local-engine/image_bridge.py local-engine/image_download.py local-engine/web_document.py local-engine/document_policy.py local-engine/document_markdown.py local-engine/dynamic_document.py local-engine/url_policy.py local-engine/external_ytdlp.py local-engine/wechat_channels.py'
+      shell: pwsh
+    - name: Verify native format controls and true hit test
+      id: formats
+      continue-on-error: true
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python "$env:RUNNER_TEMP/galaxy-win-foreground.py" scripts/test-native-quick-formats.py --size 960 680 --scale 1.333'
+    - name: Verify native recovery controls independently
+      id: recovery
+      continue-on-error: true
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python "$env:RUNNER_TEMP/galaxy-win-foreground.py" scripts/test-native-task-recovery-interaction.py --scale 1.333'
+    - name: Validate source self-test and version
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\npython local-engine/entrypoint.py --self-test\n$expected = (Get-Content 'local-engine/VERSION' -Raw).Trim()\n$actual = (python local-engine/entrypoint.py --version | Select-Object -Last 1).Trim()\nif ($actual -ne $expected) {\n  throw \"Engine version '$actual' does not match VERSION '$expected'\"\n}\n"
+    - name: Build portable executable
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        pyinstaller --noconfirm --clean --onefile --windowed --name GalaxyLocalEngine --icon "local-engine/GalaxyLocalEngine.ico" --collect-all yt_dlp --add-data "local-engine/VERSION;." local-engine/entrypoint.py'
+      shell: pwsh
+    - name: Build native messaging connector
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        $ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        pyinstaller --noconfirm --clean --onefile --console --name GalaxyNativeHost local-engine/native_host.py
+
+        python local-engine/test_packaged_native_host.py dist/GalaxyNativeHost.exe
+
+        '
+    - name: Verify packaged executable architecture
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        ./scripts/test-windows-pe-architecture.ps1 -Architecture ''${{ matrix.arch }}'' -Path ''dist/GalaxyLocalEngine.exe'''
+    - name: Validate packaged executable
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$process = Start-Process -FilePath 'dist/GalaxyLocalEngine.exe' -ArgumentList '--self-test' -PassThru\nif (-not $process.WaitForExit(120000)) {\n  Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue\n  throw 'GalaxyLocalEngine.exe self-test timed out after 120 seconds'\n}\nif ($process.ExitCode -ne 0) {\n  throw \"GalaxyLocalEngine.exe self-test exited with $($process.ExitCode)\"\n}\n\npython \"$env:RUNNER_TEMP/galaxy-frozen-ui.py\" (Resolve-Path \"dist/GalaxyLocalEngine.exe\").Path\n"
+    - name: Assemble release package
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        New-Item -ItemType Directory -Force -Path dist/package | Out-Null
+
+        Copy-Item dist/GalaxyLocalEngine.exe dist/package/GalaxyLocalEngine.exe
+
+        Copy-Item dist/GalaxyNativeHost.exe dist/package/GalaxyNativeHost.exe
+
+        Copy-Item local-engine/register-native-host.ps1 dist/package/register-native-host.ps1
+
+        Copy-Item local-engine/install.cmd dist/package/install.cmd
+
+        Copy-Item local-engine/install.ps1 dist/package/install.ps1
+
+        Copy-Item local-engine/uninstall.cmd dist/package/uninstall.cmd
+
+        Copy-Item local-engine/uninstall.ps1 dist/package/uninstall.ps1
+
+        Copy-Item local-engine/README.md dist/package/README.md
+
+        Copy-Item ''local-engine/使用说明.txt'' ''dist/package/使用说明.txt''
+
+        Copy-Item local-engine/VERSION dist/package/VERSION
+
+        '
+    - name: Add verified offline FFmpeg and yt-dlp
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        ./local-engine/prepare-bundle.ps1 -PackageDir dist/package -Architecture ''${{ matrix.arch }}'''
+    - name: Verify release package architecture
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n./scripts/test-windows-pe-architecture.ps1 -Architecture '${{ matrix.arch }}' -Path @(\n  'dist/package/GalaxyLocalEngine.exe',\n  'dist/package/GalaxyNativeHost.exe',\n  'dist/package/yt-dlp.exe',\n  'dist/package/ffmpeg/bin/ffmpeg.exe',\n  'dist/package/ffmpeg/bin/ffprobe.exe'\n)"
+    - name: Run packaged FFmpeg media cleanup regression
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        python scripts/test-local-media-cleanup-integration.py --ffmpeg-dir dist/package/ffmpeg/bin'
+      shell: pwsh
+    - name: Validate release package contents
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$required = @(\n  'GalaxyLocalEngine.exe',\n  'GalaxyNativeHost.exe',\n  'register-native-host.ps1',\n  'yt-dlp.exe',\n  'ffmpeg\\bin\\ffmpeg.exe',\n  'ffmpeg\\bin\\ffprobe.exe',\n  'install.cmd',\n  'install.ps1',\n  'uninstall.cmd',\n  'uninstall.ps1',\n  'README.md',\n  '使用说明.txt',\n  'VERSION'\n)\nforeach ($file in $required) {\n  if (-not (Test-Path (Join-Path 'dist/package' $file))) {\n    throw \"Release package is missing $file\"\n  }\n}\n"
+    - name: Validate installer and protocol lifecycle
+      shell: pwsh
+      run: "$ErrorActionPreference = 'Stop'\n$PSNativeCommandUseErrorActionPreference = $true\n$testInstall = Join-Path $env:RUNNER_TEMP ('GalaxyLocalEngineTest-${{ matrix.arch }}')\n& 'dist/package/install.ps1' -InstallDir $testInstall -NoLaunch\npython \"$env:RUNNER_TEMP/galaxy-frozen-ui.py\" (Join-Path $testInstall \"GalaxyLocalEngine.exe\")\n\n\n$protocolCommandPath = 'HKCU:\\Software\\Classes\\galaxy-downloader\\shell\\open\\command'\nif (-not (Test-Path $protocolCommandPath)) {\n  throw 'galaxy-downloader protocol registration was not created'\n}\n$registeredCommand = (Get-Item $protocolCommandPath).GetValue('')\n$expectedExe = Join-Path $testInstall 'GalaxyLocalEngine.exe'\nif ($registeredCommand -notlike \"*$expectedExe*\") {\n  throw \"Protocol command does not target the installed executable: $registeredCommand\"\n}\n\nforeach ($file in @('GalaxyNativeHost.exe', 'register-native-host.ps1', 'VERSION', 'yt-dlp.exe', 'ffmpeg\\bin\\ffmpeg.exe', 'ffmpeg\\bin\\ffprobe.exe')) {\n  if (-not (Test-Path (Join-Path $testInstall $file))) {\n    throw \"Portable install is missing $file\"\n  }\n}\nif (-not (Test-Path (Join-Path $testInstall 'downloads'))) {\n  throw 'Portable installer did not create downloads folder'\n}\n\n$externalYtDlp = Join-Path $testInstall 'yt-dlp.exe'\n$externalVersion = (& $externalYtDlp --version | Select-Object -Last 1).Trim()\nif (-not $externalVersion) {\n  throw 'Bundled yt-dlp.exe did not report a version'\n}\nWrite-Host \"Bundled yt-dlp version: $externalVersion\"\n\n$nativeRegistration = Join-Path $testInstall 'register-native-host.ps1'\n$nativeHosts\
+        \ = @{\n  Chrome = 'HKCU:\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.galaxy_downloader.local_engine'\n  Edge = 'HKCU:\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.galaxy_downloader.local_engine'\n  Firefox = 'HKCU:\\Software\\Mozilla\\NativeMessagingHosts\\com.galaxy_downloader.local_engine'\n}\nforeach ($browser in @('Chrome','Edge','Firefox')) {\n  if ($browser -eq 'Firefox') { & $nativeRegistration -Browser $browser }\n  else { & $nativeRegistration -Browser $browser -ExtensionId ('a' * 32) }\n  $manifestPath = (Get-Item $nativeHosts[$browser]).GetValue('')\n  $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json\n  if ($manifest.path -ne (Join-Path $testInstall 'GalaxyNativeHost.exe')) { throw \"$browser connector points to the wrong executable\" }\n  if ($browser -eq 'Firefox') {\n    if ($manifest.allowed_extensions[0] -ne 'galaxy-media-capture@galaxy-downloader') { throw 'Firefox ID mismatch' }\n  } elseif ($manifest.allowed_origins[0] -ne ('chrome-extension://' + ('a' * 32) + '/')) { throw \"$browser ID mismatch\" }\n}\n\n& 'dist/package/uninstall.ps1' -InstallDir $testInstall\nforeach ($key in $nativeHosts.Values) {\n  if (Test-Path $key) { throw \"Native host registration remained after uninstall: $key\" }\n}\nif (Test-Path 'HKCU:\\Software\\Classes\\galaxy-downloader') {\n  throw 'galaxy-downloader protocol registration remained after uninstall'\n}\nRemove-Item -Recurse -Force $testInstall -ErrorAction SilentlyContinue\n"
+    - name: Require real desktop source interactions as a final hard gate
+      if: always() && (steps.formats.outcome != 'success' || steps.recovery.outcome != 'success')
+      shell: pwsh
+      run: '$ErrorActionPreference = ''Stop''
+
+        $PSNativeCommandUseErrorActionPreference = $true
+
+        throw ''Desktop interaction did not pass. Other independent installer checks cannot override this.'''
+    if: github.repository == 'guodongbuding66-spec/galaxy-downloader' && github.event.repository.private == false && (github.event_name == 'push' && github.ref == 'refs/heads/qa/native-web-guard-mobile-20261225-nativeqa')
