@@ -1,0 +1,185 @@
+name: Native Linux x64 frozen exact source QA (no publishing)
+'on':
+  push:
+    branches:
+    - qa/native-web-guard-mobile-20261225-nativeqa
+    paths:
+    - .github/workflows/native-linux-x64-exact-qa.yml
+permissions:
+  contents: read
+concurrency:
+  group: native-linux-x64-exact-qa-aa25c75676d3b088c9f87b2df9156f0cf1182719
+  cancel-in-progress: false
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONUTF8: '1'
+  EXPECTED_SOURCE: aa25c75676d3b088c9f87b2df9156f0cf1182719
+  EXPECTED_TREE: a1781ad9b1831c6c2c496125bf16b58b0f8de108
+jobs:
+  linux_x64:
+    if: github.repository == 'guodongbuding66-spec/galaxy-downloader' && github.event.repository.private == false && github.event_name
+      == 'push' && github.ref == 'refs/heads/qa/native-web-guard-mobile-20261225-nativeqa'
+    name: 'Native Unix: ${{ matrix.label }}'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - label: Linux x64 release
+          runner: ubuntu-24.04
+          os_name: linux
+          arch: amd64
+          artifact: GalaxyLocalEngine-Linux-x64
+          archive: GalaxyLocalEngine-Linux-x64.tar.gz
+      max-parallel: 1
+    steps:
+    - name: Checkout release source
+      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      with:
+        ref: aa25c75676d3b088c9f87b2df9156f0cf1182719
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Verify immutable source and tree
+      shell: bash
+      run: 'set -euo pipefail
+
+        test "$(git rev-parse --verify HEAD)" = "$EXPECTED_SOURCE"
+
+        test "$(git rev-parse --verify ''HEAD^{tree}'')" = "$EXPECTED_TREE"
+
+        test -z "$(git status --porcelain --untracked-files=no)"
+
+        echo "Verified native source and tree: $EXPECTED_SOURCE $EXPECTED_TREE"
+
+        test "$(uname -m)" = x86_64
+
+        test "$(dpkg --print-architecture)" = amd64
+
+        '
+    - name: Prepare isolated bounded frozen GUI test
+      shell: bash
+      run: "cat > \"$RUNNER_TEMP/galaxy-frozen-ui.py\" <<'PYFROZEN'\n\"\"\"Run a frozen UI with an empty profile; enforce\
+        \ timeout and exit status.\"\"\"\nimport os,sys,tempfile,subprocess,signal\nfrom pathlib import Path\ntarget=Path(sys.argv[1]).resolve(strict=True)\n\
+        launchservices=len(sys.argv)>2 and sys.argv[2]=='launchservices'\nchild_env={k:v for k,v in os.environ.items() if\
+        \ k.upper() in {\n 'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS',\n\
+        \ 'DISPLAY','WAYLAND_DISPLAY','XAUTHORITY','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','LANG','LC_ALL','TERM'}}\n\
+        with tempfile.TemporaryDirectory(prefix='galaxy-blank-',dir=os.environ['RUNNER_TEMP']) as tmp:\n    env=child_env.copy()\n\
+        \    paths={k:str(Path(tmp)/v) for k,v in {'HOME':'home','USERPROFILE':'home','APPDATA':'appdata',\n      'LOCALAPPDATA':'localappdata','TEMP':'tmp','TMP':'tmp','TMPDIR':'tmp','GALAXY_HOME':'runtime',\n\
+        \      'XDG_CONFIG_HOME':'config','XDG_CACHE_HOME':'cache','XDG_DATA_HOME':'data','XDG_STATE_HOME':'state'}.items()}\n\
+        \    for p in paths.values():Path(p).mkdir(exist_ok=True)\n    env.update(paths);env['GALAXY_PORTABLE']='0'\n    if\
+        \ launchservices:\n        command=['/usr/bin/open','-W','-n','-a',str(target)]\n        for key in [*paths,'GALAXY_PORTABLE']:command+=['--env',key+'='+env[key]]\n\
+        \        command+=['--args','--ui-smoke-test']\n    else:command=[str(target),'--ui-smoke-test']\n    win=os.name=='nt'\n\
+        \    proc=subprocess.Popen(command,cwd=tmp,env=env,start_new_session=not win)\n    try:code=proc.wait(timeout=120)\n\
+        \    except subprocess.TimeoutExpired:\n        if win:subprocess.run(['taskkill','/T','/F','/PID',str(proc.pid)],check=False)\n\
+        \        else:\n            try:os.killpg(proc.pid,signal.SIGKILL)\n            except ProcessLookupError:pass\n \
+        \       proc.wait(timeout=10);raise\n    if code:raise SystemExit(code)\n    print('PASS: native UI construction and\
+        \ clean exit:',target.name,'with a blank temporary profile')\nPYFROZEN"
+    - name: Install Linux package and AppIndicator build tools
+      run: "set -euo pipefail\nsudo apt-get update\nsudo apt-get install -y --no-install-recommends \\\n  desktop-file-utils\
+        \ \\\n  rpm \\\n  libarchive-tools \\\n  python3-venv \\\n  python3-tk \\\n  python3-gi \\\n  python3-gi-cairo \\\n\
+        \  gir1.2-gtk-3.0 \\\n  gir1.2-ayatanaappindicator3-0.1 \\\n  libayatana-appindicator3-1 \\\n  dbus-x11 \\\n  xvfb\
+        \ \\\n  xauth\n/usr/bin/python3 -m venv --system-site-packages .venv-linux-package\n.venv-linux-package/bin/python\
+        \ -m pip install -r local-engine/requirements.txt\n.venv-linux-package/bin/python - <<'PY'\nimport importlib.util\n\
+        import gi\ngi.require_version('Gtk', '3.0')\ngi.require_version('AyatanaAppIndicator3', '0.1')\nfrom gi.repository\
+        \ import AyatanaAppIndicator3, Gtk\nassert Gtk is not None\nassert AyatanaAppIndicator3 is not None\nassert importlib.util.find_spec('pystray')\
+        \ is not None\nassert importlib.util.find_spec('PIL') is not None\nassert importlib.util.find_spec('tkinter') is not\
+        \ None\nprint('Linux GI/AppIndicator/Tk build dependencies OK')\nPY\n\n.venv-linux-package/bin/python -c \"import\
+        \ platform; assert platform.machine()=='x86_64', platform.machine()\"\n"
+    - name: Drive native Linux x64 controls offline
+      run: 'set -eu
+
+        xvfb-run -a -s "-screen 0 1366x900x24" .venv-linux-package/bin/python scripts/test-native-quick-formats.py --size
+        960 680 --scale 1.333
+
+        xvfb-run -a .venv-linux-package/bin/python scripts/test-native-task-recovery-interaction.py --scale 1.333'
+    - name: Validate release source and bundle policy
+      run: "set -euo pipefail\nif [ '${{ matrix.os_name }}' = 'linux' ]; then\n  PYTHON='.venv-linux-package/bin/python'\n\
+        else\n  PYTHON='python'\nfi\n\"$PYTHON\" -m py_compile local-engine/prepare-unix-bundle.py scripts/test-local-unix-bundle.py\n\
+        \"$PYTHON\" scripts/test-local-release-gates.py\n\"$PYTHON\" scripts/test-local-unix-bundle.py\n\"$PYTHON\" local-engine/prepare-unix-bundle.py\
+        \ --package-dir unused --os '${{ matrix.os_name }}' --architecture '${{ matrix.arch }}' --print-plan\n\"$PYTHON\"\
+        \ local-engine/entrypoint.py --self-test\n"
+    - name: Validate Linux desktop package contract
+      run: 'set -euo pipefail
+
+        .venv-linux-package/bin/python -m py_compile local-engine/linux_release.py scripts/test-local-linux-release.py scripts/test-local-packaged-linux-tray.py
+
+        .venv-linux-package/bin/python scripts/test-local-linux-release.py
+
+        .venv-linux-package/bin/python local-engine/linux_release.py --package-dir unused --architecture ''${{ matrix.arch
+        }}'' --print-plan
+
+        '
+    - name: Build Linux portable executable
+      run: .venv-linux-package/bin/pyinstaller --noconfirm --clean --onefile --name GalaxyLocalEngine --collect-all yt_dlp
+        --hidden-import pystray._appindicator --hidden-import gi --hidden-import gi.repository.Gtk --hidden-import gi.repository.AyatanaAppIndicator3
+        --add-data 'local-engine/VERSION:.' local-engine/entrypoint.py
+    - name: Validate frozen Linux AppIndicator runtime
+      env:
+        PYSTRAY_BACKEND: appindicator
+        GDK_BACKEND: x11
+        NO_AT_BRIDGE: '1'
+      run: timeout 35s dbus-run-session -- xvfb-run -a .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py
+        dist/GalaxyLocalEngine --port 18736
+    - name: Assemble Linux release package
+      run: "set -euo pipefail\nmkdir -p dist/package\ncp dist/GalaxyLocalEngine dist/package/GalaxyLocalEngine\ncp local-engine/README.md\
+        \ dist/package/README.md\ncp 'local-engine/使用说明.txt' 'dist/package/使用说明.txt'\ncp local-engine/VERSION dist/package/VERSION\n\
+        .venv-linux-package/bin/python local-engine/prepare-unix-bundle.py --package-dir dist/package --os linux --architecture\
+        \ '${{ matrix.arch }}'\nchmod +x dist/package/GalaxyLocalEngine dist/package/yt-dlp dist/package/ffmpeg/bin/ffmpeg\
+        \ dist/package/ffmpeg/bin/ffprobe\ndist/package/GalaxyLocalEngine --self-test\nGALAXY_HOME=\"$RUNNER_TEMP/galaxy-linux-native-smoke\"\
+        \ GALAXY_PORTABLE=0 \\\n  timeout 45s xvfb-run -a -s \"-screen 0 640x480x24\" dist/package/GalaxyLocalEngine --ui-smoke-test\n\
+        dist/package/yt-dlp --version\ndist/package/ffmpeg/bin/ffmpeg -version | head -n 1\ndist/package/ffmpeg/bin/ffprobe\
+        \ -version | head -n 1\ntar -C dist/package -czf 'dist/${{ matrix.archive }}' .\nsha256sum 'dist/${{ matrix.archive\
+        \ }}' > 'dist/${{ matrix.archive }}.sha256'\n"
+    - name: Validate assembled Linux portable tray
+      env:
+        PYSTRAY_BACKEND: appindicator
+        GDK_BACKEND: x11
+        NO_AT_BRIDGE: '1'
+      run: timeout 35s dbus-run-session -- xvfb-run -a .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py
+        dist/package/GalaxyLocalEngine --port 18737
+    - name: Build AppImage DEB and RPM
+      run: .venv-linux-package/bin/python local-engine/linux_release.py --package-dir dist/package --output-dir dist --architecture
+        '${{ matrix.arch }}'
+    - name: Smoke test Linux desktop packages
+      env:
+        PYSTRAY_BACKEND: appindicator
+        GDK_BACKEND: x11
+        NO_AT_BRIDGE: '1'
+      run: "set -euo pipefail\nprefix='dist/${{ matrix.artifact }}'\n\ntest -x \"$prefix.AppImage\"\nAPPIMAGE_EXTRACT_AND_RUN=1\
+        \ \"$prefix.AppImage\" --self-test\ntimeout 35s dbus-run-session -- xvfb-run -a \\\n  .venv-linux-package/bin/python\
+        \ scripts/test-local-packaged-linux-tray.py \"$prefix.AppImage\" --port 18738\n(\n  cd dist\n  rm -rf squashfs-root\n\
+        \  './${{ matrix.artifact }}.AppImage' --appimage-extract >/dev/null\n  desktop-file-validate 'squashfs-root/galaxy-local-engine.desktop'\n\
+        \  test -x 'squashfs-root/AppRun'\n  'squashfs-root/AppRun' --self-test\n)\n\nrm -rf dist/deb-root\nmkdir -p dist/deb-root\n\
+        dpkg-deb --info \"$prefix.deb\" >/dev/null\ndpkg-deb --extract \"$prefix.deb\" dist/deb-root\ndesktop-file-validate\
+        \ dist/deb-root/usr/share/applications/galaxy-local-engine.desktop\ngrep -F 'MimeType=x-scheme-handler/galaxy-downloader;'\
+        \ dist/deb-root/usr/share/applications/galaxy-local-engine.desktop\ntest -x dist/deb-root/usr/bin/galaxy-local-engine\n\
+        dist/deb-root/opt/galaxy-local-engine/GalaxyLocalEngine --self-test\ntimeout 35s dbus-run-session -- xvfb-run -a \\\
+        \n  .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py \\\n  dist/deb-root/opt/galaxy-local-engine/GalaxyLocalEngine\
+        \ --port 18739\n\nrm -rf dist/rpm-root\nmkdir -p dist/rpm-root\nrpm -qip \"$prefix.rpm\" >/dev/null\nrpm -qlp \"$prefix.rpm\"\
+        \ | grep -Fx '/usr/bin/galaxy-local-engine'\nbsdtar -tf \"$prefix.rpm\" >/dev/null\nbsdtar -xf \"$prefix.rpm\" -C\
+        \ dist/rpm-root\ndesktop-file-validate dist/rpm-root/usr/share/applications/galaxy-local-engine.desktop\ngrep -F 'MimeType=x-scheme-handler/galaxy-downloader;'\
+        \ dist/rpm-root/usr/share/applications/galaxy-local-engine.desktop\ntest -x dist/rpm-root/usr/bin/galaxy-local-engine\n\
+        dist/rpm-root/opt/galaxy-local-engine/GalaxyLocalEngine --self-test\ntimeout 35s dbus-run-session -- xvfb-run -a \\\
+        \n  .venv-linux-package/bin/python scripts/test-local-packaged-linux-tray.py \\\n  dist/rpm-root/opt/galaxy-local-engine/GalaxyLocalEngine\
+        \ --port 18740\n\nfor package in \"$prefix.AppImage\" \"$prefix.deb\" \"$prefix.rpm\"; do\n  sha256sum \"$package\"\
+        \ > \"$package.sha256\"\ndone\n\nset -euo pipefail\nprefix='dist/${{ matrix.artifact }}'\nexpected='galaxy-local-engine'\n\
+        if dpkg-query -W -f='${Status}' \"$expected\" 2>/dev/null | grep -q '^install ok installed$';then\n  echo \"Unexpected\
+        \ pre-existing package; not altering runner\";exit 1\nfi\nsudo -n dpkg -i \"$prefix.deb\"\ntrap 'sudo -n dpkg --purge\
+        \ galaxy-local-engine >/dev/null 2>&1 || true' EXIT\ntest \"$(dpkg-query -W -f='${Status}' \"$expected\")\" = 'install\
+        \ ok installed'\ntest \"$(dpkg-query -W -f='${Architecture}' \"$expected\")\" = amd64\ntest -x /usr/bin/galaxy-local-engine\n\
+        xvfb-run -a .venv-linux-package/bin/python \"$RUNNER_TEMP/galaxy-frozen-ui.py\" /usr/bin/galaxy-local-engine\nsudo\
+        \ -n dpkg --purge \"$expected\"\ntest ! -e /usr/bin/galaxy-local-engine\ntest ! -e /opt/galaxy-local-engine/GalaxyLocalEngine\n\
+        if dpkg-query -W -f='${Status}' \"$expected\" 2>/dev/null | grep -q '^install ok installed$';then exit 1;fi\ntrap\
+        \ - EXIT\n# An actual Fedora x64 RPM install, not an extract or \"rpm --nodeps\" on Ubuntu.\nfedora='registry.fedoraproject.org/fedora@sha256:7d051ac323b3239dfa1df87a598996b8b25193487befac53fd9eed4cc0c14bed'\n\
+        container=$(docker create --platform linux/amd64 --mount \"type=bind,src=$PWD/$prefix.rpm,dst=/qa/galaxy.rpm,readonly\"\
+        \ \"$fedora\" sleep 1800)\ntrap 'docker rm -f \"$container\" >/dev/null' EXIT\ndocker start \"$container\" >/dev/null\n\
+        docker exec \"$container\" bash -euc 'test \"$(uname -m)\" = x86_64; dnf -y install xorg-x11-server-Xvfb gtk3 dbus-daemon\
+        \ /qa/galaxy.rpm; test \"$(rpm -q --qf \"%{ARCH}\" galaxy-local-engine)\" = x86_64'\ndocker network disconnect bridge\
+        \ \"$container\"\ndocker exec \"$container\" bash -euc '\n  mkdir -p /tmp/qa-home /tmp/qa-runtime\n  export HOME=/tmp/qa-home\
+        \ GALAXY_HOME=/tmp/qa-runtime GALAXY_PORTABLE=0 DISPLAY=:89\n  Xvfb :89 -screen 0 1280x900x24 -nolisten tcp >/tmp/qa-xvfb.log\
+        \ 2>&1 & x=$!\n  trap \"kill $x 2>/dev/null || true\" EXIT\n  for _ in {1..40};do test -S /tmp/.X11-unix/X89 && break;sleep\
+        \ .25;done\n  test -S /tmp/.X11-unix/X89\n  test -x /usr/bin/galaxy-local-engine\n  timeout 120s /usr/bin/galaxy-local-engine\
+        \ --self-test\n  timeout 120s /usr/bin/galaxy-local-engine --ui-smoke-test\n  rpm -e galaxy-local-engine\n  ! rpm\
+        \ -q galaxy-local-engine\n  test ! -e /usr/bin/galaxy-local-engine\n  test ! -e /opt/galaxy-local-engine/GalaxyLocalEngine\n\
+        '\n"
