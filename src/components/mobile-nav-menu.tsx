@@ -116,7 +116,7 @@ export function MobileNavMenu({ defaultOpen = false }: MobileNavMenuProps) {
                 <section className="border-t pt-2">
                     <div className="px-1 pb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{copy.settings}</div>
                     <div className="space-y-0.5">
-                        <DeferredLanguageSwitcher fullWidth />
+                        <DeferredLanguageSwitcher fullWidth onNavigate={() => setOpen(false)} />
                         <ThemeSwitcher fullWidth />
                         <DeferredChangelogDialog triggerClassName="w-full justify-start" />
                     </div>

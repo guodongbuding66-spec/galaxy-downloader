@@ -15,12 +15,14 @@ const LanguageSwitcher = dynamic(
 )
 
 interface DeferredLanguageSwitcherProps {
+    onNavigate?: () => void
     compact?: boolean
     fullWidth?: boolean
     iconOnly?: boolean
 }
 
 export function DeferredLanguageSwitcher({
+    onNavigate,
     compact = false,
     fullWidth = false,
     iconOnly = false,
@@ -36,6 +38,7 @@ export function DeferredLanguageSwitcher({
                 compact={compact}
                 fullWidth={fullWidth}
                 iconOnly={iconOnly}
+                onNavigate={onNavigate}
                 defaultOpen
             />
         )

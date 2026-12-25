@@ -1,4 +1,8 @@
 import { execFileSync } from 'node:child_process';
+import { assertWorkerBuild } from './worker-build-policy.mjs';
+
+try { assertWorkerBuild() }
+catch (error) { console.error(error.message); process.exit(2) }
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 

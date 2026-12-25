@@ -260,6 +260,8 @@ pnpm deploy:ci
 pnpm deploy:preview
 ```
 
+Workers Builds 的正式分支必须是 `main`，构建命令使用 `pnpm build`，正式部署使用 `pnpm deploy:ci`，非生产分支预览使用 `pnpm deploy:preview`（只调用独立的 `wrangler preview`，不回退到正式部署）。`qa/native-*`、`qa/desktop-*` 为保留的桌面验证分支，不构建或部署 Worker。分支/提交指纹不一致、来源不明或复用过期构建时直接中止。仓库代码不能替代控制台设置；不要在控制台配置跳过项目脚本的生产部署命令。
+
 不要直接使用 `wrangler deploy` 替代上述 vinext 部署脚本。构建生成只含 Git 提交、树指纹与版本的 `/build-info.json`，用于核对正式站是否部署了已验收的代码。已公开的 0.15.2 安装包与当前仓库开发源版本应分开识别。
 
 ## 安全边界
