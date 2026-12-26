@@ -8,6 +8,9 @@ on:
       - 'local-engine/desktop_aria2_transfer.py'
       - 'local-engine/aria2_transfer.py'
       - 'local-engine/aria2_output_guard.py'
+      - 'local-engine/direct_http_stream.py'
+      - 'local-engine/http_open_gate.py'
+      - 'local-engine/verified_http_ranges.py'
       - 'local-engine/aria2_task_provider.py'
       - 'local-engine/local_task_provider.py'
       - 'local-engine/job_history.py'
@@ -23,6 +26,11 @@ on:
       - 'scripts/test-local-aria2-history.py'
       - 'scripts/test-local-aria2-output.py'
       - 'scripts/test-native-aria2-output-safety.py'
+      - 'scripts/test-native-aria2-resume-integrity.py'
+      - 'scripts/test-local-direct-http-stream.py'
+      - 'scripts/test-native-http-open-cancel.py'
+      - 'scripts/test-local-verified-http-ranges.py'
+      - 'scripts/test-native-verified-http-ranges.py'
       - 'scripts/test-native-aria2-history.py'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-aria2-interaction.py'
@@ -46,6 +54,9 @@ on:
       - 'local-engine/desktop_aria2_transfer.py'
       - 'local-engine/aria2_transfer.py'
       - 'local-engine/aria2_output_guard.py'
+      - 'local-engine/direct_http_stream.py'
+      - 'local-engine/http_open_gate.py'
+      - 'local-engine/verified_http_ranges.py'
       - 'local-engine/aria2_task_provider.py'
       - 'local-engine/local_task_provider.py'
       - 'local-engine/job_history.py'
@@ -61,6 +72,11 @@ on:
       - 'scripts/test-local-aria2-history.py'
       - 'scripts/test-local-aria2-output.py'
       - 'scripts/test-native-aria2-output-safety.py'
+      - 'scripts/test-native-aria2-resume-integrity.py'
+      - 'scripts/test-local-direct-http-stream.py'
+      - 'scripts/test-native-http-open-cancel.py'
+      - 'scripts/test-local-verified-http-ranges.py'
+      - 'scripts/test-native-verified-http-ranges.py'
       - 'scripts/test-native-aria2-history.py'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-aria2-interaction.py'
@@ -97,6 +113,9 @@ jobs:
           local-engine/desktop_aria2_transfer.py
           local-engine/aria2_transfer.py
           local-engine/aria2_output_guard.py
+          local-engine/direct_http_stream.py
+          local-engine/http_open_gate.py
+          local-engine/verified_http_ranges.py
           local-engine/aria2_task_provider.py
           local-engine/local_task_provider.py
           local-engine/task_center.py
@@ -110,6 +129,10 @@ jobs:
           scripts/test-local-qr-transfer.py
       - run: python scripts/test-local-aria2-transfer.py
       - run: python scripts/test-local-aria2-history.py
+      - name: Single HTTP response framing, redirects and filename policy
+        run: python scripts/test-local-direct-http-stream.py
+      - name: Strong HTTP version, byte span and coverage gates
+        run: python scripts/test-local-verified-http-ranges.py
       - name: Actual OS no-replace publication and session output guards
         run: python scripts/test-local-aria2-output.py
       - run: python scripts/test-local-desktop-transfers.py
@@ -120,7 +143,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y aria2 xvfb xauth python3-tk
+          sudo apt-get install -y aria2 xvfb xauth python3-tk openssl
       - name: Real Tk task controls and aria2 integrity
         if: runner.os == 'Linux'
         env:
@@ -143,7 +166,13 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-history.py --screens "${{ runner.temp }}/galaxy-native-screens/history"
           export GALAXY_LOCAL_BRIDGE_PORT=18190
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-output-safety.py --screens "${{ runner.temp }}/galaxy-native-screens/output-safety"
+          export GALAXY_LOCAL_BRIDGE_PORT=18191
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-resume-integrity.py --screens "${{ runner.temp }}/galaxy-native-screens/resume-integrity"
+          export GALAXY_LOCAL_BRIDGE_PORT=18193
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-http-open-cancel.py --screens "${{ runner.temp }}/galaxy-native-screens/http-open-cancel"
           export GALAXY_LOCAL_BRIDGE_PORT=18192
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-verified-http-ranges.py --screens "${{ runner.temp }}/galaxy-native-screens/verified-ranges"
+          export GALAXY_LOCAL_BRIDGE_PORT=18194
           xvfb-run -a -s '-screen 0 1600x1050x24' python scripts/test-native-media-queue-admission.py --screens "${{ runner.temp }}/galaxy-native-screens/media-queue"
       - name: Upload native interaction screenshot evidence
         if: always() && runner.os == 'Linux'

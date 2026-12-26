@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import tempfile
 import threading
@@ -24,6 +25,9 @@ _INVALID_WINDOWS_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 _RESERVED_WINDOWS_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     f"{prefix}{number}" for prefix in ("COM", "LPT") for number in (*range(1, 10), "¹", "²", "³")
 }
+# Do not silently accumulate dozens of abandoned partial downloads when a
+# caller repeatedly pauses or the remote source repeatedly disconnects.
+MAX_RETAINED_DIRECT_STAGES = 3
 _TARGET_LOCK = threading.RLock()
 _TARGET_OWNERS: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
 
@@ -123,6 +127,8 @@ class Aria2OutputGuard:
         self.integrity_failed = False
         self.published: Path | None = None
         self.published_stamp: tuple[int, ...] | None = None
+        self._retained_stages: list[tuple[Path, tuple[int, int]]] = []
+        self.restarts_without_sha = 0
         self._reserved_key = None
 
     def validate_destination(self) -> None:
@@ -177,19 +183,67 @@ class Aria2OutputGuard:
             raise Aria2TransferError("暂存文件名与本任务不一致，停止续传。")
         return name
 
-    def prepare(self) -> tuple[Path, str, bool]:
+    def _create_stage(self) -> tuple[Path, tuple[int, int]]:
+        try:
+            # Torrent/Magnet has no single trustworthy final basename;
+            # keep each task in a visible exclusive result directory.
+            prefix = ".galaxy-aria2-" if self.direct else "galaxy-torrent-"
+            stage = Path(tempfile.mkdtemp(prefix=prefix, dir=self.destination))
+            identity = directory_identity(stage)
+            if identity is None:
+                raise Aria2TransferError("无法验证新暂存目录身份。")
+            return stage, identity
+        except OSError as exc:
+            raise Aria2TransferError("无法为本任务创建独立暂存目录。") from exc
+
+    def retained_checkpoint_directories(self) -> tuple[Path, ...]:
+        if not self._retained_stages:
+            return ()
+        try:
+            self.validate_destination()
+        except Aria2TransferError:
+            return ()
+        directories = []
+        for path, identity in self._retained_stages:
+            try:
+                if directory_identity(path) == identity:
+                    directories.append(path)
+            except Aria2TransferError:
+                pass  # Removed or replaced; never adopt whatever is there now.
+        return tuple(directories)
+
+    def _restart_without_sha(self, stage: Path) -> Path:
+        retained = set(self.retained_checkpoint_directories())
+        self._retained_stages = [(path,identity) for path,identity in self._retained_stages if path in retained]
+        if len(retained) >= MAX_RETAINED_DIRECT_STAGES:
+            raise Aria2TransferError(f"已保留 {MAX_RETAINED_DIRECT_STAGES} 份旧暂存，未删除任何文件。请先自行清理不需要的旧暂存目录再重试。")
+        # Conservative preliminary space gate: another version needs at
+        # least the previous partial's size; the full file may need more.
+        # No partial is automatically removed to free space.
+        partial_size = sum(stamp[3] for _name, stamp in self.manifest if stat.S_ISREG(stamp[2]))
+        try:
+            if shutil.disk_usage(self.destination).free < partial_size:
+                raise Aria2TransferError("可用磁盘空间不足以保留旧暂存并重新下载。请检查空间后再重试；旧文件未删除。")
+        except OSError as exc:
+            raise Aria2TransferError("无法检查重新下载所需的磁盘空间。旧暂存已保留。") from exc
+        if self.stage_identity is None:
+            raise Aria2TransferError("无法验证旧暂存目录身份。")
+        new_stage, identity = self._create_stage()
+        # Preserve the entire former directory; change ownership only after
+        # creating a genuinely fresh independent stage. No data is copied.
+        self._retained_stages.append((stage, self.stage_identity))
+        self.stage, self.stage_identity = new_stage, identity
+        self.manifest = ()
+        self.restarts_without_sha += 1
+        return self._validate_stage()
+
+    def prepare(self, *, allow_direct_resume: bool = True,
+                native_checkpoint_name: str | None = None) -> tuple[Path, str, bool]:
         self.validate_destination()
         if self.direct and self.explicit_name:
             self._reserve(self.explicit_name)
         if self.stage is None:
-            try:
-                # Torrent/Magnet has no single trustworthy final basename;
-                # keep each task in a visible exclusive result directory.
-                prefix = ".galaxy-aria2-" if self.direct else "galaxy-torrent-"
-                self.stage = Path(tempfile.mkdtemp(prefix=prefix, dir=self.destination))
-                self.stage_identity = directory_identity(self.stage)
-            except OSError as exc:
-                raise Aria2TransferError("无法为本任务创建独立暂存目录。") from exc
+            self.stage, self.stage_identity = self._create_stage()
         stage = self._validate_stage()
         name = self.explicit_name
         if self.ready:
@@ -197,8 +251,24 @@ class Aria2OutputGuard:
             # be retried without re-downloading or importing any foreign file.
             return stage, name, False
         continuing = bool(self.manifest)
+        if native_checkpoint_name is not None and (not self.direct or not continuing):
+            raise Aria2TransferError("缺少本任务已核验暂存文件，停止续传。")
         if self.direct and continuing:
-            name = self._direct_checkpoint_name()
+            if native_checkpoint_name is not None:
+                # The native strong-validator transport separately rehashes
+                # all committed spans before issuing any further requests.
+                name = safe_output_basename(native_checkpoint_name)
+                if (not allow_direct_resume or len(self.manifest)!=1 or self.manifest[0][0]!=name or
+                        (self.explicit_name and name!=self.explicit_name)):
+                    raise Aria2TransferError("本地核验区间暂存与任务不一致，停止续传。")
+            elif allow_direct_resume:
+                name = self._direct_checkpoint_name()
+            else:
+                # A valid local checkpoint proves ownership, not that the
+                # remote entity remained identical. Without a trusted digest,
+                # restart in a new stage rather than mix two representations.
+                stage = self._restart_without_sha(stage)
+                continuing = False
         return stage, name, continuing
 
     def child_exited(self, code: int) -> None:

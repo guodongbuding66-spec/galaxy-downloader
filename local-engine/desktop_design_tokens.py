@@ -27,6 +27,16 @@ COLOR = MappingProxyType(
         "danger_contrast": "#2A1013",
         "secondary_hover": "#273244",
         "on_accent": "#FFFFFF",
+        # Accent fills for text controls differ from decorative/progress
+        # accents. Both normal and hover meet 4.5:1 with text_primary.
+        "button_primary": "#285BC1",
+        "button_primary_hover": "#3468C9",
+        "button_danger": "#49252C",
+        "button_danger_hover": "#5B2B33",
+        "button_danger_text": "#F2B1B7",
+        "button_disabled": "#1A2130",
+        "scroll_thumb": "#64758A",
+        "scroll_thumb_hover": "#8699AF",
     }
 )
 

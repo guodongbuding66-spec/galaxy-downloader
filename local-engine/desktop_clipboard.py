@@ -218,8 +218,66 @@ def _install_clipboard_controls(window, engine_module) -> None:
 
     row = ui.tk.Frame(panel, bg=ui.PANEL_2)
     row.pack(fill="x", pady=(8, 0))
+    # Use a theme-specific checkbox on the existing graphite panel,
+    # preserving its variable, command and native keyboard semantics.
+    from desktop_design_tokens import font, target_padding
+    from tkinter import font as tkfont
+    checkbox_font = font("body_sm")
+    line_height = int(tkfont.Font(master=row, font=checkbox_font).metrics("linespace"))
+    checkbox_style = "Galaxy.Clipboard.TCheckbutton"
+    style = ui.ttk.Style(row)
+    padding = target_padding(line_height, compact=True)
+    style.configure(checkbox_style, font=checkbox_font, background=ui.PANEL_2,
+                    foreground=ui.TEXT, indicatorcolor=ui.PANEL_3,
+                    lightcolor=ui.BORDER, darkcolor=ui.BORDER, bordercolor=ui.BORDER,
+                    padding=(8, padding))
+    style.map(checkbox_style, background=[("active", ui.PANEL_3)],
+              foreground=[("disabled", ui.SUBTLE)],
+              indicatorcolor=[("selected", ui.ACCENT), ("disabled", ui.PANEL_2)],
+              bordercolor=[("focus", ui.FOCUS)])
+    # Clam's built-in indicator paints a white rectangle even when its
+    # indicatorcolor lookup says otherwise. A small DPI-scaled image element
+    # makes the actual selected/unselected visual agree with the palette;
+    # the widget remains a native ttk.Checkbutton with its original command.
+    scale = max(1.0, float(row.tk.call("tk", "scaling")) / (96.0 / 72.0))
+    side = max(16, round(16 * scale))
+    edge = max(1, round(scale))
+    gap = max(5, round(5 * scale))
+
+    def indicator(selected: bool = False, disabled: bool = False):
+        icon = ui.tk.PhotoImage(master=row, width=side + gap, height=side)
+        border = ui.SUBTLE if not disabled else ui.BORDER
+        fill = ui.ACCENT if selected else ui.PANEL_3
+        icon.put(border, to=(0, 0, side, side))
+        icon.put(fill, to=(edge, edge, side - edge, side - edge))
+        if selected:
+            # Two short diagonal segments, rendered at device scale.
+            size = side - 2 * edge
+            points = ((0.18, 0.50), (0.41, 0.73), (0.83, 0.25))
+            for (x0, y0), (x1, y1) in zip(points, points[1:]):
+                for step in range(size + 1):
+                    t = step / size
+                    x = edge + round((x0 + (x1 - x0) * t) * size)
+                    y = edge + round((y0 + (y1 - y0) * t) * size)
+                    icon.put(ui.TEXT, to=(x, y, min(side, x + edge + 1), min(side, y + edge + 1)))
+        return icon
+
+    images = (indicator(), indicator(selected=True), indicator(disabled=True))
+    window._clipboard_indicator_images = images
+    element = "Galaxy.Clipboard.indicator"
+    if element not in style.element_names():
+        style.element_create(element, "image", images[0], ("disabled", images[2]),
+                             ("selected", images[1]), sticky="")
+    style.layout(checkbox_style, [
+        ("Checkbutton.padding", {"sticky": "nswe", "children": [
+            (element, {"side": "left", "sticky": ""}),
+            ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                ("Checkbutton.label", {"sticky": "nswe"})]}),
+        ]}),
+    ])
     check = ui.ttk.Checkbutton(
         row,
+        style=checkbox_style,
         text="监听剪贴板",
         variable=window._clipboard_monitor_var,
         command=lambda: _toggle_monitor(window, engine_module),

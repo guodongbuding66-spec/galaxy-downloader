@@ -1,26 +1,45 @@
 from __future__ import annotations
 
-import importlib.util
+import argparse
+import importlib
+import os
 import sys
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_ENGINE = ROOT / "local-engine"
 
 
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
+# Exercise the same import graph as the installed desktop entrypoint. The
+# previous alias-only import silently skipped built-in hooks when the sibling
+# Local Engine directory was absent from sys.path.
+sys.path.insert(0, str(LOCAL_ENGINE))
 
 
 def test_registry_order_and_identity(hooks) -> None:
+    from desktop_accessibility import close_dialog_from_escape, _focus_dialog_on_map, _focus_dialog_on_activation
+
     class FakeWindow:
-        pass
+        def __init__(self) -> None:
+            self.class_bindings: dict[tuple[str, str], list[object]] = {}
+
+        def bind_class(self, class_name, sequence, callback, add=None) -> str:
+            # Model Tk's additive class binding behavior, not a no-op: a
+            # regression in binding scope, callback or dedup is observable.
+            key = (class_name, sequence)
+            if add == "+":
+                self.class_bindings.setdefault(key, []).append(callback)
+            else:
+                self.class_bindings[key] = [callback]
+            return f"fake-binding-{class_name}-{sequence}"
+
+        def bind_all(self, sequence, callback, add=None):
+            return self.bind_class("all", sequence, callback, add)
+
+        def winfo_toplevel(self):
+            return self
 
     calls: list[str] = []
 
@@ -39,9 +58,36 @@ def test_registry_order_and_identity(hooks) -> None:
     hooks.register_after_build_ui_hook(FakeWindow, "middle", middle, order=120)
 
     window = FakeWindow()
-    hooks.run_after_build_ui_hooks(window)
-    assert calls == ["first", "middle", "last"], calls
-    assert hooks.registered_after_build_ui_hooks(FakeWindow) == ("first", "middle", "last")
+    with patch.dict(os.environ, {"GALAXY_REDUCE_MOTION": "1"}):
+        hooks.run_after_build_ui_hooks(window)
+        assert calls == ["first", "middle", "last"], calls
+        assert hooks.registered_after_build_ui_hooks(FakeWindow) == (
+            "desktop-accessibility", "media-cleanup-batch-ui", "first", "middle", "last"
+        )
+        assert hooks.registered_before_close_hooks(FakeWindow) == ("media-cleanup-batch-ui",)
+        assert window._galaxy_accessibility_installed is True
+        assert window._galaxy_reduced_motion is True
+        assert window.class_bindings == {
+            ("all", "<Escape>"): [close_dialog_from_escape],
+            ("Toplevel", "<Map>"): [_focus_dialog_on_map],
+            ("all", "<FocusIn>"): [_focus_dialog_on_activation],
+        }
+        hooks.run_after_build_ui_hooks(window)
+        assert calls == ["first", "middle", "last"] * 2
+        assert window.class_bindings == {
+            ("all", "<Escape>"): [close_dialog_from_escape],
+            ("Toplevel", "<Map>"): [_focus_dialog_on_map],
+            ("all", "<FocusIn>"): [_focus_dialog_on_activation],
+        }, "rebuilding the UI must not add duplicate global bindings"
+
+    # Execute the real installed handlers for a non-dialog window. Neither
+    # handler may treat the root itself as a popup or attempt to close it.
+    event = SimpleNamespace(widget=window)
+    assert window.class_bindings[("all","<Escape>")][0](event) is None
+    assert window.class_bindings[("Toplevel","<Map>")][0](event) is None
+    assert window.class_bindings[("all","<FocusIn>")][0](event) is None
+    hooks.run_before_close_hooks(window)
+    assert not getattr(window, "_galaxy_before_close_errors", ())
 
     def replacement(_window) -> None:
         pass
@@ -219,8 +265,69 @@ def test_single_desktop_method_owner() -> None:
     assert "register_job_lines_hook" in texts["recovery_display.py"]
 
 
+def test_native_hook_bindings(hooks) -> None:
+    """Optional native check of the installed dialog hook bindings."""
+    import tkinter as tk
+
+    class NativeWindow(tk.Tk):
+        pass
+
+    root = NativeWindow()
+    root.geometry("460x240")
+    root.update()
+    closed: list[str] = []
+    try:
+        hooks.run_after_build_ui_hooks(root)
+        escape_binding = root.bind_all("<Escape>")
+        map_binding = root.bind_class("Toplevel", "<Map>")
+        focus_binding = root.bind_all("<FocusIn>")
+        assert escape_binding and map_binding and focus_binding
+        assert not root.bind_class("Toplevel", "<Escape>")
+        hooks.run_after_build_ui_hooks(root)
+        assert root.bind_all("<Escape>") == escape_binding
+        assert root.bind_class("Toplevel", "<Map>") == map_binding
+        assert root.bind_all("<FocusIn>") == focus_binding
+
+        dialog = tk.Toplevel(root)
+        dialog.geometry("300x160")
+        disabled = tk.Entry(dialog, state="disabled")
+        disabled.pack()
+        first = tk.Entry(dialog)
+        first.pack()
+        second = tk.Button(dialog, text="Close")
+        second.pack()
+
+        def close():
+            closed.append("wm-delete")
+            dialog.destroy()
+        dialog.protocol("WM_DELETE_WINDOW", close)
+        root.update()
+        # Activate the Toplevel under Xvfb; initial focus is assigned only
+        # after this dialog is the active keyboard target.
+        dialog.focus_force()
+        root.update()
+        assert root.focus_get() == first, root.focus_get()
+
+        # Deliver to the actual focused descendant, not the Toplevel.
+        dialog._galaxy_escape_disabled = True
+        first.event_generate("<Escape>")
+        root.update()
+        assert dialog.winfo_exists() and not closed
+        dialog._galaxy_escape_disabled = False
+        first.event_generate("<Escape>")
+        root.update()
+        assert not dialog.winfo_exists() and closed == ["wm-delete"]
+        assert root.winfo_exists()
+        print("Actual Tk activation focus, child Escape opt-out and WM_DELETE cleanup passed")
+    finally:
+        root.destroy()
+
+
 def main() -> None:
-    hooks = load_module("galaxy_desktop_hooks_test", LOCAL_ENGINE / "desktop_hooks.py")
+    parser = argparse.ArgumentParser(description="Canonical desktop hook architecture and optional native Tk accessibility gate")
+    parser.add_argument("--native-hook-bindings", action="store_true", help="also check actual Tk focus and child Escape (display required)")
+    args = parser.parse_args()
+    hooks = importlib.import_module("desktop_hooks")
     test_registry_order_and_identity(hooks)
     test_queue_registry_is_separate(hooks)
     test_queue_row_registry(hooks)
@@ -228,6 +335,8 @@ def main() -> None:
     test_presenter_registry(hooks)
     test_history_button_registry(hooks)
     test_single_desktop_method_owner()
+    if args.native_hook_bindings:
+        test_native_hook_bindings(hooks)
     print("Local Engine desktop hook architecture tests passed")
 
 

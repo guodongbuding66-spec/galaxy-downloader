@@ -63,8 +63,8 @@ def run() -> None:
     for required in (
         "providerTests: {}",
         "data-ai-provider-test",
-        "Testing…",
-        "Connected ·",
+        "测试中…",
+        "已连接 ·",
         "/v1/ai/providers/",
         "/test",
         "REQUEST_FAILED",
@@ -72,7 +72,7 @@ def run() -> None:
     ):
         assert required in ui_source
     assert "test.success ? 'success' : 'failed'" in ui_source
-    assert "result.code || 'Failed'" in ui_source
+    assert "result.code || '失败'" in ui_source
     assert "apiKey" not in ui_source
 
 

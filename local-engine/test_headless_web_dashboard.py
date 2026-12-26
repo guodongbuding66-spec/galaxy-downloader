@@ -93,6 +93,9 @@ class HeadlessWebDashboardTest(unittest.TestCase):
         self.assertIn(b"/dashboard/learning-attachments.js", body)
         self.assertIn(b"/dashboard/workbench-v18.css", body)
         self.assertIn(b"/dashboard/workbench-v18.js", body)
+        # Attribute ordering must not cause duplicated feature setup/observers.
+        for asset in (b"/dashboard/gallery-dl.css", b"/dashboard/gallery-dl.js", b"/dashboard/learning-notes.js"):
+            self.assertEqual(body.count(asset), 1, asset)
 
         for asset, content_type in (
             ("/dashboard/workbench-v18.css", "text/css"),
@@ -246,8 +249,8 @@ class HeadlessWebDashboardTest(unittest.TestCase):
         self.assertIn(b"/v1/settings", script)
         self.assertIn(b"/dashboard/settings.css", script)
         self.assertIn(b"dataset.settingsView = 'settings'", script)
-        self.assertIn(b"Read-only", script)
-        self.assertIn(b"environment variables or CLI", script)
+        self.assertIn("只读配置".encode(), script)
+        self.assertIn("通过环境变量或命令行修改配置后重启本地服务".encode(), script)
         self.assertNotIn(b"localStorage", script)
         self.assertNotIn(b"method: 'POST'", script)
         self.assertNotIn(b"/v1/settings/", script)

@@ -472,7 +472,7 @@ def install_history_policy(engine_module):
             state = str(snapshot.get("state") or "").lower()
             if state not in _TERMINAL_STATES:
                 return
-            last_path = getattr(window, "last_path", None) if state == "completed" else None
+            last_path = getattr(window, "last_path", None) if state == "completed" or snapshot.get("outputOutcome") == "partial" else None
             append_history(
                 engine_module,
                 _history_record(engine_module, job, snapshot, last_path, time.monotonic() - started),

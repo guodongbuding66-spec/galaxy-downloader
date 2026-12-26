@@ -19,7 +19,7 @@ _BROWSER_LABELS = {
     "Brave": "brave",
 }
 _BROWSER_BY_KEY = {value: label for label, value in _BROWSER_LABELS.items()}
-_AUTO_PROFILE_LABEL = "Auto match"
+_AUTO_PROFILE_LABEL = "自动匹配"
 
 
 @dataclass(frozen=True)
@@ -566,7 +566,7 @@ def _build_quick_panel(window, engine_module) -> None:
     ).pack(side="left")
     ui._label(
         options,
-        "Auto match 按 URL Pattern；手动 Profile 优先。浏览器 Cookie 仍只在主动选择后读取。",
+        "自动按网址规则匹配；手动选择的方案优先。仅主动选择登录环境时才读取浏览器 Cookie。",
         size=7,
         color=ui.SUBTLE,
         bg=ui.PANEL_2,

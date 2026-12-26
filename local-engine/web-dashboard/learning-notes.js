@@ -164,7 +164,10 @@
 
   function updateTimestampPreview() {
     const node = $('learningNoteTimestamp')
-    if (node) node.textContent = `At ${formatTime(activeSeconds())}`
+    const text = `At ${formatTime(activeSeconds())}`
+    // This node is inside the observed detail panel. Writing the unchanged
+    // text emits another child-list mutation and can starve DOMContentLoaded.
+    if (node && node.textContent !== text) node.textContent = text
   }
 
   function syncControls() {

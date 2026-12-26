@@ -87,13 +87,21 @@ def _show_ai_tasks(window, engine_module) -> None:
     dialog = tk.Toplevel(window)
     window._ai_tasks_window = dialog
     dialog.title("AI Queue & History · Galaxy Local Engine")
-    dialog.geometry("1120x800")
-    dialog.minsize(960, 680)
+    width = min(1120, max(1, dialog.winfo_screenwidth() - 32))
+    height = min(800, max(1, dialog.winfo_screenheight() - 48))
+    dialog.geometry(f"{width}x{height}+{(dialog.winfo_screenwidth() - width) // 2}"
+                    f"+{(dialog.winfo_screenheight() - height) // 2}")
+    dialog.minsize(min(960, width), min(680, height))
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
-    shell.pack(fill="both", expand=True)
+    # Queue and History (including the result detail) need their natural
+    # heights. On shorter windows the former fixed shell clipped the lower
+    # history pane rather than offering a way to reach it.
+    from desktop_native_v17 import _scroll_surface
+    surface, shell = _scroll_surface(dialog, bg=ui.BG, padding=18)
+    shell.configure(padx=20, pady=18)
+    surface.pack(fill="both", expand=True)
     ui._label(shell, "AI Queue & History", size="title", weight="bold", bg=ui.BG).pack(anchor="w")
     ui._label(
         shell,
@@ -128,44 +136,63 @@ def _show_ai_tasks(window, engine_module) -> None:
     label_var = tk.StringVar()
     extra_var = tk.StringVar()
 
-    provider_box = ttk.Combobox(composer, textvariable=provider_var, state="readonly", width=24, style="Galaxy.TCombobox")
-    prompt_box = ttk.Combobox(composer, textvariable=prompt_var, state="readonly", width=24, style="Galaxy.TCombobox")
+    field_grid = tk.Frame(composer, bg=ui.PANEL)
+    field_grid.grid(row=1, column=0, columnspan=8, sticky="ew", pady=(10, 0))
+    provider_box = ttk.Combobox(field_grid, textvariable=provider_var, state="readonly", width=24, style="Galaxy.TCombobox")
+    prompt_box = ttk.Combobox(field_grid, textvariable=prompt_var, state="readonly", width=24, style="Galaxy.TCombobox")
     mode_box = ttk.Combobox(
-        composer,
+        field_grid,
         textvariable=mode_var,
         values=tuple(_MODE_LABELS),
         state="readonly",
         width=14,
         style="Galaxy.TCombobox",
     )
+    label_entry = ui._entry(field_grid, label_var, 28)
+    form_fields = [
+        (ui._label(field_grid, label, size="body_sm", color=ui.MUTED), widget)
+        for label, widget in (("Provider", provider_box), ("Prompt", prompt_box),
+                              ("Mode", mode_box), ("Label", label_entry))
+    ]
+    field_columns = 0
+
+    def reflow_fields(event=None) -> None:
+        nonlocal field_columns
+        available = event.width if event is not None else 100000
+        scale = float(dialog.tk.call("tk", "scaling")) / 1.333
+        widths = [max(label.winfo_reqwidth(), widget.winfo_reqwidth()) + 10
+                  for label, widget in form_fields]
+        # Keep the original four-across layout where it fits; use two or
+        # one columns when font scaling would crop the selection fields.
+        four = max(sum(widths), int(840 * scale))
+        two = max(max(widths[0], widths[2]) + max(widths[1], widths[3]), int(420 * scale))
+        columns = 4 if available >= four else 2 if available >= two else 1
+        if columns == field_columns:
+            return
+        field_columns = columns
+        for column in range(4):
+            field_grid.grid_columnconfigure(column, weight=1 if column < columns else 0)
+        for index, (label, widget) in enumerate(form_fields):
+            row, column = divmod(index, columns)
+            padding = (0, 10) if column < columns - 1 else (0, 0)
+            label.grid(row=row * 2, column=column, sticky="w", pady=(8 if row else 0, 0), padx=padding)
+            widget.grid(row=row * 2 + 1, column=column, sticky="ew", padx=padding, pady=(4, 0))
+
+    for column in range(8):
+        composer.grid_columnconfigure(column, weight=1)
+    reflow_fields()
+    field_grid.bind("<Configure>", reflow_fields, add="+")
+
+    source_row = tk.Frame(composer, bg=ui.PANEL)
+    source_row.grid(row=3, column=0, columnspan=8, sticky="ew", pady=(10, 0))
+    ui._label(source_row, "Transcript media", size="body_sm", color=ui.MUTED).pack(side="left")
     transcript_box = ttk.Combobox(
-        composer,
+        source_row,
         textvariable=transcript_var,
         state="readonly",
         width=42,
         style="Galaxy.TCombobox",
     )
-    label_entry = ui._entry(composer, label_var, 28)
-    extra_entry = ui._entry(composer, extra_var, 42)
-
-    for column, (label, widget) in enumerate(
-        (
-            ("Provider", provider_box),
-            ("Prompt", prompt_box),
-            ("Mode", mode_box),
-            ("Label", label_entry),
-        )
-    ):
-        ui._label(composer, label, size="body_sm", color=ui.MUTED).grid(
-            row=1, column=column * 2, sticky="w", pady=(10, 0)
-        )
-        widget.grid(row=2, column=column * 2, columnspan=2, sticky="ew", padx=(0, 10), pady=(4, 0))
-        composer.grid_columnconfigure(column * 2, weight=1)
-        composer.grid_columnconfigure(column * 2 + 1, weight=1)
-
-    source_row = tk.Frame(composer, bg=ui.PANEL)
-    source_row.grid(row=3, column=0, columnspan=8, sticky="ew", pady=(10, 0))
-    ui._label(source_row, "Transcript media", size="body_sm", color=ui.MUTED).pack(side="left")
     transcript_box.pack(side="left", fill="x", expand=True, padx=(8, 0))
 
     text_row = tk.Frame(composer, bg=ui.PANEL)
@@ -194,8 +221,30 @@ def _show_ai_tasks(window, engine_module) -> None:
 
     option_row = tk.Frame(composer, bg=ui.PANEL)
     option_row.grid(row=5, column=0, columnspan=8, sticky="ew", pady=(10, 0))
-    ui._label(option_row, "Extra instruction", size="body_sm", color=ui.MUTED).pack(side="left")
+    extra_group = tk.Frame(option_row, bg=ui.PANEL)
+    extra_label = ui._label(extra_group, "Extra instruction", size="body_sm", color=ui.MUTED)
+    extra_label.pack(side="left")
+    extra_entry = ui._entry(extra_group, extra_var, 42)
     extra_entry.pack(side="left", fill="x", expand=True, padx=(8, 12))
+    action_group = tk.Frame(option_row, bg=ui.PANEL)
+    option_row.grid_columnconfigure(0, weight=1)
+    option_layout_stacked = None
+
+    def reflow_options(event=None) -> None:
+        nonlocal option_layout_stacked
+        available = event.width if event is not None else 100000
+        scale = float(dialog.tk.call("tk", "scaling")) / 1.333
+        # Reserve the action buttons' real requested width before assigning
+        # remaining space to the expandable extra-instruction field.
+        minimum = extra_label.winfo_reqwidth() + int(180 * scale) + 20 + action_group.winfo_reqwidth()
+        stacked = available < minimum
+        if stacked == option_layout_stacked:
+            return
+        option_layout_stacked = stacked
+        extra_group.grid(row=0, column=0, columnspan=2 if stacked else 1, sticky="ew")
+        action_group.grid(row=1 if stacked else 0, column=0 if stacked else 1,
+                          columnspan=2 if stacked else 1, sticky="e",
+                          pady=(8, 0) if stacked else (0, 0))
 
     submit_button: ui.ActionButton | None = None
 
@@ -366,8 +415,33 @@ def _show_ai_tasks(window, engine_module) -> None:
     transcript_ids: dict[str, str] = {}
     queue_rows: dict[str, dict[str, Any]] = {}
     history_rows: dict[str, dict[str, Any]] = {}
-    refresh_state = {"busy": False, "closed": False, "generation": 0}
+    refresh_state = {"busy": False, "closed": False, "generation": 0, "after_id": None}
     input_state = {"busy": False}
+
+    def post_ui(callback) -> None:
+        # A task/service can outlive this dialog. Do not register worker
+        # completions on a Toplevel that may have already been destroyed.
+        if refresh_state["closed"]:
+            return
+
+        def finish_if_open() -> None:
+            if not refresh_state["closed"] and _window_exists(dialog):
+                callback()
+
+        try:
+            window.after(0, finish_if_open)
+        except (RuntimeError, tk.TclError):
+            # The entire application may be closing while a worker returns.
+            return
+
+    def cancel_pending_refresh() -> None:
+        after_id = refresh_state["after_id"]
+        refresh_state["after_id"] = None
+        if after_id is not None:
+            try:
+                dialog.after_cancel(after_id)
+            except tk.TclError:
+                pass
 
     def set_detail(value: str) -> None:
         detail.configure(state="normal")
@@ -400,6 +474,7 @@ def _show_ai_tasks(window, engine_module) -> None:
         if input_state["busy"]:
             return
         input_state["busy"] = True
+        sync_submit()
         status_var.set("正在刷新 Provider、Prompt 与 Transcript…")
 
         def worker() -> None:
@@ -471,11 +546,13 @@ def _show_ai_tasks(window, engine_module) -> None:
                     )
                 sync_submit()
 
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def submit_task() -> None:
+        if input_state["busy"]:
+            return
         provider_id = provider_ids.get(provider_var.get(), "")
         prompt_id = prompt_ids.get(prompt_var.get(), "")
         mode = _MODE_LABELS.get(mode_var.get(), "text")
@@ -539,12 +616,12 @@ def _show_ai_tasks(window, engine_module) -> None:
                 sync_submit()
                 refresh_async(force=True)
 
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
     submit_button = ui.ActionButton(
-        option_row,
+        action_group,
         text="Add to Queue",
         command=submit_task,
         kind="primary",
@@ -553,12 +630,14 @@ def _show_ai_tasks(window, engine_module) -> None:
     submit_button.pack(side="right")
     submit_button.state(["disabled"])
     ui.ActionButton(
-        option_row,
+        action_group,
         text="Refresh Sources",
         command=load_inputs,
         kind="ghost",
         compact=True,
     ).pack(side="right", padx=(0, 7))
+    reflow_options()
+    option_row.bind("<Configure>", reflow_options, add="+")
 
     def queue_selection(_event=None) -> None:
         selection = queue_tree.selection()
@@ -592,7 +671,7 @@ def _show_ai_tasks(window, engine_module) -> None:
                     status_var.set(f"取消请求：{result.get('code') or result.get('state') or 'done'}")
                 refresh_async(force=True)
 
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -600,10 +679,11 @@ def _show_ai_tasks(window, engine_module) -> None:
         selection = history_tree.selection()
         run_id = selection[0] if selection else ""
         delete_button.state(["!disabled"] if run_id else ["disabled"])
+        # Invalidate in-flight details on deselection as well as reselection.
+        generation = refresh_state["generation"] = refresh_state["generation"] + 1
         if not run_id:
             set_detail("")
             return
-        generation = refresh_state["generation"] = refresh_state["generation"] + 1
 
         def worker() -> None:
             try:
@@ -628,7 +708,7 @@ def _show_ai_tasks(window, engine_module) -> None:
                 else:
                     lines.extend(("", "No result text recorded."))
                 set_detail("\n".join(lines))
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -657,7 +737,7 @@ def _show_ai_tasks(window, engine_module) -> None:
                 set_detail("")
                 status_var.set("History 已删除。" if deleted else f"删除失败：{error or '记录不存在'}")
                 refresh_async(force=True)
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -682,7 +762,7 @@ def _show_ai_tasks(window, engine_module) -> None:
                 set_detail("")
                 status_var.set(f"已清空 {count} 条 AI History。" if not error else f"清空失败：{error}")
                 refresh_async(force=True)
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -752,6 +832,7 @@ def _show_ai_tasks(window, engine_module) -> None:
             return
         if refresh_state["busy"]:
             return
+        cancel_pending_refresh()
         refresh_state["busy"] = True
 
         def worker() -> None:
@@ -771,9 +852,9 @@ def _show_ai_tasks(window, engine_module) -> None:
                     status_var.set(f"Queue / History 刷新失败：{error}")
                 else:
                     render_snapshot(snapshot, history)
-                dialog.after(900, refresh_async)
+                refresh_state["after_id"] = dialog.after(900, refresh_async)
 
-            dialog.after(0, finish)
+            post_ui(finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -788,6 +869,7 @@ def _show_ai_tasks(window, engine_module) -> None:
     def close() -> None:
         refresh_state["closed"] = True
         refresh_state["generation"] += 1
+        cancel_pending_refresh()
         window._ai_tasks_window = None
         dialog.destroy()
 

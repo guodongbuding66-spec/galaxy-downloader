@@ -6,6 +6,7 @@ import webbrowser
 from tkinter import messagebox, ttk
 from typing import Any, Callable
 
+from desktop_design_tokens import COLOR
 from desktop_design_tokens import LAYOUT
 from desktop_hooks import run_after_build_ui_hooks, run_queue_row_hooks, run_queue_tick_hooks
 from media_policy import aria2c_available, load_preferences, save_preferences
@@ -55,12 +56,13 @@ class ActionButton(tk.Button):
         compact: bool = False,
     ) -> None:
         palette = {
-            "primary": (ACCENT, TEXT, ACCENT_HOVER),
-            "danger": (DANGER, "#180408", DANGER_HOVER),
-            "secondary": (PANEL_3, TEXT, "#233352"),
+            "primary": (COLOR["button_primary"], TEXT, COLOR["button_primary_hover"]),
+            "danger": (COLOR["button_danger"], COLOR["button_danger_text"], COLOR["button_danger_hover"]),
+            "secondary": (PANEL_3, TEXT, COLOR["secondary_hover"]),
             "ghost": (PANEL, MUTED, PANEL_2),
         }
         self._base, foreground, self._hover = palette[kind]
+        self._kind = kind
         kwargs: dict[str, Any] = {
             "text": text,
             "command": command,
@@ -88,14 +90,19 @@ class ActionButton(tk.Button):
             self.configure(bg=self._hover)
 
     def _on_leave(self, _event=None) -> None:
-        self.configure(bg=self._base)
+        self.configure(bg=COLOR["button_disabled"] if str(self["state"]) == "disabled" else self._base)
 
     def state(self, spec: list[str] | tuple[str, ...]) -> tuple[str, ...]:
         values = set(spec)
-        if "disabled" in values:
-            self.configure(state="disabled", cursor="arrow")
-        if "!disabled" in values:
-            self.configure(state="normal", cursor="hand2")
+        disabled = str(self["state"]) == "disabled"
+        if "disabled" in values and not disabled:
+            self.configure(state="disabled", cursor="arrow", bg=COLOR["button_disabled"],
+                           activebackground=COLOR["button_disabled"], relief="flat",
+                           highlightbackground=COLOR["button_disabled"])
+        if "!disabled" in values and disabled:
+            outline = getattr(self, "_outline", self._base)
+            self.configure(state="normal", cursor="hand2", bg=self._base,
+                           activebackground=self._hover, highlightbackground=outline)
         return ("disabled",) if str(self["state"]) == "disabled" else ()
 
 
@@ -318,12 +325,14 @@ def install_desktop_ui(engine_module):
         queue_badge.pack(side="right")
         _label(queue_badge, variable=window._queue_summary_var, size=7, weight="bold", color=CYAN, bg=PANEL_2).pack()
 
-        _label(main, variable=window.status_var, size=16, weight="bold").pack(
+        window._galaxy_status_display_var = tk.StringVar(value="就绪")
+        window._galaxy_detail_display_var = tk.StringVar(value="等待下载任务")
+        _label(main, variable=window._galaxy_status_display_var, size=16, weight="bold").pack(
             anchor="w", pady=(LAYOUT["inline"], LAYOUT["none"])
         )
         detail = _label(
             main,
-            variable=window.detail_var,
+            variable=window._galaxy_detail_display_var,
             size=9,
             color=MUTED,
             justify="left",
@@ -334,12 +343,13 @@ def install_desktop_ui(engine_module):
 
         progress = tk.Frame(main, bg=PANEL)
         progress.pack(fill="x")
-        ttk.Progressbar(
+        window._galaxy_progress_bar = ttk.Progressbar(
             progress,
             variable=window.percent_var,
             maximum=100,
             style="Galaxy.Horizontal.TProgressbar",
-        ).pack(fill="x")
+        )
+        window._galaxy_progress_bar.pack(fill="x")
         window._percent_text_var = tk.StringVar(value="0%")
         _label(progress, variable=window._percent_text_var, size=8, weight="bold", color=MUTED).pack(
             anchor="e", pady=(LAYOUT["micro"], LAYOUT["none"])
@@ -347,7 +357,7 @@ def install_desktop_ui(engine_module):
 
         stats = tk.Frame(main, bg=PANEL)
         stats.pack(fill="x", pady=(LAYOUT["content"], LAYOUT["none"]))
-        metrics = (("速度", window.speed_var), ("剩余时间", window.eta_var), ("已下载", window.size_var))
+        metrics = (("速度", window.speed_var), ("剩余时间", window.eta_var), ("当前文件已下载", window.size_var))
         for index, (title, variable) in enumerate(metrics):
             stats.grid_columnconfigure(index, weight=1)
             cell = _metric(stats, title, variable)
@@ -470,7 +480,67 @@ def install_desktop_ui(engine_module):
 
     def ui_tick(window) -> None:
         try:
-            window._percent_text_var.set(f"{max(0, min(100, round(window.percent_var.get())))}%")
+            with window._state_lock:
+                status = dict(window._bridge_snapshot)
+            state = status.get("state")
+            title = str(status.get("status") or "")
+            detail = str(status.get("detail") or "")
+            display_title = {
+                "ready": "就绪", "starting": "正在准备", "downloading": "正在下载",
+                "processing": "正在处理", "completed": "下载完成", "pausing": "正在暂停",
+                "paused": "已暂停", "cancelling": "正在取消", "cancelled": "已取消",
+                "failed": "下载失败",
+            }.get(state, title)
+            if title in {"No output produced", "Archive skipped", "Partial output"}:
+                display_title = {"No output produced": "未生成最终文件", "Archive skipped": "归档跳过", "Partial output": "部分完成"}[title]
+                display_detail = detail
+            elif title == "Download finished":
+                display_detail = "当前文件或轨道已下载；等待其他文件及最终处理。"
+            elif state == "processing":
+                display_detail = (
+                    "正在合并视频与音频；最终文件尚未完成。"
+                    if "Merger" in detail else "正在处理并保存最终文件；完成后即可打开。"
+                )
+            elif title == "Completed":
+                display_detail = detail if detail.startswith("已确认") else "已将确认的媒体文件保存至下载目录。"
+            elif title == "Cancelled":
+                display_detail = "本次下载已取消。"
+            elif title == "Ready" and detail == "Waiting for a download job":
+                display_detail = "等待下载任务"
+            else:
+                display_detail = detail
+            window._galaxy_status_display_var.set(display_title)
+            window._galaxy_detail_display_var.set(display_detail)
+            determinate = status.get("progressDeterminate", True)
+            scope = status.get("progressScope", "job")
+            percent = max(0, min(100, round(status.get("progress", 0))))
+            if state == "completed":
+                label = "100%"
+            elif state == "processing":
+                label = "处理中 · 进度未知"
+            elif state == "paused":
+                label = "已暂停"
+            elif state in {"failed", "cancelled"}:
+                label = "部分完成" if status.get("outputOutcome") == "partial" else "未完成"
+            elif state in {"pausing", "cancelling"}:
+                label = "正在停止"
+            elif state == "downloading":
+                label = f"当前文件 / 轨道 · {percent}%" if determinate and scope == "file" else "下载中 · 总量未知"
+            elif state == "ready":
+                label = "0%"
+            else:
+                label = "正在准备"
+            window._percent_text_var.set(label)
+            bar = getattr(window, "_galaxy_progress_bar", None)
+            indeterminate = bool(status.get("busy")) and not determinate and state not in {"failed", "cancelled", "paused"}
+            if bar is not None and indeterminate != getattr(window, "_galaxy_progress_indeterminate", False):
+                if indeterminate:
+                    bar.configure(variable="", mode="indeterminate")
+                    bar.start(80)
+                else:
+                    bar.stop()
+                    bar.configure(mode="determinate", variable=window.percent_var)
+                window._galaxy_progress_indeterminate = indeterminate
         except Exception:
             pass
         try:
@@ -517,20 +587,18 @@ def _render_queue(window, pending: list[Any]) -> None:
     if not pending:
         empty = tk.Frame(
             panel,
-            bg=PANEL_2,
-            padx=LAYOUT["content"],
-            pady=LAYOUT["section"],
-            highlightthickness=1,
-            highlightbackground=BORDER_SOFT,
+            bg=PANEL,
+            padx=LAYOUT["micro"],
+            pady=LAYOUT["inline"],
         )
         empty.pack(fill="x")
-        _label(empty, "队列为空", size=9, weight="bold", bg=PANEL_2).pack(anchor="w")
+        _label(empty, "暂无等待任务", size=9, weight="bold", bg=PANEL).pack(anchor="w")
         _label(
             empty,
-            "网页忙碌时继续提交即可排队，无需启动第二个 Engine。",
+            "提交新任务后自动排队。",
             size=8,
             color=MUTED,
-            bg=PANEL_2,
+            bg=PANEL,
             wraplength=245,
             justify="left",
         ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))

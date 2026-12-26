@@ -38,6 +38,7 @@
     document.head.appendChild(link)
   }
 
+  // Read-only settings: change values through environment variables or CLI.
   function injectShell() {
     const nav = document.querySelector('.sidebar nav')
     const main = document.querySelector('.main')
@@ -47,47 +48,42 @@
     button.className = 'nav-item'
     button.type = 'button'
     button.dataset.settingsView = 'settings'
-    button.textContent = 'Settings'
+    button.textContent = '设置'
+    button.setAttribute('aria-label','设置')
     nav.appendChild(button)
 
     const section = document.createElement('section')
     section.id = 'settingsView'
     section.className = 'view is-hidden settings-view'
     section.innerHTML = `
-      <div class="metrics" aria-label="Runtime settings summary">
-        <article class="metric"><span>Binding</span><strong id="settingsBinding">—</strong><small>runtime mode</small></article>
-        <article class="metric"><span>Remote</span><strong id="settingsRemote">—</strong><small>network access</small></article>
-        <article class="metric"><span>Auth</span><strong id="settingsAuth">—</strong><small id="settingsAuthDetail">checking</small></article>
-        <article class="metric"><span>Queue</span><strong id="settingsQueue">—</strong><small>capacity</small></article>
-        <article class="metric"><span>Features</span><strong id="settingsFeatureCount">—</strong><small>available modules</small></article>
-      </div>
-
       <div class="settings-grid">
-        <section class="panel settings-runtime-panel">
-          <div class="panel-header"><div><h2>Runtime & Security</h2><p>Safe runtime state from the read-only Headless Settings contract.</p></div><div class="toolbar"><button class="button secondary" id="settingsRefreshButton" type="button">Refresh</button><button class="button secondary" id="settingsCredentialsButton" type="button">Credentials</button></div></div>
+        <section class="panel settings-runtime-panel" aria-labelledby="settingsRuntimeHeading">
+          <div class="panel-header"><div><h2 id="settingsRuntimeHeading">连接与安全</h2><p>当前本地引擎报告的只读运行状态。</p></div><div class="toolbar"><button class="button secondary" id="settingsRefreshButton" type="button">刷新状态</button><button class="button secondary" id="settingsCredentialsButton" type="button">连接设置</button></div></div>
+          <div class="settings-security-note" id="settingsSecurityNote" role="status">正在读取安全状态…</div>
           <dl class="settings-facts" id="settingsFacts">
-            <div><dt>Binding mode</dt><dd id="settingsFactBinding">—</dd></div>
-            <div><dt>Remote access</dt><dd id="settingsFactRemote">—</dd></div>
-            <div><dt>Authentication</dt><dd id="settingsFactAuth">—</dd></div>
-            <div><dt>Bearer configured</dt><dd id="settingsFactConfigured">—</dd></div>
-            <div><dt>Bearer required</dt><dd id="settingsFactRequired">—</dd></div>
-            <div><dt>Queue capacity</dt><dd id="settingsFactQueue">—</dd></div>
+            <div><dt>绑定范围</dt><dd id="settingsFactBinding">—</dd></div>
+            <div><dt>远程访问</dt><dd id="settingsFactRemote">—</dd></div>
+            <div><dt>认证方式</dt><dd id="settingsFactAuth">—</dd></div>
+            <div><dt>令牌已配置</dt><dd id="settingsFactConfigured">—</dd></div>
+            <div><dt>令牌必需</dt><dd id="settingsFactRequired">—</dd></div>
+            <div><dt>队列容量</dt><dd id="settingsFactQueue">—</dd></div>
           </dl>
-          <div class="settings-security-note" id="settingsSecurityNote" role="status">Loading runtime security state…</div>
         </section>
-
-        <section class="panel settings-features-panel">
-          <div class="panel-header"><div><h2>Features</h2><p id="settingsFeaturesMeta">Loading module availability…</p></div></div>
-          <div id="settingsFeatureList" class="settings-feature-list"><div class="empty">Loading…</div></div>
+        <section class="panel settings-features-panel" aria-labelledby="settingsFeaturesHeading">
+          <div class="panel-header"><div><h2 id="settingsFeaturesHeading">可用模块</h2><p id="settingsFeaturesMeta">正在读取模块状态…</p></div></div>
+          <div id="settingsFeatureList" class="settings-feature-list"><div class="empty">正在加载…</div></div>
         </section>
       </div>
-
-      <section class="panel section-gap settings-config-panel">
-        <div class="panel-header"><div><h2>Configuration</h2><p id="settingsConfigMeta">Runtime configuration is intentionally read-only in the Web Dashboard.</p></div></div>
-        <div class="settings-readonly-banner"><strong>Read-only</strong><span>Change these settings through environment variables or CLI, then restart the Headless service. Current values are intentionally not returned to the browser.</span></div>
-        <div class="settings-config-head"><span>Variable</span><span>Classification</span><span>Apply</span></div>
-        <div id="settingsEnvironmentList" class="settings-env-list"><div class="empty">Loading configuration metadata…</div></div>
-      </section>`
+      <details class="panel settings-config-panel" id="settingsDiagnostics">
+        <summary class="settings-diagnostics-summary"><span><strong>配置方式与诊断</strong><small>环境变量、模块标识和只读配置说明</small></span></summary>
+        <div class="settings-diagnostics-body">
+          <p id="settingsConfigMeta">正在读取配置模式…</p>
+          <div class="settings-readonly-banner"><strong>只读配置</strong><span>通过环境变量或命令行修改配置后重启本地服务；当前敏感配置值不会返回浏览器。</span></div>
+          <div class="settings-config-head"><span>环境变量</span><span>分类</span><span>生效方式</span></div>
+          <div id="settingsEnvironmentList" class="settings-env-list"><div class="empty">正在加载配置元数据…</div></div>
+          <h3 class="settings-diagnostic-title">模块标识（技术诊断）</h3><div id="settingsModuleIds" class="settings-env-list"></div>
+        </div>
+      </details>`
     main.appendChild(section)
   }
 
@@ -105,7 +101,7 @@
     hideOtherViews()
     $('settingsView').classList.remove('is-hidden')
     document.querySelector('[data-settings-view="settings"]')?.classList.add('is-active')
-    $('viewTitle').textContent = 'Settings'
+    $('viewTitle').textContent = '设置'
     loadSettings()
   }
 
@@ -116,19 +112,7 @@
 
   function humanFeature(name) {
     const labels = {
-      ai: 'AI',
-      asr: 'ASR',
-      downloads: 'Downloads',
-      learning: 'Learning',
-      media: 'Media Library',
-      music: 'Music',
-      plugins: 'Plugins',
-      reader: 'Reader',
-      subscriptions: 'Subscriptions',
-      transcript: 'Transcript',
-      transfer: 'Transfer',
-      webDashboard: 'Web Dashboard',
-      whisperx: 'WhisperX',
+      ai:'AI 工具', asr:'语音识别', downloads:'下载队列', learning:'学习中心', media:'媒体库', music:'音乐库', plugins:'插件', reader:'阅读器', subscriptions:'订阅监控', transcript:'字幕与转写', transfer:'文件传输', webDashboard:'本地工作台', whisperx:'WhisperX 转写',
     }
     return labels[name] || name
   }
@@ -141,33 +125,18 @@
   }
 
   function renderFeatures(features) {
-    const list = $('settingsFeatureList')
-    list.replaceChildren()
-    const rows = Object.entries(features || {}).sort(([a], [b]) => humanFeature(a).localeCompare(humanFeature(b)))
-    const enabled = rows.filter(([, value]) => Boolean(value)).length
-    setText('settingsFeatureCount', `${enabled}/${rows.length}`)
-    setText('settingsFeaturesMeta', `${enabled} of ${rows.length} production modules available`)
-
-    if (!rows.length) {
-      const empty = document.createElement('div')
-      empty.className = 'empty'
-      empty.textContent = 'No feature capability metadata was returned.'
-      list.appendChild(empty)
-      return
-    }
-
-    for (const [key, value] of rows) {
-      const row = document.createElement('div')
-      row.className = 'settings-feature-row'
-      const name = document.createElement('div')
-      const strong = document.createElement('strong')
-      strong.textContent = humanFeature(key)
-      const code = document.createElement('span')
-      code.textContent = key
-      name.append(strong, code)
-      row.append(name, statusPill(value ? 'Available' : 'Unavailable', value ? 'ok' : 'muted'))
-      list.appendChild(row)
-    }
+    const list = $('settingsFeatureList'),diagnostics=$('settingsModuleIds')
+    const wasOpen=list.querySelector('details')?.open||false
+    list.replaceChildren();diagnostics.replaceChildren()
+    const rows=Object.entries(features||{}).sort(([a],[b])=>humanFeature(a).localeCompare(humanFeature(b),'zh-CN'))
+    const enabled=rows.filter(([,value])=>Boolean(value));const disabled=rows.filter(([,value])=>!value)
+    setText('settingsFeaturesMeta',`已确认 ${enabled.length} / ${rows.length} 个模块可用`)
+    if(!rows.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='引擎未提供模块能力元数据。';list.append(empty);return}
+    function makeRow(key,value){const row=document.createElement('div');row.className='settings-feature-row';const name=document.createElement('strong');name.textContent=humanFeature(key);row.append(name,statusPill(value?'可用':'未启用',value?'ok':'muted'));return row}
+    if(!enabled.length){const empty=document.createElement('p');empty.className='settings-feature-empty';empty.textContent='当前没有已启用的模块。';list.append(empty)}
+    for(const [key,value] of enabled)list.append(makeRow(key,value))
+    if(disabled.length){const disclosure=document.createElement('details');disclosure.className='settings-feature-disclosure';disclosure.open=wasOpen;const summary=document.createElement('summary');summary.textContent=`查看未启用模块（${disabled.length}）`;disclosure.append(summary);for(const [key,value] of disabled)disclosure.append(makeRow(key,value));list.append(disclosure)}
+    for(const [key,value] of rows){const row=document.createElement('div');row.className='settings-module-id';const name=document.createElement('span');name.textContent=humanFeature(key);const code=document.createElement('code');code.textContent=key;row.append(name,code,statusPill(value?'可用':'未启用',value?'ok':'muted'));diagnostics.append(row)}
   }
 
   function renderEnvironment(configuration) {
@@ -175,12 +144,12 @@
     list.replaceChildren()
     const rows = Array.isArray(configuration?.environment) ? configuration.environment : []
     const mode = configuration?.mode || 'environment-or-cli'
-    setText('settingsConfigMeta', `Mode: ${mode} · Web writes: ${configuration?.writable ? 'reported writable' : 'disabled'}`)
+    setText('settingsConfigMeta', `配置模式：${mode==='environment-or-cli'?'环境变量 / 命令行':mode} · 网页配置：${configuration?.writable?'引擎报告可写（本界面仍只读）':'只读'}`)
 
     if (!rows.length) {
       const empty = document.createElement('div')
       empty.className = 'empty'
-      empty.textContent = 'No configuration metadata was returned.'
+      empty.textContent = '引擎未返回配置元数据。'
       list.appendChild(empty)
       return
     }
@@ -193,13 +162,13 @@
 
       const classification = document.createElement('div')
       classification.className = 'settings-pill-group'
-      if (item.secret) classification.appendChild(statusPill('Secret', 'danger'))
-      else if (item.sensitive) classification.appendChild(statusPill('Sensitive', 'warn'))
-      else classification.appendChild(statusPill('Non-secret', 'muted'))
+      if (item.secret) classification.appendChild(statusPill('机密', 'danger'))
+      else if (item.sensitive) classification.appendChild(statusPill('敏感', 'warn'))
+      else classification.appendChild(statusPill('非机密', 'muted'))
 
       const apply = document.createElement('span')
       apply.className = 'settings-apply'
-      apply.textContent = item.restartRequired ? 'Restart required' : 'Runtime'
+      apply.textContent = item.restartRequired ? '重启后生效' : '立即生效'
       row.append(variable, classification, apply)
       list.appendChild(row)
     }
@@ -214,32 +183,26 @@
     const required = Boolean(authentication.required)
     const queueCapacity = Number(settings.queue?.capacity) || 0
 
-    setText('settingsBinding', binding)
-    setText('settingsRemote', remote ? 'Enabled' : 'Off')
-    setText('settingsAuth', authMode === 'bearer' ? 'Bearer' : 'None')
-    setText('settingsAuthDetail', required ? 'required' : configured ? 'configured' : 'not configured')
-    setText('settingsQueue', queueCapacity || '—')
+    setText('settingsFactBinding', binding==='loopback'?'仅限本机':binding==='remote'?'网络绑定':binding)
+    setText('settingsFactRemote',remote?'开启':'关闭')
+    setText('settingsFactAuth',authMode==='bearer'?'Bearer 令牌':authMode==='none'?'无':authMode)
+    setText('settingsFactConfigured',configured?'是':'否')
+    setText('settingsFactRequired',required?'是':'否')
+    setText('settingsFactQueue',queueCapacity||'—')
 
-    setText('settingsFactBinding', binding)
-    setText('settingsFactRemote', remote ? 'Enabled' : 'Loopback only')
-    setText('settingsFactAuth', authMode)
-    setText('settingsFactConfigured', configured ? 'Yes' : 'No')
-    setText('settingsFactRequired', required ? 'Yes' : 'No')
-    setText('settingsFactQueue', queueCapacity || '—')
-
-    const note = $('settingsSecurityNote')
-    note.classList.toggle('is-warning', remote && !configured)
-    if (remote && required && configured) note.textContent = 'Remote binding is active and Bearer authentication is required. Credential values remain outside this Settings response.'
-    else if (remote && required) note.textContent = 'Remote binding requires Bearer authentication. Configure the token outside the Web Dashboard before exposing the service.'
-    else if (configured) note.textContent = 'Loopback binding is active. A Bearer token is configured, but remote authentication is not required while the service remains loopback-only.'
-    else note.textContent = 'Loopback-only mode is active. Remote access is disabled and no Bearer token is configured.'
+    const note=$('settingsSecurityNote');note.classList.toggle('is-warning',remote&&!configured)
+    if(remote&&required&&configured)note.textContent='远程访问已配置认证；不要向他人共享访问令牌。'
+    else if(remote&&required)note.textContent='远程访问需要认证；请先在本地服务配置令牌，不要暴露未受保护的服务。'
+    else if(remote&&!configured)note.textContent='远程访问未配置令牌，请检查服务绑定和访问控制。'
+    else if(configured)note.textContent='本机访问已就绪，令牌值不会显示在设置页。'
+    else note.textContent='本机访问已就绪，无需为本地访问设置令牌。'
 
     renderFeatures(settings.features || {})
     renderEnvironment(settings.configuration || {})
   }
 
   async function loadSettings() {
-    setText('settingsSecurityNote', 'Loading runtime security state…')
+    setText('settingsSecurityNote', '正在读取安全状态…')
     try {
       const result = await api('/v1/settings')
       state.settings = result.settings || {}
@@ -247,8 +210,8 @@
       showError('')
     } catch (error) {
       state.settings = null
-      setText('settingsSecurityNote', 'Runtime Settings could not be loaded.')
-      showError(error instanceof Error ? error.message : 'Unable to load runtime settings')
+      setText('settingsSecurityNote', '无法读取运行状态，请检查连接或重试。')
+      showError(error instanceof Error ? error.message : '无法读取运行设置')
     }
   }
 

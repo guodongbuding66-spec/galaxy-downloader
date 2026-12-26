@@ -76,6 +76,45 @@ def _assert_transfer_workspace_tokenized(source_path: pathlib.Path) -> None:
     assert "'#ffffff'" not in source and '"#ffffff"' not in source, f"raw color leaked into {source_path.name}"
 
 
+def _assert_transfer_facade(source_path: pathlib.Path) -> None:
+    # V1.8 split the transfer presenter into a compatibility facade, the
+    # original Tk implementation, and an aria2-specific tab presenter.
+    # The facade must remain a delegation layer. The original visual token
+    # contract is checked in full against both actual renderers below.
+    source = source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(source_path))
+    imports = [node for node in ast.walk(tree) if isinstance(node, (ast.Import, ast.ImportFrom))]
+    assert any(
+        isinstance(node, ast.Import)
+        and any(alias.name == "desktop_transfers_legacy" and alias.asname == "_legacy" for alias in node.names)
+        for node in imports
+    ), "transfer facade must retain its legacy presenter"
+    assert any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "desktop_aria2_transfer"
+        and any(alias.name == "install_desktop_aria2_transfer_presenter" for alias in node.names)
+        for node in imports
+    ), "transfer facade must install the aria2 presenter"
+    install = next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "install_desktop_transfers"), None)
+    assert install is not None
+    calls = [node.func for node in ast.walk(install) if isinstance(node, ast.Call)]
+    assert any(isinstance(call, ast.Name) and call.id == "install_desktop_aria2_transfer_presenter" for call in calls)
+    assert any(
+        isinstance(call, ast.Attribute)
+        and isinstance(call.value, ast.Name)
+        and call.value.id == "_legacy"
+        and call.attr == "install_desktop_transfers"
+        for call in calls
+    )
+    assert not _raw_spacing_violations(source_path)
+    assert '"Segoe UI"' not in source and "'#ffffff'" not in source and '"#ffffff"' not in source
+    assert not any(
+        isinstance(node, ast.Import) and any(alias.name in {"tkinter", "desktop_ui"} or alias.name.startswith("tkinter.") for alias in node.names)
+        or isinstance(node, ast.ImportFrom) and (node.module in {"tkinter", "desktop_ui"} or (node.module or "").startswith("tkinter."))
+        for node in imports
+    ), "direct UI rendering must live in a token-audited presenter"
+
+
 def _assert_accessibility_contract() -> None:
     source = (LOCAL_ENGINE / "desktop_accessibility.py").read_text(encoding="utf-8")
     ui_source = (LOCAL_ENGINE / "desktop_ui.py").read_text(encoding="utf-8")
@@ -180,7 +219,13 @@ def main() -> None:
         assert value not in source, f"semantic color literal leaked into desktop_ui.py: {value}"
 
     _assert_spacing_is_tokenized(LOCAL_ENGINE / "_desktop_ui_impl.py")
-    for name in ("desktop_transfers.py", "desktop_qr_transfer.py", "desktop_telegram_download.py"):
+    _assert_transfer_facade(LOCAL_ENGINE / "desktop_transfers.py")
+    for name in (
+        "desktop_transfers_legacy.py",
+        "desktop_aria2_transfer.py",
+        "desktop_qr_transfer.py",
+        "desktop_telegram_download.py",
+    ):
         _assert_transfer_workspace_tokenized(LOCAL_ENGINE / name)
     _assert_accessibility_contract()
 

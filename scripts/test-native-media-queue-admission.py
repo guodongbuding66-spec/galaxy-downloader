@@ -89,6 +89,12 @@ def main():
                 dst.write_bytes(body)
                 if part.exists():part.unlink()
                 for hook in hooks:hook({'status':'finished','filename':str(dst)})
+                # Real yt-dlp emits a trusted MoveFiles receipt after the final
+                # owned body has been written. The controlled adapter must model
+                # that boundary too; a download progress hook alone is not proof.
+                for hook in self.opts.get('postprocessor_hooks', []):
+                    hook({'status':'started','postprocessor':'MoveFiles','info_dict':info})
+                    hook({'status':'finished','postprocessor':'MoveFiles','info_dict':info})
             return info
         def prepare_filename(self,info):return info['filepath']
 

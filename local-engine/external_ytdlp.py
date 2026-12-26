@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import queue
 import re
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 PROGRESS_PREFIX = "__GALAXY_PROGRESS__"
+POSTPROCESS_PREFIX = "__GALAXY_POSTPROCESS__"
 FILE_PREFIX = "__GALAXY_FILE__"
 UPDATE_STAMP = ".yt-dlp-nightly-check"
 DEFAULT_UPDATE_INTERVAL = 12 * 60 * 60
@@ -211,8 +213,10 @@ def build_external_command(
         "--no-write-playlist-metafiles",
         "--progress-template",
         f"download:{PROGRESS_PREFIX}%(progress._percent_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s\t%(progress._downloaded_bytes_str)s\t%(progress._total_bytes_str)s",
+        "--progress-template",
+        f"postprocess:{POSTPROCESS_PREFIX}%(progress.postprocessor)s\t%(progress.status)s",
         "--print",
-        f"after_move:{FILE_PREFIX}%(filepath)s",
+        f"after_move:{FILE_PREFIX}%(.{{filepath,playlist_index,playlist_count}})j",
         "-f", format_selector,
         "-o", output_template,
     ]
@@ -281,6 +285,7 @@ def _run_external_once(
     cancelled: Callable[[], bool],
     on_progress: Callable[[float, str, str, str, str], None],
     on_status: Callable[[str], None],
+    on_output: Callable[[dict], None] | None = None,
 ) -> Path | None:
     command = build_external_command(
         executable,
@@ -316,6 +321,7 @@ def _run_external_once(
     reader.start()
 
     final_path: Path | None = None
+    receipts: list[dict] = []
     recent_errors: list[str] = []
     reader_finished = False
     first_output_at: float | None = None
@@ -354,10 +360,21 @@ def _run_external_once(
             on_progress(_parse_percent(fields[0]), fields[1], fields[2], fields[3], fields[4])
             continue
 
+        if line.startswith(POSTPROCESS_PREFIX):
+            event = line[len(POSTPROCESS_PREFIX):]
+            if re.fullmatch(r"[A-Za-z0-9_]{1,64}	(?:started|processing|finished)", event):
+                processor, status = event.split("\t", 1)
+                on_status(f"[GalaxyPostprocess] {processor} {status}")
+            continue
+
         if line.startswith(FILE_PREFIX):
-            value = line[len(FILE_PREFIX):].strip()
-            if value:
-                final_path = Path(value)
+            try:
+                receipt = json.loads(line[len(FILE_PREFIX):])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(receipt, dict) and isinstance(receipt.get("filepath"), str) and receipt["filepath"]:
+                final_path = Path(receipt["filepath"])
+                receipts.append(receipt)
             continue
 
         if "ERROR:" in line.upper() or "WARNING:" in line.upper():
@@ -371,6 +388,11 @@ def _run_external_once(
         detail = "\n".join(recent_errors[-5:]) or f"yt-dlp exited with code {return_code}"
         raise ExternalYtDlpError(detail)
 
+    # Don't mix after_move events from a failed public attempt into a
+    # subsequent browser/embedded attempt. Artifacts stay on disk regardless.
+    if on_output is not None:
+        for receipt in receipts:
+            on_output(receipt)
     return final_path
 
 
@@ -392,6 +414,7 @@ def download_with_external_ytdlp(
     collection_mode: str | None = None,
     selected_items: tuple[int, ...] | list[int] | None = None,
     download_archive: Path | None = None,
+    on_output: Callable[[dict], None] | None = None,
 ) -> Path | None:
     # A selected browser session is a fallback, not the first step. Most public
     # videos do not require cookies at all, and Chromium browsers commonly keep
@@ -417,6 +440,7 @@ def download_with_external_ytdlp(
                 cancelled=cancelled,
                 on_progress=on_progress,
                 on_status=on_status,
+                on_output=on_output,
             )
         except ExternalYtDlpError as public_error:
             if cancelled():
@@ -443,6 +467,7 @@ def download_with_external_ytdlp(
                     cancelled=cancelled,
                     on_progress=on_progress,
                     on_status=on_status,
+                    on_output=on_output,
                 )
             except ExternalYtDlpError as browser_error:
                 if is_cookie_access_error(str(browser_error)):
@@ -475,4 +500,5 @@ def download_with_external_ytdlp(
         cancelled=cancelled,
         on_progress=on_progress,
         on_status=on_status,
+        on_output=on_output,
     )

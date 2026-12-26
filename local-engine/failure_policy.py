@@ -13,6 +13,12 @@ _SECRET_RE = re.compile(
 
 FAILURE_DEFINITIONS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
+        "output-unverified",
+        "成品未完全核对",
+        "已保留可确认的成品。请核对链接、所选项目与历史归档；不自动关闭归档或重新下载。",
+        ("未确认任何最终文件", "未核对所选项目", "无法核对集合总数", "已保留成品，未自动重新下载"),
+    ),
+    (
         "rate-limit",
         "源站限流",
         "源站正在限制请求频率。智能重试会降低并发到 1、启用弱网增强并将速度限制为 5 Mbps。",

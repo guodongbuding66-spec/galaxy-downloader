@@ -68,14 +68,28 @@ def _open_path(path: Path, *, select_file: bool = False) -> None:
 
 
 def _current_file(window) -> Path | None:
+    if getattr(window, "running", False):
+        return None
+    with window._state_lock:
+        snapshot = window._bridge_snapshot
+        if snapshot.get("state") != "completed" and not (
+            snapshot.get("state") == "failed" and snapshot.get("outputOutcome") == "partial"
+        ):
+            return None
     value = getattr(window, "last_path", None)
     if not value:
         return None
     try:
         path = Path(value)
-        return path if path.exists() else None
+        return path if path.is_file() else None
     except (OSError, TypeError, ValueError):
         return None
+
+
+def _sync_open_file_state(window) -> None:
+    button = getattr(window, "_open_file_button", None)
+    if button is not None:
+        button.state(["!disabled" if _current_file(window) is not None else "disabled"])
 
 
 def _open_current_file(window, engine_module) -> None:
@@ -448,10 +462,12 @@ def install_desktop_extras(engine_module):
         window._open_file_button.pack(side="right", padx=(0, 7))
         window._history_next_refresh = 0.0
         _sync_pause_state(window)
+        _sync_open_file_state(window)
         _sync_history_button(window, engine_module, force=True)
 
     def queue_tick_hook(window) -> None:
         _sync_pause_state(window)
+        _sync_open_file_state(window)
         _sync_history_button(window, engine_module)
 
     register_after_build_ui_hook(window_cls, "desktop-extras", after_build_ui, order=110)

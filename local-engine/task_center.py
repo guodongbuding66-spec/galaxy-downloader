@@ -87,6 +87,20 @@ def _active_row(window) -> dict[str, Any] | None:
         progress = float(window.percent_var.get() or 0)
     except Exception:
         pass
+    when = f"{max(0.0, min(progress, 100.0)):.1f}%"
+    lock = getattr(window, "_state_lock", None)
+    if lock is not None:
+        with lock:
+            snapshot = dict(getattr(window, "_bridge_snapshot", {}))
+        state = snapshot.get("state")
+        if state == "processing":
+            when = "处理中"
+        elif state in {"pausing", "cancelling"}:
+            when = "正在停止"
+        elif state == "downloading" and snapshot.get("progressScope") == "file":
+            when = f"轨道 {max(0.0, min(float(snapshot.get('progress', 0)), 99.0)):.1f}%" if snapshot.get("progressDeterminate") else "总量未知"
+        elif not snapshot.get("progressDeterminate", True):
+            when = "准备中"
     return {
         "key": "active",
         "kind": "active",
@@ -94,7 +108,7 @@ def _active_row(window) -> dict[str, Any] | None:
         "sourceHost": source_host,
         "sourceUrl": display_source,
         "videoQuality": str(getattr(job, "video_quality", "best") or "best"),
-        "when": f"{max(0.0, min(progress, 100.0)):.1f}%",
+        "when": when,
         "label": label,
         "detail": detail,
         "advice": "当前任务正在运行。任务中心只查看状态；队列操作不会改变这一项。",
@@ -460,6 +474,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         from aria2_task_provider import aria2_task_location
         return aria2_task_location(str(row.get("providerTaskId") or ""))
 
+    def selected_aria2_restart() -> bool:
+        row = selected_provider()
+        if row is None or row.get("providerName") != "aria2":
+            return False
+        from aria2_task_provider import aria2_task_requires_restart
+        return aria2_task_requires_restart(str(row.get("providerTaskId") or ""))
+
     def selected_queue_ids() -> list[str]:
         rows = selected_rows()
         if not rows or any(row.get("kind") != "queued" for row in rows):
@@ -501,6 +522,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if resume_button is not None:
             provider_can_resume = bool(provider and "resume" in provider_actions)
             can_resume = provider_can_resume or bool(resume and not bool(getattr(window, "running", False)))
+            resume_button.configure(text="从头下载" if selected_aria2_restart() else "继续任务")
             resume_button.state(["!disabled"] if can_resume else ["disabled"])
         if discard_resume_button is not None:
             discard_resume_button.state(["!disabled"] if resume and not bool(getattr(window, "running", False)) else ["disabled"])
@@ -522,7 +544,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 reveal_button.state(["!disabled"] if enabled or location else ["disabled"])
         if retry_button is not None:
             if provider and "retry" in provider_actions:
-                retry_button.configure(text="重试任务")
+                retry_button.configure(text="从头重试" if selected_aria2_restart() else "重试任务")
                 retry_button.state(["!disabled"])
             else:
                 retry_button.configure(text="原参数重试")

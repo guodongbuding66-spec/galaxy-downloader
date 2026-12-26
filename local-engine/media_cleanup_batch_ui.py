@@ -273,16 +273,17 @@ def _show_batch_center(window: Any, engine_module: Any) -> None:
             return
 
         form = tk.Toplevel(dialog)
+        # Build offscreen before taking the modal grab: a construction error
+        # must never trap the user in an incomplete parameter window.
+        form.withdraw()
         form.title("批处理参数")
-        form.geometry("520x390")
-        form.resizable(False, False)
         form.configure(bg=ui.BG)
         form.transient(dialog)
-        form.grab_set()
-        body = tk.Frame(form, bg=ui.BG, padx=page, pady=page)
-        body.pack(fill="both", expand=True)
+        from desktop_native_v17 import _scroll_surface
+
+        surface, body = _scroll_surface(form, bg=ui.BG, padding=page)
         ui._label(body, f"已选择 {len(files)} 个文件", size="title_sm", weight="bold", bg=ui.BG).pack(anchor="w")
-        ui._label(
+        description = ui._label(
             body,
             "坐标使用原始媒体像素。移动水印跟踪要求视频且仅一个区域；自动模式对图片使用 Inpainting，对视频使用固定区域。",
             size="body_sm",
@@ -290,7 +291,8 @@ def _show_batch_center(window: Any, engine_module: Any) -> None:
             bg=ui.BG,
             wraplength=460,
             justify="left",
-        ).pack(anchor="w", pady=(micro, section))
+        )
+        description.pack(fill="x", anchor="w", pady=(micro, section))
 
         mode_label_var = tk.StringVar(value=_MODE_LABELS[MODE_AUTO])
         x_var = tk.StringVar(value="0")
@@ -299,12 +301,17 @@ def _show_batch_center(window: Any, engine_module: Any) -> None:
         h_var = tk.StringVar(value="80")
         anchor_var = tk.StringVar(value="0")
 
-        def field(label: str, variable: tk.StringVar, row: int) -> None:
-            ui._label(body, label, size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(
+        # The description is packed in body; only the dedicated fields frame
+        # uses grid. Tk cannot combine the two managers for siblings.
+        fields = tk.Frame(body, bg=ui.BG)
+        fields.pack(fill="x")
+
+        def field(label: str, variable: tk.StringVar, row: int) -> tk.Entry:
+            ui._label(fields, label, size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(
                 row=row, column=0, sticky="w", pady=(0, inline)
             )
             entry = tk.Entry(
-                body,
+                fields,
                 textvariable=variable,
                 font=font("body"),
                 bg=ui.PANEL_2,
@@ -317,27 +324,31 @@ def _show_batch_center(window: Any, engine_module: Any) -> None:
                 takefocus=True,
             )
             entry.grid(row=row, column=1, sticky="ew", padx=(inline, 0), pady=(0, inline), ipady=micro)
+            return entry
 
-        ui._label(body, "模式", size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(
+        ui._label(fields, "模式", size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(
             row=0, column=0, sticky="w", pady=(0, inline)
         )
         mode_box = ttk.Combobox(
-            body,
+            fields,
             textvariable=mode_label_var,
             values=tuple(_MODE_BY_LABEL),
             state="readonly",
             takefocus=True,
         )
         mode_box.grid(row=0, column=1, sticky="ew", padx=(inline, 0), pady=(0, inline), ipady=micro)
-        field("区域 X", x_var, 1)
+        first_entry = field("区域 X", x_var, 1)
         field("区域 Y", y_var, 2)
         field("区域宽度", w_var, 3)
         field("区域高度", h_var, 4)
         field("跟踪锚点（秒）", anchor_var, 5)
-        body.grid_columnconfigure(1, weight=1)
+        fields.grid_columnconfigure(1, weight=1)
 
-        actions = tk.Frame(body, bg=ui.BG)
-        actions.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(section, 0))
+        # Keep cancel/submit available even if the resized or high-DPI
+        # parameter area needs scrolling.
+        actions = tk.Frame(form, bg=ui.BG, padx=page, pady=inline)
+        actions.pack(side="bottom", fill="x")
+        surface.pack(side="top", fill="both", expand=True)
 
         def submit() -> None:
             try:
@@ -363,6 +374,32 @@ def _show_batch_center(window: Any, engine_module: Any) -> None:
         ui.ActionButton(actions, text="加入队列", command=submit, kind="secondary", compact=True).pack(
             side="right", padx=(0, inline)
         )
+
+        form.update_idletasks()
+        # The canvas has a deliberately tiny requested viewport; compute
+        # natural size from the embedded content and sticky footer instead.
+        scroll_width = next(child.winfo_reqwidth() for child in surface.winfo_children()
+                            if isinstance(child, ttk.Scrollbar))
+        available_w = max(1, form.winfo_screenwidth() - 32)
+        available_h = max(1, form.winfo_screenheight() - 64)
+        natural_w = max(520, body.winfo_reqwidth() + scroll_width, actions.winfo_reqwidth())
+        natural_h = max(390, body.winfo_reqheight() + actions.winfo_reqheight())
+        width = min(available_w, natural_w)
+        height = min(available_h, natural_h)
+        form.geometry(f"{width}x{height}+{max(0, (form.winfo_screenwidth() - width) // 2)}"
+                      f"+{max(0, (form.winfo_screenheight() - height) // 2)}")
+        form.minsize(width, min(height, actions.winfo_reqheight() + 100))
+        form.resizable(False, True)
+        def wrap_description(event) -> None:
+            wrap = min(460, max(120, event.width - 2 * page))
+            if int(description.cget("wraplength")) != wrap:
+                description.configure(wraplength=wrap)
+        body.bind("<Configure>", wrap_description, add="+")
+        form.protocol("WM_DELETE_WINDOW", form.destroy)
+        form.deiconify()
+        form.update_idletasks()
+        form.grab_set()
+        first_entry.focus_set()
 
     def cancel_selected() -> None:
         task_id = selected_task_id()

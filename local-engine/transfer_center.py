@@ -84,16 +84,18 @@ def start_aria2_http_transfer(
     headers: Iterable[object] = (),
     on_update: Callable[[Aria2TransferSnapshot], None] | None = None,
     max_attempts: int = 3,
+    enable_strong_etag: bool = True,
 ) -> Aria2TransferSession:
-    """Create a resumable aria2 HTTP(S) transfer using Galaxy's URL boundary."""
+    """Create a guarded HTTP(S) transfer; SHA or strict ETag enables ranges."""
 
-    executable = find_aria2c(engine_module)
-    if executable is None:
-        raise TransferError("未检测到 aria2c；高速 HTTP 下载需要 aria2c")
+    sha256 = str(sha256 or "").strip()
+    executable = find_aria2c(engine_module) if sha256 else None
+    if sha256 and executable is None:
+        raise TransferError("未检测到 aria2c；带 SHA-256 的并行及断点下载需要 aria2c")
     normalized = _validated_http_source(engine_module, source_url)
     destination = _managed_download_dir(engine_module, "aria2")
     return Aria2TransferSession(
-        Path(executable),
+        Path(executable or "aria2c"),
         Aria2TransferOptions(
             source=normalized,
             destination=destination,
@@ -102,6 +104,7 @@ def start_aria2_http_transfer(
             sha256=sha256,
             headers=tuple(headers),
             max_attempts=max_attempts,
+            enable_strong_etag=enable_strong_etag,
         ),
         on_update=on_update,
     )
@@ -136,6 +139,10 @@ def transfer_status(engine_module) -> dict[str, object]:
             "aria2PauseResume": True,
             "aria2Retry": True,
             "aria2MaxConnections": 16,
+            "aria2DirectRangesRequireSha256": True,
+            "directHttpSingleResponseWithoutSha256": True,
+            "directHttpStrongEtagValidatedRanges": True,
+            "directHttpStrongEtagMaxConnections": 4,
             "aria2FragmentManifestExternalDownloader": False,
         }
     )
