@@ -861,6 +861,7 @@
         "sharePlayLink": "分享播放",
         "sharePlayLinkCopied": "播放分享链接已复制",
         "previewLoadFailed": "未能加载视频。可以重试；如果链接已过期，请重新解析原链接。",
+        "previewAudioLoadFailed": "未能加载音频。可以重试；如果链接已过期，请重新解析原链接。",
         "previewPlayerTitle": "在线预览",
         "previewPlayerClose": "关闭预览",
         "sharePlayPlayerTitle": "分享视频播放",

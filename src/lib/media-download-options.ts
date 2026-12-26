@@ -1,4 +1,7 @@
 import { API_ENDPOINT_CANDIDATES } from '@/lib/config';
+import { assertMediaAccess, fetchMediaResource, MediaAccessRestrictionError } from '@/lib/media-download-access';
+import { isSafePublicHttpUrl } from '@/lib/public-url';
+import type { UnifiedParseResult } from '@/lib/types';
 import type { SubtitleTrack, VideoQualityOption } from '@/lib/types';
 
 export type MediaDownloadType = 'video' | 'audio';
@@ -95,6 +98,36 @@ export function normalizeQualityOptions(options?: VideoQualityOption[] | null): 
     return normalized;
 }
 
+/** Prefer the known selected format over asking for another audio stream.
+ * Explicitly video-only formats still require the separate audio track. */
+export function preservesMuxedAudio(
+    mode: NonNullable<UnifiedParseResult['data']>['videoAudioMode'],
+    option?: VideoQualityOption | null,
+): boolean {
+    const codec = option?.acodec?.trim().toLowerCase();
+    if (codec === 'none') return false;
+    return mode === 'muxed' || Boolean(codec && codec !== 'unknown');
+}
+
+export function parsedMediaUrl(value: string | null | undefined, source: string): string | null {
+    const url = value?.trim();
+    if (!url || url === '#') return null;
+    try {
+        // Same-origin relative URLs for known first-party media handlers.
+        if (/^\/api\/(?:download|local-media|vimeo-media|proxy-media|hls-proxy)\?/.test(url)) return url;
+        const candidate = new URL(url);
+        if (!isSafePublicHttpUrl(candidate) || candidate.href === new URL(source).href) return null;
+        return url;
+    } catch { return null; }
+}
+
+export function isMediaDownloadJob(url: string): boolean {
+    try {
+        const parsed = new URL(url, 'https://app.example.invalid');
+        return parsed.pathname === '/api/download' && parsed.searchParams.has('type');
+    } catch { return false; }
+}
+
 type BuildSourceMediaDownloadInput = {
     sourceUrl: string;
     type: MediaDownloadType;
@@ -137,6 +170,9 @@ export function buildSourceMediaDownloadUrl(input: BuildSourceMediaDownloadInput
 
 type DownloadResolutionPayload = {
     success?: boolean;
+    code?: unknown;
+    status?: unknown;
+    details?: { upstreamStatus?: unknown };
     ready?: unknown;
     url?: unknown;
     downloadUrl?: unknown;
@@ -170,6 +206,52 @@ function extractResolvedDownloadUrl(payload: DownloadResolutionPayload): string 
     }
 
     return null;
+}
+
+function assertResolutionAccess(response: Response, payload: DownloadResolutionPayload): void {
+    assertMediaAccess(response, payload.code, payload.details?.upstreamStatus ?? payload.status);
+    for (const nested of [payload.data, payload.error]) {
+        if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+            const record = nested as DownloadResolutionPayload;
+            assertMediaAccess(response, record.code, record.details?.upstreamStatus ?? record.status);
+        }
+    }
+}
+
+function isResolutionFailure(payload: DownloadResolutionPayload): boolean {
+    return payload.success === false
+        || Boolean(payload.data && typeof payload.data === 'object'
+            && (payload.data as DownloadResolutionPayload).success === false);
+}
+
+/** A resolver can point to its exact public CDN or an explicit non-job media
+ * relay. Never follow another download job, return to the source page, leak
+ * local URLs, or recurse through a resolver-provided proxy. */
+function verifiedResolvedDownloadUrl(raw: string, requestUrl: string): string {
+    const invalid = () => new MediaAccessRestrictionError(0, 'UNSAFE_RESOLVER_URL');
+    try {
+        const base = typeof window !== 'undefined' ? window.location.origin : 'https://app.example.invalid';
+        const request = new URL(requestUrl, base);
+        const resolved = new URL(raw);
+        if (!isSafePublicHttpUrl(resolved)) throw invalid();
+        const source = request.searchParams.get('url');
+        const identity = (url: URL) => { const copy = new URL(url.href); copy.hash = ''; return copy.href; };
+        const matchesSource = (url: URL) => {
+            try { return Boolean(source && identity(url) === identity(new URL(source))); }
+            catch { return false; }
+        };
+        if (identity(request) === identity(resolved) || matchesSource(resolved)) throw invalid();
+        if (resolved.pathname === '/api/download') {
+            if (resolved.searchParams.has('type')) throw invalid();
+            const target = resolved.searchParams.get('url');
+            if (!target) throw invalid();
+            const direct = new URL(target);
+            if (!isSafePublicHttpUrl(direct) || matchesSource(direct) || direct.pathname === '/api/download') throw invalid();
+        }
+        return raw;
+    } catch {
+        throw invalid();
+    }
 }
 
 function responseLooksJson(response: Response): boolean {
@@ -214,17 +296,11 @@ function sourceAwareRequestCandidates(requestUrl: string): string[] {
 }
 
 async function resolveSingleSourceMediaDownloadUrl(requestUrl: string, signal?: AbortSignal): Promise<string> {
-    let headResponse: Response | null = null;
-    try {
-        headResponse = await fetch(requestUrl, {
-            method: 'HEAD',
-            cache: 'no-store',
-            signal,
-        });
-    } catch {
-        signal?.throwIfAborted();
-        // Legacy endpoints may not support HEAD. Fall through to GET.
-    }
+    const headResponse = await fetchMediaResource(requestUrl, {
+        method: 'HEAD',
+        cache: 'no-store',
+        signal,
+    });
 
     if (headResponse?.ok) {
         if (!responseLooksJson(headResponse)) {
@@ -234,19 +310,21 @@ async function resolveSingleSourceMediaDownloadUrl(requestUrl: string, signal?: 
 
         try {
             const payload = await readResolutionPayload(headResponse);
-            if (payload.success !== false) {
+            assertResolutionAccess(headResponse, payload);
+            if (!isResolutionFailure(payload)) {
                 const resolvedUrl = extractResolvedDownloadUrl(payload);
-                if (resolvedUrl) return resolvedUrl;
+                if (resolvedUrl) return verifiedResolvedDownloadUrl(resolvedUrl, requestUrl);
                 if (payload.ready === true) return requestUrl;
             }
-        } catch {
+        } catch (error) {
+            if (error instanceof MediaAccessRestrictionError) throw error;
             // Empty JSON HEAD bodies are common on older resolver services.
         }
     } else {
         void headResponse?.body?.cancel();
     }
 
-    const response = await fetch(requestUrl, {
+    const response = await fetchMediaResource(requestUrl, {
         method: 'GET',
         cache: 'no-store',
             signal,
@@ -254,7 +332,8 @@ async function resolveSingleSourceMediaDownloadUrl(requestUrl: string, signal?: 
 
     if (responseLooksJson(response)) {
         const payload = await readResolutionPayload(response);
-        if (!response.ok || payload.success === false) {
+        assertResolutionAccess(response, payload);
+        if (!response.ok || isResolutionFailure(payload)) {
             throw resolutionError(response, payload);
         }
 
@@ -263,7 +342,7 @@ async function resolveSingleSourceMediaDownloadUrl(requestUrl: string, signal?: 
             if (payload.ready === true) return requestUrl;
             throw new Error('Download resolver did not return a media URL');
         }
-        return resolvedUrl;
+        return verifiedResolvedDownloadUrl(resolvedUrl, requestUrl);
     }
 
     if (!response.ok) {
@@ -287,6 +366,7 @@ export async function resolveSourceMediaDownloadUrl(requestUrl: string, signal?:
             return await resolveSingleSourceMediaDownloadUrl(candidate, signal);
         } catch (error) {
             signal?.throwIfAborted();
+            if (error instanceof MediaAccessRestrictionError) throw error;
             lastError = error;
         }
     }

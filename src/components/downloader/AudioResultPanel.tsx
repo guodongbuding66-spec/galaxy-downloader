@@ -1,3 +1,4 @@
+import { PreviewAudio } from '@/components/preview-video';
 import type { AudioExtractTask } from '@/components/audio-tool/types';
 import { useDictionary } from '@/i18n/client';
 import { toast } from '@/lib/deferred-toast';
@@ -66,6 +67,7 @@ export function AudioResultPanel({
             const shareUrl = new URL(`${window.location.origin}${localePrefix}/play`);
             shareUrl.searchParams.set('play', shareSourceUrl);
             shareUrl.searchParams.set('autoplay', '1');
+            shareUrl.searchParams.set('type', 'audio');
             await navigator.clipboard.writeText(shareUrl.toString());
             toast.success(dict.result.sharePlayLinkCopied);
         } catch (error) {
@@ -85,17 +87,16 @@ export function AudioResultPanel({
             />
             <div className="space-y-2 p-2 sm:p-2.5">
                 <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} textScope={result.textScope} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
-                <SubtitleExportPanel key={result.url} tracks={result.subtitles} title={result.title} />
+                <SubtitleExportPanel key={`subtitles:${result.url}`} tracks={result.subtitles} title={result.title} />
                 <div className={coverSrc ? 'grid gap-2.5 lg:grid-cols-[minmax(0,1fr)_minmax(300px,380px)] lg:items-start' : 'space-y-2.5'}>
                     <div className="min-w-0 space-y-2">
                         {playerPreview && playerUrl ? (
                             <div className="overflow-hidden rounded-md bg-black outline outline-1 outline-black/10 dark:outline-white/10">
-                                <audio
-                                    key={playerUrl}
+                                <PreviewAudio
+                                    key={`${playerUrl}:${activePreview?.attempt ?? 0}`}
                                     src={playerUrl}
-                                    controls
+                                    sourceUrl={playerPreview.sourceUrl}
                                     autoPlay={playerPreview.autoplay}
-                                    preload="metadata"
                                     className="w-full"
                                 />
                             </div>

@@ -863,6 +863,7 @@
         "sharePlayLink": "Compartir para jugar",
         "sharePlayLinkCopied": "Enlace para compartir reproducción copiado",
         "previewLoadFailed": "No se pudo cargar el vídeo. Reinténtalo o vuelve a analizar el enlace original si ha caducado.",
+        "previewAudioLoadFailed": "No se pudo cargar el audio. Reintenta o vuelve a analizar el enlace original si ha caducado.",
         "previewPlayerTitle": "Vista previa",
         "previewPlayerClose": "Cerrar vista previa",
         "sharePlayPlayerTitle": "Reproducción de vídeo compartido",

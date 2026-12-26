@@ -205,6 +205,7 @@ jobs:
           python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/history-cross-tab-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/browser-finished-file-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/browser-douyin-export-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/video-preview-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/batch-receipt-smoke.py --origin http://127.0.0.1:8787

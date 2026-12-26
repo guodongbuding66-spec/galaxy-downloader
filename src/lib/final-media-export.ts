@@ -1,4 +1,5 @@
 import pRetry from 'p-retry';
+import type { FFmpeg } from '@ffmpeg/ffmpeg';
 
 import { downloadBlob, withFFmpeg, checkFFmpegExit } from '@/lib/ffmpeg';
 import {
@@ -10,6 +11,7 @@ import {
   type ByteRange,
   type HlsSegment,
 } from '@/lib/hls-browser-download';
+import { assertMediaAccess, fetchMediaResource, MediaAccessRestrictionError } from '@/lib/media-download-access';
 import { getProxiedDownloadUrl, sanitizeFilename } from '@/lib/utils';
 
 export type FinalMediaStage =
@@ -41,6 +43,7 @@ export interface FinalMediaInput {
   sourceUrl?: string | null;
   signal?: AbortSignal;
   onProgress?: (progress: FinalMediaProgress) => void;
+  onWarning?: (warning: 'duration-unverified') => void;
 }
 
 interface RemoteFileResult {
@@ -226,6 +229,7 @@ async function fetchText(url: string, signal?: AbortSignal): Promise<{ text: str
     signal,
     headers: { Accept: 'application/vnd.apple.mpegurl, application/x-mpegurl, text/plain, */*' },
   });
+  assertMediaAccess(response);
   if (!response.ok) throw new Error(`HLS playlist request failed (${response.status})`);
   return {
     text: await response.text(),
@@ -268,12 +272,14 @@ async function fetchHlsBytes(url: string, signal?: AbortSignal, byterange?: Byte
       signal,
       headers: range ? { Range: range } : undefined,
     });
+    assertMediaAccess(response);
     if (!response.ok) throw new Error(`HLS media request failed (${response.status})`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength === 0) throw new Error('HLS media resource is empty');
     return bytes;
   }, {
     retries: HLS_DOWNLOAD_RETRIES,
+    shouldRetry: ({error}) => !(error instanceof MediaAccessRestrictionError),
     factor: 2,
     minTimeout: 350,
     maxTimeout: 2500,
@@ -388,8 +394,7 @@ async function fetchRemoteFile({
   progressEnd: number;
   onProgress?: (progress: FinalMediaProgress) => void;
 }): Promise<RemoteFileResult> {
-  const fetchUrl = fetchableUrl(url);
-  const response = await fetch(fetchUrl, {
+  const response = await fetchMediaResource(url, {
     method: 'GET',
     cache: 'no-store',
     signal,
@@ -456,6 +461,61 @@ function normalizeLanguage(language: string | null | undefined): string {
   return map[primary] || primary.slice(0, 3) || 'und';
 }
 
+export class RelatedMediaDurationError extends Error {
+  constructor() {
+    super('Related video and audio track durations differ');
+    this.name = 'RelatedMediaDurationError';
+  }
+}
+
+export function relatedMediaDurationsMatch(video: number, audio: number): boolean {
+  // Encoder priming / frame boundaries may differ slightly. Reject a significant
+  // mismatch rather than discarding a real part of the video or audio.
+  return Number.isFinite(video) && Number.isFinite(audio) && video > 0 && audio > 0
+    && Math.abs(video - audio) <= Math.min(.5, Math.max(.1, Math.min(video, audio) * .02));
+}
+
+async function trackDuration(ffmpeg: FFmpeg, input: string, track: 'v' | 'a', signal?: AbortSignal): Promise<number> {
+  const output = `final-probe-${track}.json`;
+  try {
+    const result = await ffmpeg.ffprobe([
+      '-v', 'error', '-show_entries',
+      'stream=codec_type,duration:format=duration', '-of', 'json', input, '-o', output,
+    ], 15_000, { signal });
+    // The shipped 0.12.9 core returns its unset ret=-1 on successful
+    // ffprobe calls; check the actual complete JSON artifact in that case.
+    if (result !== 0 && result !== -1) return NaN;
+    const bytes = await ffmpeg.readFile(output, 'utf8', { signal });
+    if (typeof bytes !== 'string') return NaN;
+    const info = JSON.parse(bytes) as { streams?: Array<{codec_type?: string; duration?: string}>, format?: { duration?: string } };
+    const mediaStreams = info.streams?.filter(s => s.codec_type === 'video' || s.codec_type === 'audio');
+    const stream = mediaStreams?.find(s => s.codec_type === (track === 'v' ? 'video' : 'audio'));
+    if (!stream) return NaN;
+    const duration = Number(stream.duration);
+    if (Number.isFinite(duration) && duration > 0) return duration;
+    // Container duration only identifies the selected track when the file
+    // carries just one media stream (not a different-length embedded audio).
+    return mediaStreams?.length === 1 ? Number(info.format?.duration) : NaN;
+  } catch (error) {
+    signal?.throwIfAborted();
+    console.warn('Could not verify related media duration:', error);
+    return NaN;
+  } finally {
+    await ffmpeg.deleteFile(output).catch(() => undefined);
+  }
+}
+
+/** Separate streams from one post should describe the same timeline.
+ * Reject measurable mismatches. If a container does not expose durations,
+ * preserve both complete tracks without clipping and warn the user. */
+export async function requireMatchingRelatedMedia(ffmpeg: FFmpeg, video: string, audio: string, signal?: AbortSignal): Promise<boolean> {
+  const videoDuration = await trackDuration(ffmpeg, video, 'v', signal);
+  const audioDuration = await trackDuration(ffmpeg, audio, 'a', signal);
+  if (!Number.isFinite(videoDuration) || !Number.isFinite(audioDuration) || videoDuration <= 0 || audioDuration <= 0) return false;
+  if (!relatedMediaDurationsMatch(videoDuration, audioDuration)) throw new RelatedMediaDurationError();
+  return true;
+}
+
 export function buildFinalMediaFfmpegArgs({
   videoInput,
   audioInput,
@@ -520,12 +580,7 @@ export function buildFinalMediaFfmpegArgs({
   if (title?.trim()) args.push('-metadata', `title=${title.trim()}`);
   if (sourceUrl?.trim()) args.push('-metadata', `comment=Source: ${sourceUrl.trim()}`);
   args.push('-movflags', '+faststart');
-  // `-shortest` is useful when only video + a separately downloaded audio
-  // track are present, but it must not consider a short subtitle/cover stream
-  // and accidentally truncate the finished movie.
-  if (audioIndex !== null && subtitleIndex === null && coverIndex === null) {
-    args.push('-shortest');
-  }
+  // Preserve both complete streams; never silently shorten the video.
   args.push(output);
   return args;
 }
@@ -610,6 +665,7 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
     ffmpeg.on('progress', handleProgress);
 
     try {
+      if (audioName && !await requireMatchingRelatedMedia(ffmpeg, videoName, audioName, input.signal)) input.onWarning?.('duration-unverified');
       const selectedAudioFile = audio?.file || video.file;
       const audioCodec: 'copy' | 'aac' = shouldStreamCopyAudio(selectedAudioFile) ? 'copy' : 'aac';
       checkFFmpegExit(await ffmpeg.exec(buildFinalMediaFfmpegArgs({

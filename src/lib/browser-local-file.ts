@@ -1,3 +1,5 @@
+import { assertMediaAccess, fetchMediaResource } from '@/lib/media-download-access';
+
 export interface BrowserLocalDownloadProgress {
   loaded: number
   total: number
@@ -16,6 +18,7 @@ interface DownloadToLocalFileOptions {
   signal?: AbortSignal
   headers?: HeadersInit
   onProgress?: (progress: BrowserLocalDownloadProgress) => void
+  selectedMedia?: boolean
 }
 
 function hasOpfs(): boolean {
@@ -153,14 +156,17 @@ export async function downloadToBrowserLocalFile({
   signal,
   headers,
   onProgress,
+  selectedMedia = false,
 }: DownloadToLocalFileOptions): Promise<BrowserLocalFile> {
-  const response = await fetch(url, {
+  const request = selectedMedia ? fetchMediaResource : fetch;
+  const response = await request(url, {
     method: 'GET',
     cache: 'no-store',
     signal,
     headers,
   })
 
+  assertMediaAccess(response);
   if (!response.ok) {
     throw new Error(`Download failed with HTTP ${response.status}`)
   }
@@ -175,12 +181,13 @@ export async function downloadToBrowserLocalFile({
   }
 
   if (response.bodyUsed) {
-    const retry = await fetch(url, {
+    const retry = await request(url, {
       method: 'GET',
       cache: 'no-store',
       signal,
       headers,
     })
+    assertMediaAccess(retry);
     if (!retry.ok) throw new Error(`Download retry failed with HTTP ${retry.status}`)
     return streamResponseToMemory(retry, filename, contentType, signal, onProgress)
   }
