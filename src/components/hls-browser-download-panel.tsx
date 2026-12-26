@@ -278,6 +278,7 @@ function createStreamingDownloadResponse({
     mimeType,
     signal,
     onChunkDownloaded,
+    onFormatMismatch,
 }: {
     targets: Array<{ url: string; byterange?: ByteRange; keyUrl?: string; iv?: Uint8Array }>
     resolution: PlaylistResolution
@@ -285,6 +286,7 @@ function createStreamingDownloadResponse({
     mimeType: string
     signal: AbortSignal
     onChunkDownloaded: (bytes: number) => void
+    onFormatMismatch: () => void
 }): Response {
     const keyCache = new Map<string, Promise<CryptoKey>>()
     let started = false
@@ -352,6 +354,9 @@ function createStreamingDownloadResponse({
                     flushReadyChunks()
                     controller.close()
                 } catch (error) {
+                    // Response.blob() may replace a stream's error with a
+                    // generic TypeError. Preserve the observed local cause.
+                    if (error instanceof HlsContainerError) onFormatMismatch()
                     controller.error(error)
                 }
             })()
@@ -543,6 +548,7 @@ export function HlsBrowserDownloadPanel({
         setPhase('downloading')
         resetDownloadMetrics()
         setStatus(dict.hlsDownload.downloadingStatus)
+        let formatMismatch = false
 
         try {
             const targets = [
@@ -570,6 +576,7 @@ export function HlsBrowserDownloadPanel({
                 extension,
                 mimeType,
                 signal: controller.signal,
+                onFormatMismatch: () => { formatMismatch = true },
                 onChunkDownloaded: (bytes) => {
                     if (!mountedRef.current || taskVersionRef.current !== version || controller.signal.aborted) {
                         return
@@ -638,7 +645,7 @@ export function HlsBrowserDownloadPanel({
             cancelActiveTask()
             resetDownloadMetrics()
             setPhase('failed')
-            setStatus(error instanceof HlsContainerError ? dict.hlsDownload.formatMismatchStatus : dict.hlsDownload.downloadFailedStatus)
+            setStatus(formatMismatch || error instanceof HlsContainerError ? dict.hlsDownload.formatMismatchStatus : dict.hlsDownload.downloadFailedStatus)
             console.error('Browser HLS download failed:', error)
         } finally {
             finishTask(controller)
