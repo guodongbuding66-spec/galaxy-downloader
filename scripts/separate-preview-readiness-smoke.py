@@ -21,6 +21,7 @@ with io.BytesIO() as output:
         writer.setparams((1,2,16000,0,'NONE','not compressed'))
         writer.writeframes(b'\0'*(16000*2*2))
     SILENCE=output.getvalue()
+RETRY_NAMES={'zh':'重新检测','en':'Check again','zh-tw':'重新檢測','ja':'再確認','es':'Comprobar','ru':'Проверить'}
 VERSION=re.search(r"LOCAL_ENGINE_REQUIRED_VERSION = '([^']+)'",(ROOT/'src/lib/local-engine.ts').read_text())[1]
 
 async def main(origin, chromium, locales, widths, screenshots):
@@ -32,13 +33,15 @@ async def main(origin, chromium, locales, widths, screenshots):
             for width in widths:
                 ctx=await browser.new_context(viewport={'width':width,'height':844},service_workers='block')
                 batch_ready=False
-                errors=[]; hits=[]
+                errors=[]; hits=[]; status_hits=[]
                 async def intercept(route):
                     u=urlsplit(route.request.url)
                     if u.hostname in ('localhost','127.0.0.1') and u.port in (17836,17837):
                         headers={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET,OPTIONS','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Private-Network':'true'}
                         if route.request.method=='OPTIONS': return await route.fulfill(status=204,headers=headers)
-                        if u.path=='/status':return await route.fulfill(json={'ok':True,'version':VERSION,'bridgeProtocol':5,'batchDownloadReady':batch_ready,'imageDownloads':True,'queueCapacity':16},headers=headers)
+                        if u.path=='/status':
+                            status_hits.append(batch_ready)
+                            return await route.fulfill(json={'ok':True,'version':VERSION,'bridgeProtocol':5,'batchDownloadReady':batch_ready,'imageDownloads':True,'queueCapacity':16},headers=headers)
                         return await route.abort()
                     if route.request.url.startswith(origin+'/') and u.path=='/api/web-document':
                         return await route.fulfill(json={'success':True,'data':{'platform':'generic','url':SOURCE,'title':'Owned separate track QA','kind':'video','noteType':'video','videoAudioMode':'separate','downloadVideoUrl':VIDEO,'originDownloadVideoUrl':VIDEO,'downloadAudioUrl':AUDIO,'originDownloadAudioUrl':AUDIO,'mediaActions':{'video':'merge-then-download','audio':'direct-download'}}})
@@ -68,10 +71,18 @@ async def main(origin, chromium, locales, widths, screenshots):
                     await expect(partial).to_contain_text(VERSION+'+',timeout=12000)
                     assert '0.7.0' not in await partial.inner_text()
                     await photo('engine-partial')
+                    # Status and actions are sibling sections in the responsive
+                    # setup region. Use the exact localized accessible name,
+                    # never an accidental button position or legacy nesting.
+                    retry=pg.locator('[data-engine-setup-region]').get_by_role('button',name=RETRY_NAMES[lang],exact=True)
+                    await expect(retry).to_have_count(1)
+                    await expect(retry).to_be_enabled()
+                    before_retry=len(status_hits)
+                    assert before_retry and not any(status_hits)
                     batch_ready=True
-                    retry=pg.locator('div:has(> [data-engine-setup-status="limited"])').get_by_role('button').last
                     await retry.click()
                     await expect(pg.locator('[data-engine-setup-status="ready"]')).to_contain_text(VERSION,timeout=12000)
+                    assert any(status_hits[before_retry:]),status_hits
                     await photo('engine-ready')
                     await pg.locator('#url').fill(SOURCE)
                     await pg.locator('form button[type=submit]').first.click()
@@ -86,7 +97,7 @@ async def main(origin, chromium, locales, widths, screenshots):
                     await pg.wait_for_function("Array.from(document.querySelectorAll('audio')).some(a=>a.readyState>=2 && a.currentTime>0.05)",timeout=10000)
                     await photo('audio')
                     assert hits and not errors and await pg.evaluate('document.documentElement.scrollWidth<=innerWidth'),(hits,errors)
-                    result={'locale':lang,'width':width,'result':'PASS','playback':'actual generated silent audio track only','engine':'partial then confirmed ready','screens':files}
+                    result={'locale':lang,'width':width,'result':'PASS','playback':'actual generated silent audio track only','engine':'partial then confirmed ready','retryAccessibleName':RETRY_NAMES[lang],'limitedStatusRequests':before_retry,'readyStatusRequests':sum(status_hits[before_retry:]),'screens':files}
                     results.append(result);print(json.dumps(result,ensure_ascii=False),flush=True)
                 finally:await ctx.close()
         await browser.close()
