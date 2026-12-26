@@ -52,6 +52,26 @@ describe('strict legacy playback JSON', () => {
             await expect(run()).rejects.toThrow()
             expect(fetcher).toHaveBeenCalledTimes(1)
         })
+    it.each([
+        [{success:true, url:media, status:200, details:{upstreamStatus:403}}, 'ACCESS_DENIED'],
+        [{success:true, data:{url:media, status:200, details:{upstreamStatus:'403'}}}, 'ACCESS_DENIED'],
+        [{success:true, url:media, details:{upstreamStatus:401}}, 'AUTH_REQUIRED'],
+        [{success:true, data:{url:media, details:{upstreamStatus:429}}}, 'RATE_LIMITED'],
+        [{success:false, url:media, data:{details:{upstreamStatus:403}}}, 'ACCESS_DENIED'],
+        [{success:true, url:media, code:'CAPTCHA_REQUIRED'}, 'ACCESS_DENIED'],
+        [{success:true, data:{url:media, code:' CAPTCHA_REQUIRED '}}, 'ACCESS_DENIED'],
+        [{success:true, url:media, code:'TOO_MANY_REQUESTS'}, 'RATE_LIMITED'],
+        [{success:false, url:media, data:{code:'TOO_MANY_REQUESTS'}}, 'RATE_LIMITED'],
+    ])('stops on structured denial even in successful HTTP JSON: %j', async (payload, code) => {
+        const fetcher = mock(Response.json(payload))
+        await expect(run()).rejects.toMatchObject({ name: expect.any(String), code })
+        expect(fetcher).toHaveBeenCalledTimes(1)
+    })
+    it('does not accept an upstream failure status even if a media URL is present', async () => {
+        const fetcher = mock(Response.json({success:true, url:media, details:{upstreamStatus:502}}))
+        await expect(run()).rejects.toThrow()
+        expect(fetcher).toHaveBeenCalledTimes(1)
+    })
     it('rejects unconfigured endpoints or a different source without a request', async () => {
         const fetcher = mock(Response.json({url:media}))
         await expect(run(job.href.replace(job.origin,'https://unconfigured.example.org'))).rejects.toThrow()

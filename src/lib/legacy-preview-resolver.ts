@@ -23,7 +23,11 @@ export class PreviewAccessError extends Error {
     constructor(readonly code: PreviewDenialCode) { super(code) }
 }
 function rejectAccess(status: unknown, code?: unknown): void {
-    const known = typeof code === 'string' ? code.trim().toUpperCase() : ''
+    const supplied = typeof code === 'string' ? code.trim().toUpperCase() : ''
+    // Some shared resolvers use their own challenge/rate-limit code names.
+    // A challenge is a refusal to grant access, not an alternate-source signal.
+    const known = supplied === 'CAPTCHA_REQUIRED' ? 'ACCESS_DENIED'
+        : supplied === 'TOO_MANY_REQUESTS' ? 'RATE_LIMITED' : supplied
     const statuses: Record<number, PreviewDenialCode> = {
         401: 'AUTH_REQUIRED', 403: 'ACCESS_DENIED', 429: 'RATE_LIMITED', 404: 'NOT_FOUND', 410: 'NOT_FOUND',
     }
@@ -33,10 +37,16 @@ function rejectAccess(status: unknown, code?: unknown): void {
     const reason = statuses[Number(status)] || explicit
     if (reason) throw new PreviewAccessError(reason)
 }
-const isRejected = (data?: JsonObject | null): boolean => Boolean(data && (data.success === false || data.ready === false || data.error
-    || Number(data.status) >= 400 || isTerminalParseCode(data.code)))
 const asObject = (value: unknown): JsonObject | null =>
     value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : null
+function rejectPayloadAccess(data: JsonObject): void {
+    // HTTP 200 can wrap an upstream refusal. Inspect the explicit upstream
+    // status as well as the envelope before accepting any returned media URL.
+    rejectAccess(asObject(data.details)?.upstreamStatus)
+    rejectAccess(data.status, data.code)
+}
+const isRejected = (data?: JsonObject | null): boolean => Boolean(data && (data.success === false || data.ready === false || data.error
+    || Number(data.status) >= 400 || Number(asObject(data.details)?.upstreamStatus) >= 400 || isTerminalParseCode(data.code)))
 
 function rejectPreview(): never {
     throw new Error('Preview resolver did not return a public playable stream')
@@ -73,11 +83,10 @@ async function readBoundedJson(response: Response, signal: AbortSignal): Promise
 function resolvedUrl(payload: unknown, resolver: URL, source: URL): URL {
     const data = asObject(payload)
     if (!data) return rejectPreview()
-    rejectAccess(data.status, data.code)
-    if (isRejected(data)) return rejectPreview()
     const nested = asObject(data.data)
-    if (nested) rejectAccess(nested.status, nested.code)
-    if (isRejected(nested)) return rejectPreview()
+    rejectPayloadAccess(data)
+    if (nested) rejectPayloadAccess(nested)
+    if (isRejected(data) || isRejected(nested)) return rejectPreview()
     const raw = [data.url, data.downloadUrl, data.data, nested?.url, nested?.downloadUrl, nested?.download_url]
         .find(value => typeof value === 'string' && value.trim())
     if (typeof raw !== 'string') return rejectPreview()
