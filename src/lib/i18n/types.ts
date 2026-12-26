@@ -2,6 +2,8 @@ import type {ApiErrorCode} from '@/lib/types'
 
 export interface ResultDict {
     title: string;
+    parsedUnconfirmed: string;
+    parsedContent: Record<'documentBody' | 'documentSummary' | 'document' | 'documentMedia' | 'product' | 'text' | 'image' | 'imageText' | 'video' | 'audio' | 'mixed' | 'collection' | 'unconfirmed', string>;
     videoList: string;
     videoCount: string;
     downloadVideo: string;

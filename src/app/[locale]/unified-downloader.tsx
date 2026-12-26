@@ -20,6 +20,7 @@ import {
     CheckCircle2,
     ChevronDown,
     ClipboardPaste,
+    Info,
     Loader2,
     PackageCheck,
     X,
@@ -33,7 +34,8 @@ import { readRecentParseHistory } from '@/lib/recent-parse-history';
 import { DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
 import { useDictionary } from '@/i18n/client';
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors';
-import { getPlatformLabel, normalizePlatform } from '@/lib/platforms';
+import { normalizePlatform } from '@/lib/platforms';
+import { getParsedResultStatus } from '@/lib/parse-result-label';
 import { isUnifiedParseRefreshRequired, requestUnifiedParse } from '@/lib/unified-parse';
 
 const ContentCollectionWorkbench = dynamic(() => import('@/components/downloader/ContentCollectionWorkbench').then(m => m.ContentCollectionWorkbench), { ssr: false });
@@ -570,6 +572,8 @@ export function UnifiedDownloader({
         };
     }, []);
 
+    const parsedStatus = parseResult ? getParsedResultStatus(parseResult, dict) : null;
+
     return (
         <div className="min-h-screen flex flex-col bg-background">
             <DeferredAudioExtractDialog
@@ -732,11 +736,12 @@ export function UnifiedDownloader({
 
                     {/* Parse success belongs to the result flow, not a floating
                         overlay that conceals the next focusable/mobile control. */}
-                    <div data-parse-success-status role="status" aria-live="polite" aria-atomic="true"
+                    <div data-parse-success-status data-parse-status-kind={parsedStatus ? (parsedStatus.identified ? "identified" : "unconfirmed") : undefined} role="status" aria-live="polite" aria-atomic="true"
                         className={parseResult ? "flex min-w-0 items-start gap-2 px-1 text-[13px] font-medium leading-5 text-foreground" : "sr-only"}>
-                        {parseResult ? <>
-                            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--success))]" aria-hidden="true" />
-                            <span className="min-w-0 break-words">{`${dict.toast.douyinParseSuccess} · ${getPlatformLabel(normalizePlatform(parseResult.platform), dict)}`}</span>
+                        {parsedStatus ? <>
+                            {parsedStatus.identified ? <CheckCircle2 data-parse-status-icon="success" className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--success))]" aria-hidden="true" />
+                                : <Info data-parse-status-icon="info" className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />}
+                            <span className="min-w-0 break-words">{parsedStatus.text}</span>
                         </> : ''}
                     </div>
 

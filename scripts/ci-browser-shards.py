@@ -25,14 +25,14 @@ ORIGINAL_REQUIRED=(
     "collection-offline-reader", "collection-integrity", "collection-cancel",
     "collection-archive-denial", "collection-zip-packing", "collection-snapshot",
 )
-ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption","advanced-controls","local-engine-presentation","back-to-top","downloader-visual-system","navigation-motion","batch-workbench-visual","recent-history-visual","recent-history-variant","feedback-flow","alert-dialog-motion","support-layout","document-actions","platform-directory-design")
+ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption","advanced-controls","local-engine-presentation","back-to-top","downloader-visual-system","navigation-motion","batch-workbench-visual","recent-history-visual","recent-history-variant","feedback-flow","alert-dialog-motion","support-layout","document-actions","platform-directory-design","parse-result-label")
 EVIDENCE_VERIFIERS={"audio-completeness":"audio_completeness_evidence", "audio-dialog-state":"audio_dialog_state_evidence",
                     "local-engine-terminal-status":"local_engine_terminal_evidence",
                     "toast-interruption":"toast_interruption_evidence", "advanced-controls":"advanced_controls_evidence",
                     "local-engine-presentation":"local_engine_presentation_evidence", "back-to-top":"back_to_top_evidence",
                     "downloader-visual-system":"downloader_visual_system_evidence", "navigation-motion":"navigation_motion_evidence",
                     "batch-workbench-visual":"batch_workbench_visual_evidence",
-                    "recent-history-visual":"recent_history_visual_evidence", "recent-history-variant":"recent_history_variant_evidence","feedback-flow":"feedback_flow_evidence","alert-dialog-motion":"alert_dialog_motion_evidence","support-layout":"support_layout_evidence","document-actions":"document_actions_evidence","platform-directory-design":"platform_directory_design_evidence"}
+                    "recent-history-visual":"recent_history_visual_evidence", "recent-history-variant":"recent_history_variant_evidence","feedback-flow":"feedback_flow_evidence","alert-dialog-motion":"alert_dialog_motion_evidence","support-layout":"support_layout_evidence","document-actions":"document_actions_evidence","platform-directory-design":"platform_directory_design_evidence","parse-result-label":"parse_result_label_evidence"}
 REQUIRED=ORIGINAL_REQUIRED+ADDITIONAL_REQUIRED
 SHARDS={
     "navigation": ("navigation-accessibility","locale-navigation","platform-grid-layout",
@@ -47,9 +47,9 @@ SHARDS={
     "queue": ("batch-receipt","local-image-queue","image-cross-admission","collection-snapshot","video-preview","local-engine-terminal-status","batch-workbench-visual"),
     "collection": ("collection-offline-reader","collection-integrity","collection-cancel",
                    "collection-archive-denial","collection-zip-packing","local-engine-presentation","platform-directory-design"),
-    # The support interaction flow is placed on the lighter audio runner to
-    # balance wall time. It uses only its own local fixtures and permissions.
-    "audio": ("audio-completeness","audio-dialog-state","support-layout"),
+    # Support and result-status interaction flows belong to this lighter
+    # runner for wall-time balancing; both use only their own loopback fixtures.
+    "audio": ("audio-completeness","audio-dialog-state","support-layout","parse-result-label"),
 }
 
 MAX_BUNDLE_BYTES=512*1024*1024
@@ -61,7 +61,7 @@ def validate_plan(shards=SHARDS):
     require(all(isinstance(group,tuple) and group for group in shards.values()), "Empty or malformed shard")
     members=[item for group in shards.values() for item in group]
     require(len(ORIGINAL_REQUIRED)==24 and len(set(ORIGINAL_REQUIRED))==24, "Original browser test inventory changed")
-    require(len(REQUIRED)==41 and len(set(REQUIRED))==41, "Original or added browser test inventory changed")
+    require(len(REQUIRED)==42 and len(set(REQUIRED))==42, "Original or added browser test inventory changed")
     require(Counter(members)==Counter(REQUIRED),"Browser CI plan contains missing, duplicate or unexpected tests")
 
 def git(repo,*args):
