@@ -1,3 +1,4 @@
+import {ParserUpstreamRefusal} from '@/lib/parser-upstream-refusal'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { fetchVimeoControlJson, fetchVimeoControlPage } from '@/lib/vimeo-control'
@@ -266,6 +267,7 @@ export async function GET(request: NextRequest) {
     }
     return noStoreJson(payload)
   } catch (error) {
+    if (error instanceof ParserUpstreamRefusal) return noStoreJson({success:false, code:error.code, status:error.status},error.status)
     return noStoreJson({
       success: false,
       code: 'UPSTREAM_ERROR',

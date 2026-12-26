@@ -82,6 +82,13 @@ describe('strict legacy playback JSON', () => {
         mock(new Response('not media', {headers:{'Content-Type':type}}))
         await expect(run()).rejects.toThrow()
     })
+    it.each([[403,'application/json','json'],[200,'text/html','html']] as const)('reports observed resolver response %s %s only once', async (status, type, mime) => {
+        const fetcher = mock(new Response('not playable', {status, headers:{'Content-Type':type}}))
+        const evidence = vi.fn()
+        await expect(resolveLegacyPlaybackJob(job.href, source, 'video', new AbortController().signal, base, evidence)).rejects.toThrow()
+        expect(evidence).toHaveBeenCalledExactlyOnceWith({httpStatus:status,mime})
+        expect(fetcher).toHaveBeenCalledTimes(1)
+    })
     it('rejects oversized JSON and truncated JSON', async () => {
         mock(Response.json({url:media, filler:'x'.repeat(65536)}))
         await expect(run()).rejects.toThrow()

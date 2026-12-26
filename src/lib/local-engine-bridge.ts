@@ -1,5 +1,5 @@
 import { abortableResult } from '@/lib/abortable-result'
-import { isTerminalParseCode } from '@/lib/parse-access-policy'
+import { terminalParseRefusal } from '@/lib/parse-access-policy'
 import {
   LOCAL_ENGINE_REQUIRED_VERSION,
   type LocalEngineAdvancedOptions,
@@ -285,21 +285,6 @@ function versionAtLeast(value: string, minimum: string): boolean {
     if (current[index] < required[index]) return false
   }
   return true
-}
-
-function detectBrowserForCookies(): LocalEngineBrowser {
-  if (typeof navigator === 'undefined') return 'none'
-  const userAgent = navigator.userAgent.toLowerCase()
-  if (userAgent.includes('edg/')) return 'edge'
-  if (userAgent.includes('firefox/')) return 'firefox'
-  if (userAgent.includes('chrome/') || userAgent.includes('crios/')) return 'chrome'
-  return 'none'
-}
-
-function parseBrowserCandidates(): LocalEngineBrowser[] {
-  const current = detectBrowserForCookies()
-  const candidates: LocalEngineBrowser[] = [current, 'edge', 'chrome', 'firefox']
-  return [...new Set(candidates)].filter((value) => value !== 'none') as LocalEngineBrowser[]
 }
 
 function errorText(error: unknown): string {
@@ -648,27 +633,8 @@ function parseFailureDetail(payload: UnifiedParseResult | null, response: Respon
   return payload?.error || payload?.message || `HTTP ${response.status}`
 }
 
-function browserCookieDatabaseFailure(detail: string): boolean {
-  const normalized = detail.toLowerCase()
-  const patterns = [
-    'browser_cookie_unavailable',
-    'could not copy chrome cookie database',
-    'could not copy edge cookie database',
-    'could not copy firefox cookie database',
-    'cookie database is locked',
-    'database is locked',
-    'failed to decrypt with dpapi',
-    'failed to decrypt cookie',
-    'no such table: meta',
-    'no such table: cookies',
-    'sqlite3.operationalerror',
-  ]
-  return patterns.some((pattern) => normalized.includes(pattern))
-}
-
 export async function parseWithLocalEngine(sourceUrl: string, signal?: AbortSignal): Promise<UnifiedParseResult | null> {
   signal?.throwIfAborted()
-  let authorizationRequired = false
   try {
     const status = await getLocalEngineBridgeStatus(signal)
     signal?.throwIfAborted()
@@ -684,67 +650,22 @@ export async function parseWithLocalEngine(sourceUrl: string, signal?: AbortSign
 
     const publicAttempt = await parseWithBrowser(sourceUrl, 'none', signal)
     signal?.throwIfAborted()
+    const refusal = terminalParseRefusal(publicAttempt.response.status, publicAttempt.payload)
+    if (refusal) {
+      lastBridgeDiagnostic = refusal.code
+      // The automatic web parser must not switch browser identities or
+      // backends after a refusal. Explicit desktop tasks are independent.
+      return {success:false, ...refusal, requestId:publicAttempt.payload?.requestId, details:publicAttempt.payload?.details}
+    }
     if (publicAttempt.response.ok && publicAttempt.payload?.success && publicAttempt.payload.data) {
       lastBridgeDiagnostic = null
       return publicAttempt.payload
     }
-
-    const publicCode = String(publicAttempt.payload?.code || '')
-    const publicDetail = parseFailureDetail(publicAttempt.payload, publicAttempt.response)
-    if (publicCode !== 'AUTH_REQUIRED') {
-      lastBridgeDiagnostic = publicDetail
-      return isTerminalParseCode(publicCode) ? publicAttempt.payload : null
-    }
-
-    authorizationRequired = true
-    const browsers = parseBrowserCandidates()
-    let lastAuthDetail = publicDetail
-    let cookieFailureSeen = false
-
-    for (const browser of browsers) {
-      signal?.throwIfAborted()
-      const { payload, response } = await parseWithBrowser(sourceUrl, browser, signal)
-      signal?.throwIfAborted()
-      if (response.ok && payload?.success && payload.data) {
-        lastBridgeDiagnostic = null
-        return payload
-      }
-
-      const code = String(payload?.code || '')
-      const detail = parseFailureDetail(payload, response)
-      lastAuthDetail = detail
-
-      if (code === 'BROWSER_COOKIE_UNAVAILABLE' || browserCookieDatabaseFailure(`${code} ${detail}`)) {
-        cookieFailureSeen = true
-        continue
-      }
-      if (code === 'AUTH_REQUIRED') continue
-
-      lastBridgeDiagnostic = detail
-      if (isTerminalParseCode(code) && payload) return payload
-      // The anonymous request had explicitly required authorization. A
-      // subsequent ordinary local failure does not grant access elsewhere.
-      return { success: false, code: 'AUTH_REQUIRED', status: 401, error: detail }
-    }
-
-    lastBridgeDiagnostic = cookieFailureSeen
-      ? '该内容需要登录状态，但当前可用浏览器的登录 Cookie 无法安全读取。请在一个浏览器中登录目标平台；如该浏览器正在占用 Cookie 数据库，可完全退出后重试。'
-      : lastAuthDetail
-    // Existing local authorization attempts have finished. Preserve their
-    // final structured denial so the website cannot retry an unrelated
-    // remote backend as an access-control workaround.
-    return {
-      success: false,
-      code: cookieFailureSeen ? 'BROWSER_COOKIE_UNAVAILABLE' : 'AUTH_REQUIRED',
-      status: cookieFailureSeen ? 409 : 401,
-      error: lastBridgeDiagnostic,
-    }
+    lastBridgeDiagnostic = parseFailureDetail(publicAttempt.payload, publicAttempt.response)
+    return null
   } catch (error) {
     signal?.throwIfAborted()
     lastBridgeDiagnostic = localNetworkHelp(errorText(error))
-    if (authorizationRequired) {
-      return { success: false, code: 'AUTH_REQUIRED', status: 401, error: lastBridgeDiagnostic }
-    }
     return null
   }
 }

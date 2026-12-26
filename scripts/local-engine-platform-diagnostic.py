@@ -315,13 +315,15 @@ def diagnose_platform(
             platform=platform,
             status=STATUS_NO_FIXTURE,
             matching_extractors=matching_extractors,
-            note="yt-dlp has a matching extractor but currently exposes no usable public test fixture for this platform.",
+            note="Matching extractor exists; no reviewed authorized test fixture is configured. Not tested.",
         )
 
     attempts: list[Attempt] = []
-    for candidate in candidates[:max_candidates]:
+    for candidate in candidates[:min(max_candidates, 1)]:
         attempt = probe_fixture(executable, candidate, timeout)
         attempts.append(attempt)
+        if attempt.status in {STATUS_COOKIE, STATUS_CLOUD, STATUS_GEO}:
+            break
         if attempt.status == STATUS_PASS:
             return PlatformDiagnostic(
                 platform=platform,

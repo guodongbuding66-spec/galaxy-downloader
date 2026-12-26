@@ -1,5 +1,7 @@
 import { assertMediaAccess, fetchMediaResource } from '@/lib/media-download-access';
 
+import { verifyWholeMediaSize, wholeMediaLength } from './whole-media-response';
+
 export interface BrowserLocalDownloadProgress {
   loaded: number
   total: number
@@ -171,12 +173,25 @@ export async function downloadToBrowserLocalFile({
     throw new Error(`Download failed with HTTP ${response.status}`)
   }
 
+  const expected = wholeMediaLength(response)
+  let local: BrowserLocalFile | undefined
   if (hasOpfs()) {
     try {
-      return await streamResponseToOpfs(response, filename, signal, onProgress)
+      local = await streamResponseToOpfs(response, filename, signal, onProgress)
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') throw error
       console.warn('[Galaxy Local] OPFS streaming failed, falling back to memory:', error)
+    }
+  }
+
+  if (local) {
+    try {
+      signal?.throwIfAborted()
+      verifyWholeMediaSize(local.file.size, expected)
+      return local
+    } catch (error) {
+      await local.cleanup()
+      throw error
     }
   }
 
@@ -189,8 +204,15 @@ export async function downloadToBrowserLocalFile({
     })
     assertMediaAccess(retry);
     if (!retry.ok) throw new Error(`Download retry failed with HTTP ${retry.status}`)
-    return streamResponseToMemory(retry, filename, contentType, signal, onProgress)
+    const retryExpected = wholeMediaLength(retry)
+    const memory = await streamResponseToMemory(retry, filename, contentType, signal, onProgress)
+    signal?.throwIfAborted()
+    verifyWholeMediaSize(memory.file.size, retryExpected)
+    return memory
   }
 
-  return streamResponseToMemory(response, filename, contentType, signal, onProgress)
+  const memory = await streamResponseToMemory(response, filename, contentType, signal, onProgress)
+  signal?.throwIfAborted()
+  verifyWholeMediaSize(memory.file.size, expected)
+  return memory
 }

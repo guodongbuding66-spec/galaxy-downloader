@@ -4,6 +4,7 @@ colour videos and silent tracks are generated locally with system FFmpeg.
 """
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -51,9 +52,16 @@ async def smoke(args):
                 launch['proxy'] = {'server': os.environ['https_proxy']}
             browser = await p.chromium.launch(**launch)
             try:
-                for case in ['muxed-direct', 'muxed-job', 'separate-match', 'separate-short',
-                             'direct-denial', 'resolver-denial', 'transport-unknown',
-                             'resolver-get-unknown', 'resolver-private-url', 'resolver-source-url', 'resolver-nested-denial']:
+                cases = ['muxed-direct', 'muxed-job', 'separate-match', 'separate-short',
+                         'direct-denial', 'resolver-denial', 'transport-unknown', 'resolver-get-unknown',
+                         'resolver-private-url', 'resolver-source-url', 'resolver-nested-denial',
+                         'partial-206', 'partial-200', 'opaque-range', 'corrupt-200', 'error-document',
+                         'full-206', 'retry-complete']
+                if args.cases:
+                    requested = args.cases.split(',')
+                    if not set(requested).issubset(cases): raise ValueError('Unknown case')
+                    cases = requested
+                for case in cases:
                     context = await browser.new_context(service_workers='block', accept_downloads=True, ignore_https_errors=args.use_env_proxy)
                     page = await context.new_page()
                     calls, errors, downloads = [], [], []
@@ -90,6 +98,20 @@ async def smoke(args):
                                 return await r.abort()
                             name = ('video.mp4' if separate else 'muxed.mp4') if req.url == video else (
                                 'short.m4a' if case == 'separate-short' else 'audio.m4a')
+                            if req.url == video and case in ['partial-206','partial-200','opaque-range','corrupt-200',
+                                    'full-206','error-document','retry-complete']:
+                                full = (folder/name).read_bytes()
+                                attempt = calls.count('direct ' + req.url)
+                                if case == 'error-document':
+                                    return await r.fulfill(status=200,content_type='text/html',body='<html>no media</html>',headers=cors)
+                                n = len(full) if case == 'full-206' or (case == 'retry-complete' and attempt == 2) else int(len(full)*.88)
+                                status = 200 if case in ('partial-200','corrupt-200') else 206
+                                headers = {**cors, 'content-type':'video/mp4','content-length':str(n)}
+                                if case != 'corrupt-200':
+                                    headers['content-range'] = f'bytes 0-{n-1}/{len(full)}'
+                                if case != 'opaque-range':
+                                    headers['access-control-expose-headers'] = 'Content-Range,Content-Encoding'
+                                return await r.fulfill(status=status, body=full[:n], headers=headers)
                             return await r.fulfill(body=(folder / name).read_bytes(), headers={
                                 **cors, 'content-type': ('video/mp4' if req.url == video else 'audio/mp4')})
                         if u.path == '/api/download':
@@ -139,6 +161,14 @@ async def smoke(args):
                         assert await page.get_by_text('最佳可用', exact=True).count()
                         if not separate:
                             assert await page.get_by_text('保留视频原音轨', exact=True).count()
+                        bad_file = case in ['partial-206','partial-200','opaque-range','corrupt-200','error-document','retry-complete']
+                        if bad_file:
+                            await start.click()
+                            notice = '生成最终视频失败' if case == 'corrupt-200' else '来源未返回完整的媒体文件'
+                            await page.get_by_role('alert').filter(has_text=notice).first.wait_for(timeout=90000)
+                            assert await start.is_enabled() and not downloads and not errors
+                            assert not await page.get_by_text('100%', exact=True).count()
+                            assert calls.count('direct '+video) == 1, calls
                         if case in ['separate-short', 'direct-denial', 'resolver-denial', 'transport-unknown',
                              'resolver-get-unknown', 'resolver-private-url', 'resolver-source-url', 'resolver-nested-denial']:
                             await start.click()
@@ -147,7 +177,7 @@ async def smoke(args):
                             assert await start.is_enabled()
                             assert not downloads and not errors
                             assert not await page.get_by_text('100%', exact=True).count()
-                        else:
+                        elif not bad_file or case == 'retry-complete':
                             async with page.expect_download(timeout=90000) as pending:
                                 await start.click()
                             file = folder / 'result.mp4'
@@ -158,6 +188,7 @@ async def smoke(args):
                             assert all(abs(float(s['duration']) - 3.0) < .1 for s in info['streams']), info
                             run('ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', str(file), '-f', 'null', '-')
                             assert len(downloads) == 1 and not errors
+                            print('Verified complete output', file.stat().st_size, hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
                             file.unlink()
                         resolvers = [x for x in calls if isinstance(x, tuple)]
                         assert not any(x[2] != [source] or x[3] != ['video'] for x in resolvers), calls
@@ -179,5 +210,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin', default='http://127.0.0.1:8787')
     parser.add_argument('--chromium')
+    parser.add_argument('--cases', help='Comma-separated subset of the supported fixture cases')
     parser.add_argument('--use-env-proxy', action='store_true')
     asyncio.run(smoke(parser.parse_args()))

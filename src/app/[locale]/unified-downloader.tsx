@@ -32,7 +32,7 @@ import { DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
 import { useDictionary } from '@/i18n/client';
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors';
 import { getPlatformLabel, normalizePlatform } from '@/lib/platforms';
-import { UnifiedParseReloadError, requestUnifiedParse } from '@/lib/unified-parse';
+import { isUnifiedParseRefreshRequired, requestUnifiedParse } from '@/lib/unified-parse';
 
 const ContentCollectionWorkbench = dynamic(() => import('@/components/downloader/ContentCollectionWorkbench').then(m => m.ContentCollectionWorkbench), { ssr: false });
 
@@ -304,6 +304,11 @@ export function UnifiedDownloader({
             return;
         }
 
+        if (isUnifiedParseRefreshRequired()) {
+            setError(dict.errors.api.PAGE_PARSE_LIMIT);
+            return;
+        }
+
         const now = Date.now();
         if (now - lastParseTimeRef.current < 3000) {
             return;
@@ -328,11 +333,6 @@ export function UnifiedDownloader({
             setUrl(current => current === input ? '' : current);
         } catch (err) {
             if (turn !== requestId.current) return;
-            if (err instanceof UnifiedParseReloadError) {
-                setLoading(false);
-                return;
-            }
-
             if (isApiRequestError(err)) {
                 console.error('Unified parse request failed', {
                     code: err.code,
@@ -461,10 +461,6 @@ export function UnifiedDownloader({
                 } : null);
             } catch (err) {
                 if (cancelled || turn !== requestId.current) {
-                    return;
-                }
-
-                if (err instanceof UnifiedParseReloadError) {
                     return;
                 }
 

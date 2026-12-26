@@ -1,4 +1,5 @@
 import { parse as parseHls } from 'hls-parser'
+import { IncompleteMediaError } from './whole-media-response'
 
 export interface VariantCandidate {
     bandwidth: number
@@ -78,15 +79,13 @@ export function buildSequenceIv(sequence: number): Uint8Array {
 }
 
 function toByteRange(value?: { length: number, offset?: number }): ByteRange | undefined {
-    if (!value || !Number.isFinite(value.length) || value.length <= 0) {
-        return undefined
-    }
-
-    const start = Number.isFinite(value.offset) ? Number(value.offset) : 0
-    return {
-        start,
-        end: start + Number(value.length) - 1,
-    }
+    if (!value) return undefined
+    // A malformed explicit interval must not silently become a full-file GET.
+    const start = value.offset ?? 0
+    const end = start + (value.length - 1)
+    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(value.length) ||
+        value.length <= 0 || !Number.isSafeInteger(end)) throw new IncompleteMediaError()
+    return { start, end }
 }
 
 function normalizeIv(iv?: ArrayBuffer): Uint8Array | undefined {
@@ -117,10 +116,38 @@ export function pickBestVariant(playlistText: string, playlistUrl: string): Vari
     return variants.sort((left, right) => right.bandwidth - left.bandwidth)[0] || null
 }
 
+// hls-parser accepts parseFloat-style prefixes (e.g. "3@8junk") and can
+// turn malformed offsets into zero. Validate the original tokens first.
+function validateDeclaredRanges(raw: string) {
+    const valid = (s: string) => /^\d+(?:@\d+)?$/.test(s)
+    for (const line of raw.split(/\r?\n/)) {
+        const tag = line.trim()
+        if (tag === '#EXT-X-BYTERANGE' ||
+            (tag.startsWith('#EXT-X-BYTERANGE:') && !valid(tag.slice('#EXT-X-BYTERANGE:'.length))))
+            throw new IncompleteMediaError()
+        if (!tag.startsWith('#EXT-X-MAP:')) continue
+        const attrs = tag.slice('#EXT-X-MAP:'.length)
+        let quoted = false, found = false, from = 0
+        // Commas within quoted URI values are data, not attribute separators.
+        for (let i = 0; i <= attrs.length; i++) {
+            if (attrs[i] === '"') quoted = !quoted
+            if (i !== attrs.length && (attrs[i] !== ',' || quoted)) continue
+            const attr = attrs.slice(from,i).trim()
+            from = i+1
+            if (!/^BYTERANGE(?:\s*=|$)/.test(attr)) continue
+            const value = /^BYTERANGE="([^"]*)"$/.exec(attr)
+            if (found || !value || !valid(value[1])) throw new IncompleteMediaError()
+            found = true
+        }
+        if (quoted) throw new IncompleteMediaError()
+    }
+}
+
 export function parseHlsMediaPlaylist(
     playlistText: string,
     playlistUrl: string
 ): ParsedHlsMediaPlaylist {
+    validateDeclaredRanges(playlistText)
     const parsed = parsePlaylist(playlistText)
     if (parsed.isMasterPlaylist) {
         throw new Error('Expected an HLS media playlist but received a master playlist')

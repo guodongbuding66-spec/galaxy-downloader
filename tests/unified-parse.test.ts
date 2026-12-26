@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { UnifiedParseResult } from '../src/lib/types.ts'
 import {
-    UnifiedParseReloadError,
     requestUnifiedParse,
     resetUnifiedParseAttemptCountForTests,
 } from '../src/lib/unified-parse.ts'
@@ -20,7 +19,7 @@ const responsePayload = {
     },
 } satisfies UnifiedParseResult
 
-describe('requestUnifiedParse reload guard', () => {
+describe('requestUnifiedParse page limit', () => {
     const reload = vi.fn()
     const dispatchEvent = vi.fn()
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(responsePayload), {
@@ -59,7 +58,7 @@ describe('requestUnifiedParse reload guard', () => {
         resetUnifiedParseAttemptCountForTests()
     })
 
-    it('reloads on the 61st parse attempt before sending another parse request', async () => {
+    it('preserves the page and refuses the 61st parse without another network request', async () => {
         for (let index = 0; index < 60; index += 1) {
             await requestUnifiedParse('https://example.com/watch?v=1')
         }
@@ -67,11 +66,9 @@ describe('requestUnifiedParse reload guard', () => {
         expect(parseRequestCount()).toBe(60)
         expect(statsRequestCount()).toBe(60)
 
-        await expect(requestUnifiedParse('https://example.com/watch?v=1')).rejects.toBeInstanceOf(
-            UnifiedParseReloadError
-        )
+        await expect(requestUnifiedParse('https://example.com/watch?v=1')).rejects.toMatchObject({code:'PAGE_PARSE_LIMIT'})
 
-        expect(reload).toHaveBeenCalledTimes(1)
+        expect(reload).not.toHaveBeenCalled()
         expect(parseRequestCount()).toBe(60)
         expect(statsRequestCount()).toBe(60)
     })
@@ -89,7 +86,7 @@ describe('requestUnifiedParse reload guard', () => {
         expect(dispatchEvent.mock.calls[0][0].type).toBe(TODAY_PARSE_STATS_REFRESH_EVENT)
     })
 
-    it('defers the reload during an explicit resumable batch but preserves the ordinary threshold', async () => {
+    it('lets resumable batch work finish but does not reload or send an ordinary request at the limit', async () => {
         for (let index = 0; index < 58; index += 1) await requestUnifiedParse('https://example.com/watch?v=1')
         const signal = new AbortController().signal
         for (let index = 0; index < 7; index += 1) {
@@ -97,8 +94,8 @@ describe('requestUnifiedParse reload guard', () => {
         }
         expect(reload).not.toHaveBeenCalled()
         expect(parseRequestCount()).toBe(65)
-        await expect(requestUnifiedParse('https://example.com/watch?v=1')).rejects.toBeInstanceOf(UnifiedParseReloadError)
-        expect(reload).toHaveBeenCalledTimes(1)
+        await expect(requestUnifiedParse('https://example.com/watch?v=1')).rejects.toMatchObject({code:'PAGE_PARSE_LIMIT'})
+        expect(reload).not.toHaveBeenCalled()
         expect(parseRequestCount()).toBe(65)
     })
 })

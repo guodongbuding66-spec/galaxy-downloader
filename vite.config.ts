@@ -4,6 +4,20 @@ import vinext from "vinext";
 import { defineConfig, type Plugin, type ResolvedConfig } from "vite";
 import { fileURLToPath } from "node:url";
 
+import { snapshot } from "./scripts/worker-build-policy.mjs";
+
+// Capture the source commit at compile time; never read a later deployment's
+// build-info during a failure, and do not claim a revision for a dirty build.
+function previewBuildRevision(command: string): string {
+  if (command !== "build") return "UNVERIFIED";
+  try {
+    const source = snapshot();
+    return source.clean && /^[0-9a-f]{40}$/.test(source.commit) ? source.commit : "UNVERIFIED";
+  } catch {
+    return "UNVERIFIED";
+  }
+}
+
 function normalizeTreeshakePreset(value: unknown): unknown {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return value;
@@ -46,6 +60,7 @@ export default defineConfig(({ command, mode }) => {
   const enableSerwist = command === "build" && mode === "production";
 
   return {
+    define: { __GALAXY_PREVIEW_REVISION__: JSON.stringify(previewBuildRevision(command)) },
     optimizeDeps: {
       exclude: ["lucide-react", "next-intl"],
     },

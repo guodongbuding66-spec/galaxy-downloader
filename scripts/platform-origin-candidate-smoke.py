@@ -30,14 +30,14 @@ def probe_candidate(url: str | None):
     if not url:
         return None
     direct = smoke.probe_media_url(url, TIMEOUT)
-    proxied = smoke.probe_media_url(backend_proxy(url), TIMEOUT)
+    proxied = smoke.probe_media_url(backend_proxy(url), TIMEOUT) if direct.ok else None
     parsed = urllib.parse.urlparse(url)
     return {
         'host': parsed.netloc,
         'path': parsed.path,
         'hasType': 'type' in urllib.parse.parse_qs(parsed.query),
         'direct': smoke.asdict(direct),
-        'backendProxy': smoke.asdict(proxied),
+        'backendProxy': smoke.asdict(proxied) if proxied else None,
     }
 
 
@@ -53,7 +53,7 @@ def main() -> int:
             'fixture': smoke.asdict(selected) if selected else None,
             'diagnostics': diagnostics,
         }
-        if not payload or not isinstance(payload.get('data'), dict):
+        if not selected or not payload or not isinstance(payload.get('data'), dict):
             row['status'] = 'PARSE_FAIL'
             report[platform] = row
             print(f'[PARSE_FAIL] {platform}')
@@ -61,14 +61,14 @@ def main() -> int:
 
         data = payload['data']
         row['videoAudioMode'] = data.get('videoAudioMode')
-        row['video'] = {
-            'download': probe_candidate(data.get('downloadVideoUrl')),
-            'origin': probe_candidate(data.get('originDownloadVideoUrl')),
-        }
-        row['audio'] = {
-            'download': probe_candidate(data.get('downloadAudioUrl')),
-            'origin': probe_candidate(data.get('originDownloadAudioUrl')),
-        }
+        for media in selected.media:
+            title = media.capitalize()
+            url = data.get(f'download{title}Url') or data.get(f'originDownload{title}Url')
+            result = probe_candidate(url)
+            row[media] = result
+            if result and any(r and (r.get('status') in smoke.DENIED_STATUSES or r.get('kind') == 'refused')
+                              for r in (result['direct'], result['backendProxy'])):
+                break
         report[platform] = row
         print(f'[{platform}] {json.dumps(row, ensure_ascii=False)}')
 

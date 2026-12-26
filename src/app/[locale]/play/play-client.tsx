@@ -13,7 +13,7 @@ import { buildMediaPreviewUrl, buildResultPreviewForSelection } from '@/componen
 import { useAppLocale, useDictionary } from '@/i18n/client'
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors'
 import { isHlsPlaylistUrl } from '@/lib/hls-playback'
-import { UnifiedParseReloadError, requestUnifiedParse } from '@/lib/unified-parse'
+import { requestUnifiedParse } from '@/lib/unified-parse'
 import type { UnifiedParseResult } from '@/lib/types'
 import { normalizePlatform } from '@/lib/platforms'
 
@@ -60,10 +60,6 @@ export function PlayPageClient() {
                 })
             } catch (err) {
                 if (cancelled) {
-                    return
-                }
-
-                if (err instanceof UnifiedParseReloadError) {
                     return
                 }
 

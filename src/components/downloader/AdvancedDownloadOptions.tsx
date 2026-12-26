@@ -34,6 +34,7 @@ import {
 } from '@/lib/final-media-export';
 import type { SubtitleTrack, UnifiedParseResult, VideoQualityOption } from '@/lib/types';
 import { MediaAccessRestrictionError } from '@/lib/media-download-access';
+import { IncompleteMediaError } from '@/lib/whole-media-response';
 import { EngineStartupError } from '@/lib/ffmpeg';
 import { formatBytes, sanitizeFilename } from '@/lib/utils';
 
@@ -51,6 +52,7 @@ type Copy = {
     includeAudio: string;
     originalAudio: string;
     accessDenied: string;
+    incompleteMedia: string;
     durationMismatch: string;
     durationUnverified: string;
     includeSubtitle: string;
@@ -89,6 +91,7 @@ const COPY: Record<string, Copy> = {
         finalOnly: '只保存最终成品。',
         originalAudio: '保留视频原音轨',
         durationUnverified: '无法核实独立视频与音频的时长是否一致。保留两轨完整内容，不自动截短，请检查成品。',
+        incompleteMedia: '来源未返回完整的媒体文件，已停止合成。未保存成品。',
         durationMismatch: '无法确认视频和音频时长一致。为避免文件被截短，已停止合成，请重新解析。',
         accessDenied: '无法访问媒体或确认访问权限，已停止下载。请检查原链接及权限。',
         engineFailure: '浏览器合成引擎未能启动。请重试，或使用本机引擎。',
@@ -108,6 +111,7 @@ const COPY: Record<string, Copy> = {
         title: '下載設定', intro: '預設使用最佳畫質和最佳音訊。', videoQuality: '畫質', audioQuality: '音質', best: '最佳可用', includeAudio: '合併音訊', includeSubtitle: '內嵌字幕', subtitleTrack: '字幕軌道', noSubtitle: '無可用字幕', includeCover: '內嵌封面', coverUnavailable: '無可用封面', browserAction: '瀏覽器備用下載', cancel: '取消處理', completed: '最終影片已產生', failed: '產生最終影片失敗', fallback: '所選媒體流不可用，已切換到可用串流。', finalOnly: '只保存最終成品。',
         originalAudio: '保留影片原始音軌',
         durationUnverified: '無法核實獨立影片與音訊的長度是否一致。保留兩軌完整內容，不自動截短，請檢查成品。',
+        incompleteMedia: '來源未傳回完整的媒體檔案，已停止合成。未儲存成品。',
         durationMismatch: '無法確認影片和音訊長度一致。為避免檔案被截短，已停止合成，請重新解析。',
         accessDenied: '無法存取媒體或確認存取權限，已停止下載。請確認原始連結及權限。',
         engineFailure: '瀏覽器合成引擎未能啟動。請重試，或使用本機引擎。',
@@ -117,6 +121,7 @@ const COPY: Record<string, Copy> = {
         title: 'Download settings', intro: 'Best video and best audio are selected by default.', videoQuality: 'Video quality', audioQuality: 'Audio quality', best: 'Best available', includeAudio: 'Merge audio', includeSubtitle: 'Embed subtitles', subtitleTrack: 'Subtitle track', noSubtitle: 'No subtitles', includeCover: 'Embed cover', coverUnavailable: 'No cover', browserAction: 'Browser fallback', cancel: 'Cancel', completed: 'Finished video created', failed: 'Failed to build video', fallback: 'The selected stream was unavailable; an available parsed stream was used instead.', finalOnly: 'Only the finished file is saved.',
         originalAudio: 'Keep original video audio',
         durationUnverified: 'Separate video/audio durations could not be verified. Both complete tracks are retained without trimming; check the finished file.',
+        incompleteMedia: 'The source did not return a complete media file. Export stopped; no file was saved.',
         durationMismatch: 'Video and audio durations could not be matched. Export stopped to prevent truncation. Parse the link again.',
         accessDenied: 'Media access failed or could not be confirmed. Download stopped. Check the original link and its permissions.',
         engineFailure: 'The browser media engine could not start. Retry or use the local engine.',
@@ -126,6 +131,7 @@ const COPY: Record<string, Copy> = {
         title: 'ダウンロード設定', intro: '既定では最高画質と最高音質を選択します。', videoQuality: '画質', audioQuality: '音質', best: '最高品質', includeAudio: '音声を結合', includeSubtitle: '字幕を埋め込む', subtitleTrack: '字幕', noSubtitle: '字幕なし', includeCover: 'カバーを埋め込む', coverUnavailable: 'カバーなし', browserAction: 'ブラウザー予備保存', cancel: 'キャンセル', completed: '完成動画を生成しました', failed: '動画生成に失敗しました', fallback: '選択したストリームが使えないため利用可能なストリームへ切り替えました。', finalOnly: '完成ファイルだけを保存します。',
         originalAudio: '元の動画音声を保持',
         durationUnverified: '動画と音声の再生時間を確認できません。両トラックを切り詰めず保持します。完成ファイルを確認してください。',
+        incompleteMedia: '完全なメディアファイルを取得できませんでした。生成を中止し、ファイルは保存していません。',
         durationMismatch: '動画と音声の再生時間の一致を確認できません。切り詰めを防ぐため生成を停止しました。リンクを再解析してください。',
         accessDenied: 'メディアにアクセスできないか権限を確認できません。ダウンロードを停止しました。元のリンクと権限を確認してください。',
         engineFailure: 'ブラウザーの合成エンジンを起動できませんでした。再試行するか、ローカルエンジンを使用してください。',
@@ -135,6 +141,7 @@ const COPY: Record<string, Copy> = {
         title: 'Ajustes de descarga', intro: 'Se seleccionan el mejor vídeo y audio de forma predeterminada.', videoQuality: 'Calidad de vídeo', audioQuality: 'Calidad de audio', best: 'Mejor disponible', includeAudio: 'Combinar audio', includeSubtitle: 'Integrar subtítulos', subtitleTrack: 'Subtítulos', noSubtitle: 'Sin subtítulos', includeCover: 'Integrar portada', coverUnavailable: 'Sin portada', browserAction: 'Descarga alternativa', cancel: 'Cancelar', completed: 'Vídeo final creado', failed: 'No se pudo crear el vídeo', fallback: 'El flujo seleccionado no estaba disponible; se usó otro disponible.', finalOnly: 'Solo se guarda el archivo final.',
         originalAudio: 'Conservar audio original',
         durationUnverified: 'No se pudieron verificar las duraciones. Se conservan ambas pistas completas sin recortes; revisa el archivo final.',
+        incompleteMedia: 'El origen no devolvió un archivo multimedia completo. La exportación se detuvo sin guardar el archivo.',
         durationMismatch: 'No se pudo verificar que el vídeo y el audio tengan la misma duración. Se detuvo la exportación para evitar recortes. Vuelve a analizar el enlace.',
         accessDenied: 'No se pudo acceder al medio o confirmar el permiso de acceso. Se detuvo la descarga. Comprueba el enlace original y sus permisos.',
         engineFailure: 'No se pudo iniciar el motor del navegador. Reintenta o usa el motor local.',
@@ -144,6 +151,7 @@ const COPY: Record<string, Copy> = {
         title: 'Настройки загрузки', intro: 'По умолчанию выбираются лучшее видео и лучший звук.', videoQuality: 'Качество видео', audioQuality: 'Качество аудио', best: 'Лучшее доступное', includeAudio: 'Объединить аудио', includeSubtitle: 'Встроить субтитры', subtitleTrack: 'Субтитры', noSubtitle: 'Нет субтитров', includeCover: 'Встроить обложку', coverUnavailable: 'Нет обложки', browserAction: 'Резервная загрузка', cancel: 'Отмена', completed: 'Итоговое видео создано', failed: 'Не удалось создать видео', fallback: 'Выбранный поток недоступен; использован доступный поток.', finalOnly: 'Сохраняется только итоговый файл.',
         originalAudio: 'Сохранить исходную аудиодорожку',
         durationUnverified: 'Не удалось проверить длительность дорожек. Обе сохраняются полностью без обрезки; проверьте итоговый файл.',
+        incompleteMedia: 'Источник не вернул полный медиафайл. Экспорт остановлен, файл не сохранён.',
         durationMismatch: 'Не удалось подтвердить совпадение длительности видео и аудио. Экспорт остановлен во избежание обрезки. Повторите разбор ссылки.',
         accessDenied: 'Не удалось получить доступ к медиа или подтвердить разрешение. Загрузка остановлена. Проверьте исходную ссылку и права доступа.',
         engineFailure: 'Не удалось запустить обработку в браузере. Повторите попытку или используйте локальный движок.',
@@ -372,6 +380,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
             setWarning('');
             const message = error instanceof EngineStartupError ? copy.engineFailure
                 : error instanceof MediaAccessRestrictionError ? copy.accessDenied
+                : error instanceof IncompleteMediaError ? copy.incompleteMedia
                 : error instanceof RelatedMediaDurationError ? copy.durationMismatch : copy.failed;
             setFailure(message);
             // User-facing errors must remain localized and never expose raw exceptions.

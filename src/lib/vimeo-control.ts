@@ -1,3 +1,5 @@
+import {ParserUpstreamRefusal, stopOnUpstreamRefusal} from './parser-upstream-refusal'
+
 export const VIMEO_CONTROL_TIMEOUT_MS = 5_500
 export const VIMEO_CONTROL_ATTEMPTS = 2
 
@@ -18,7 +20,7 @@ class VimeoControlHttpError extends Error {
 }
 
 export function isRetryableVimeoControlStatus(status: number): boolean {
-  return status === 408 || status === 425 || status === 429 || status >= 500
+  return status === 408 || status === 425 || status >= 500
 }
 
 function shouldRetryVimeoControlError(error: unknown): boolean {
@@ -36,6 +38,7 @@ export async function runVimeoControlRequest<T>(
     try {
       return await operation(AbortSignal.timeout(VIMEO_CONTROL_TIMEOUT_MS))
     } catch (error) {
+      if (error instanceof ParserUpstreamRefusal) throw error
       lastError = error
       if (!shouldRetryVimeoControlError(error) || attempt >= VIMEO_CONTROL_ATTEMPTS) break
       await new Promise((resolve) => setTimeout(resolve, 150 * attempt))
@@ -59,6 +62,7 @@ export async function fetchVimeoControlJson<T>(
       signal,
     })
 
+    stopOnUpstreamRefusal(response)
     if (!response.ok) {
       void response.body?.cancel()
       throw new VimeoControlHttpError(
@@ -84,6 +88,7 @@ export async function fetchVimeoControlPage(
       signal,
     })
 
+    stopOnUpstreamRefusal(response)
     if (!response.ok && isRetryableVimeoControlStatus(response.status)) {
       void response.body?.cancel()
       throw new VimeoControlHttpError(`HTTP ${response.status}`, true)

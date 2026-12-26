@@ -19,6 +19,8 @@ import {
     shouldBlockLargeHlsDownloadWithoutStreamingSave,
     sliceHlsSegments,
 } from '@/lib/hls-browser-download'
+import { readHlsRange } from '@/lib/hls-range-response'
+import { IncompleteMediaError } from '@/lib/whole-media-response'
 import { HLS_PLAYLIST_ACCEPT } from '@/lib/hls-playback'
 import { requestUnifiedParse } from '@/lib/unified-parse'
 import { cn, sanitizeFilename } from '@/lib/utils'
@@ -98,7 +100,7 @@ function isRetryableStatus(status: number): boolean {
 }
 
 function shouldRetryDownload(error: unknown): boolean {
-    if (isAbortError(error)) {
+    if (isAbortError(error) || error instanceof IncompleteMediaError) {
         return false
     }
 
@@ -155,6 +157,7 @@ async function fetchWorkerBytes(
         throw new HttpStatusError(response.status, `Worker request failed with HTTP ${response.status}`)
     }
 
+    if (byterange) return readHlsRange(response, byterange)
     return new Uint8Array(await response.arrayBuffer())
 }
 

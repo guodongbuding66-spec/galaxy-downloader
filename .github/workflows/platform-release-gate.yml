@@ -53,9 +53,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install production fixture discovery dependency
-        run: python -m pip install --disable-pip-version-check --no-cache-dir yt-dlp
-
       - name: Require 33/33 production parse and real media/resource probes
         env:
           PLATFORM_SMOKE_API_BASE: https://downloader-api.bhwa233.com
@@ -69,13 +66,15 @@ jobs:
           PLATFORM_SMOKE_API_BASE: https://downloader-api.bhwa233.com
           PLATFORM_SMOKE_TIMEOUT: '30'
           PLATFORM_SMOKE_FIXTURES_JSON: ${{ secrets.PLATFORM_SMOKE_FIXTURES_JSON }}
-        run: python scripts/platform-browser-fallback-smoke.py
+        run: python scripts/platform-browser-fallback-smoke.py --strict
 
       - name: Upload release-gate evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: platform-release-gate-report
-          path: platform-release-gate-artifacts/
+          path: |
+            platform-release-gate-artifacts/
+            platform-smoke-artifacts/
           if-no-files-found: error
           retention-days: 90

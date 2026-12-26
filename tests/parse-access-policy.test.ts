@@ -27,6 +27,19 @@ describe('explicit terminal parse access policy',()=>{
         await expect(requestUnifiedParse(source)).rejects.toMatchObject({code})
         expect(mock).toHaveBeenCalledTimes(1)
     })
+    it.each([
+        [429,null,'RATE_LIMITED'], [403,null,'ACCESS_DENIED'], [401,{success:false,code:'UNKNOWN'},'AUTH_REQUIRED'],
+        [451,{success:false},'CONTENT_RESTRICTED'], [429,{success:false,status:200,code:'PARSE_FAILED'},'RATE_LIMITED'],
+        [200,{success:false,code:' too_many_requests '},'RATE_LIMITED'], [200,{success:false,code:'CAPTCHA_REQUIRED'},'ACCESS_DENIED'],
+        [200,{success:false,details:{upstreamStatus:429}},'RATE_LIMITED'],
+        [200,{success:true,data:{...success.data,details:{upstreamStatus:'429'}}},'RATE_LIMITED'],
+        [200,{success:true,data:{...success.data,code:' access_denied '}},'ACCESS_DENIED'],
+    ] as const)('does not retry or accept a refusal envelope %#',async(status,body,code)=>{
+        const mock=vi.fn(async()=>body ? json(body,status) : new Response('<html>Refused</html>',{status}))
+        vi.stubGlobal('fetch',mock)
+        await expect(requestUnifiedParse(source)).rejects.toMatchObject({code})
+        expect(mock).toHaveBeenCalledOnce()
+    })
     it('real first-party challenge classification is terminal, without contacting local/shared',async()=>{
         vi.stubGlobal('fetch',vi.fn(async()=>new Response('<html>Verify you are human</html>',{headers:{'Content-Type':'text/html'}})))
         const response=await webDocument(new NextRequest('https://fixture.invalid/api/web-document?url='+encodeURIComponent(source)))
@@ -49,15 +62,15 @@ describe('explicit terminal parse access policy',()=>{
         expect(calls).toHaveLength(3)
         expect(calls.some(url=>url.includes('optional.fixture.invalid'))).toBe(false)
     })
-    it('normal unsupported, ordinary upstream failure and unclassified HTTP403 still use configured fallback',async()=>{
+    it('normal unsupported, ordinary upstream failure and unavailable backend still use configured fallback',async()=>{
         const calls:string[]=[]
         vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>{
             const url=String(input)
             if(url.includes('/api/site-stats'))return json({})
             calls.push(url)
-            if(url.startsWith(API_ENDPOINTS.unified.documentParse+'?'))return json({success:false,code:'UPSTREAM_ERROR'},403)
+            if(url.startsWith(API_ENDPOINTS.unified.documentParse+'?'))return json({success:false,code:'UPSTREAM_ERROR'},502)
             if(url.startsWith('/api/local-parse?'))return json({success:false,code:'UNSUPPORTED_PLATFORM'},422)
-            if(url.includes('shared.fixture.invalid'))return json({success:false,error:'Temporary CDN denied request'},403)
+            if(url.includes('shared.fixture.invalid'))return json({success:false,error:'Temporary service outage'},503)
             return json(success)
         }))
         expect((await requestUnifiedParse(source)).data.title).toBe(success.data.title)
@@ -70,7 +83,7 @@ describe('explicit terminal parse access policy',()=>{
         expect(mock).toHaveBeenCalledTimes(1)
         expect(String(mock.mock.calls[0]?.[0])).toContain('/api/vimeo-native')
     })
-    it('existing local authorization flow can succeed normally; known DRM denial does not trigger browser-cookie retries',async()=>{
+    it('local web parsing never tries another browser identity after DRM or auth refusal',async()=>{
         vi.stubGlobal('window',{setTimeout,clearTimeout})
         const status={ok:true,version:'99.0.0',bridgeProtocol:99,ytDlpReady:true}
         const attempts:string[]=[]
@@ -90,10 +103,10 @@ describe('explicit terminal parse access policy',()=>{
             const body=JSON.parse(String(init?.body)); attempts.push(body.browser)
             return body.browser==='none'?json({success:false,code:'AUTH_REQUIRED'},401):json(success)
         })
-        expect(await parseWithLocalEngine(source)).toMatchObject({success:true})
-        expect(attempts).toHaveLength(2) // same existing browser authorization path, synthetic only
+        expect(await parseWithLocalEngine(source)).toMatchObject({success:false,code:'AUTH_REQUIRED'})
+        expect(attempts).toEqual(['none'])
     })
-    it('after the existing local authentication attempt fails, no remote fallback is attempted',async()=>{
+    it('after a local login refusal, no additional local or remote parser is attempted',async()=>{
         vi.stubGlobal('window',{setTimeout,clearTimeout})
         const calls:string[]=[]
         vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
@@ -110,7 +123,7 @@ describe('explicit terminal parse access policy',()=>{
         }))
         await expect(requestUnifiedParse(source)).rejects.toMatchObject({code:'AUTH_REQUIRED'})
         expect(calls.some(url=>url.includes('shared.fixture.invalid')||url.includes('optional.fixture.invalid'))).toBe(false)
-        expect(calls).toHaveLength(4)
+        expect(calls).toHaveLength(3)
     })
 })
 

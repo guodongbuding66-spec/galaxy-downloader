@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDictionary } from '@/i18n/client'
 import { isLegacyPlaybackJob, PreviewAccessError, resolveLegacyPlaybackJob } from '@/lib/legacy-preview-resolver'
 import { HlsVideoPlayer, mediaErrorCode, type PlaybackFailure } from './hls-video-player'
+import { formatPreviewDiagnostic, type PreviewEvidence } from '@/lib/preview-diagnostic'
 
 interface Props {
     src: string
@@ -36,22 +37,40 @@ function MediaAttempt({ hls, onRetry, onReparse, sourceUrl, mediaType, src, ...p
     const dict = useDictionary()
     const job = isLegacyPlaybackJob(src)
     const [resolved, setResolved] = useState<{ url: string; hls: boolean } | null>(null)
-    const [failure, setFailure] = useState<PlaybackFailure | 'RESOLVER' | 'CANCELLED' | 'TIMEOUT' | null>(null)
+    type Failure = PlaybackFailure | 'RESOLVER' | 'CANCELLED' | 'TIMEOUT'
+    const [failureInfo, setFailureInfo] = useState<{ reason: Failure; evidence?: PreviewEvidence } | null>(null)
+    const failure = failureInfo?.reason ?? null
     const [denial, setDenial] = useState<PreviewAccessError['code'] | null>(null)
     const element = useRef<HTMLDivElement>(null)
     const controller = useRef<AbortController | null>(null)
-    const fail = useCallback((reason: PlaybackFailure | 'RESOLVER' | 'CANCELLED' | 'TIMEOUT') => setFailure(previous => previous ?? reason), [])
-    const mediaFail = useCallback((event: React.SyntheticEvent<HTMLMediaElement>) => fail(mediaErrorCode(event.currentTarget.error?.code)), [fail])
+    const [reportState, setReportState] = useState<'hidden' | 'copied' | 'manual'>('hidden')
+    const reportField = useRef<HTMLTextAreaElement>(null)
+    useEffect(() => {
+        if (reportState !== 'manual') return
+        reportField.current?.focus()
+        reportField.current?.select()
+    }, [reportState])
+    const fail = useCallback((reason: Failure, observed?: PreviewEvidence) => {
+        setFailureInfo(previous => previous ?? { reason, evidence: observed })
+    }, [])
+    const mediaFail = useCallback((event: React.SyntheticEvent<HTMLMediaElement>) => {
+        // Native media error codes cannot identify an HTTP response. Avoid
+        // attributing another request's status/type to this playback failure.
+        fail(mediaErrorCode(event.currentTarget.error?.code))
+    }, [fail])
     useEffect(() => {
         if (!job) return
         const attempt = new AbortController()
         controller.current = attempt
-        void resolveLegacyPlaybackJob(src, sourceUrl, mediaType, attempt.signal).then(value => {
+        let observed: PreviewEvidence | undefined
+        void resolveLegacyPlaybackJob(src, sourceUrl, mediaType, attempt.signal, window.location.origin, value => {
+            if (!attempt.signal.aborted) observed = value
+        }).then(value => {
             if (!attempt.signal.aborted) setResolved(value)
         }, error => {
             if (!attempt.signal.aborted) {
                 if (error instanceof PreviewAccessError) setDenial(error.code)
-                fail('RESOLVER')
+                fail('RESOLVER', observed)
             }
         })
         return () => attempt.abort()
@@ -70,20 +89,44 @@ function MediaAttempt({ hls, onRetry, onReparse, sourceUrl, mediaType, src, ...p
     }, [fail, resolvedSrc])
     const accessDenied = denial || failure === 'HTTP_401' || failure === 'HTTP_403' || failure === 'HTTP_429'
     const reason = denial ?? failure
+    const stage = job && !resolvedSrc ? 'resolver' : 'media'
+    const resolverReturnedPage = !accessDenied && stage === 'resolver' && failure === 'RESOLVER'
+        && failureInfo?.evidence?.httpStatus === 200 && failureInfo.evidence.mime === 'html'
+    const report = reason ? formatPreviewDiagnostic({
+        stage, route: job ? 'job' : 'direct', playback: !resolvedSrc ? 'pending' : resolvedHls ? 'hls' : 'native',
+        mediaType, reason, evidence: failureInfo?.evidence,
+    }) : ''
+    const copyReport = async () => {
+        try {
+            await navigator.clipboard.writeText(report)
+            setReportState('copied')
+        } catch {
+            // The readonly report remains visible and manually copyable.
+            setReportState('manual')
+            // A second failed click does not retrigger the state effect.
+            reportField.current?.focus()
+            reportField.current?.select()
+        }
+    }
     return <div ref={element}>
         {failure ? (
             <div role="alert" className="flex min-h-28 flex-wrap items-center justify-center gap-3 bg-background p-4 text-sm text-foreground">
-                <span>{denial ? dict.errors.api[denial] : accessDenied ? dict.result.previewFailureDetail[failure] : mediaType === 'video' ? dict.result.previewLoadFailed : dict.result.previewAudioLoadFailed}</span>
+                <span>{denial ? dict.errors.api[denial] : accessDenied ? dict.result.previewFailureDetail[failure] : resolverReturnedPage ? dict.result.previewResolverHtml : mediaType === 'video' ? dict.result.previewLoadFailed : dict.result.previewAudioLoadFailed}</span>
                 <span className="basis-full text-center text-xs text-muted-foreground" data-preview-error={reason}>
                     {!accessDenied && dict.result.previewFailureDetail[failure]} ({reason})
                 </span>
-                {!accessDenied && <button type="button" className="rounded-md border px-3 py-1.5" onClick={onRetry}>{dict.extractAudio.retry}</button>}
-                {!denial && !accessDenied && onReparse && <button type="button" className="rounded-md border px-3 py-1.5" onClick={onReparse}>{dict.result.previewReparse}</button>}
+                {!accessDenied && <button type="button" className="min-h-11 rounded-md border px-3 py-1.5" onClick={onRetry}>{dict.extractAudio.retry}</button>}
+                <button type="button" className="min-h-11 rounded-md border px-3 py-1.5" onClick={copyReport}>{dict.result.previewCopyDiagnostic}</button>
+                {reportState !== 'hidden' && <div className="min-w-0 basis-full">
+                    <span role="status">{reportState === 'copied' ? dict.result.previewDiagnosticCopied : dict.result.previewDiagnosticManual}</span>
+                    <textarea ref={reportField} aria-label={dict.result.previewCopyDiagnostic} className="block w-full rounded-md border p-2 font-mono text-xs" rows={6} readOnly value={report} onFocus={event => event.currentTarget.select()} />
+                </div>}
+                {!denial && !accessDenied && onReparse && <button type="button" className="min-h-11 rounded-md border px-3 py-1.5" onClick={onReparse}>{dict.result.previewReparse}</button>}
             </div>
         ) : !resolvedSrc ? (
             <div className="flex min-h-28 flex-wrap items-center justify-center gap-3 bg-background p-4 text-sm text-foreground">
                 <span role="status">{dict.result.loading}</span>
-                <button type="button" className="rounded-md border px-3 py-1.5" onClick={() => {
+                <button type="button" className="min-h-11 rounded-md border px-3 py-1.5" onClick={() => {
                     controller.current?.abort()
                     fail('CANCELLED')
                 }}>{dict.errors.cancel}</button>
