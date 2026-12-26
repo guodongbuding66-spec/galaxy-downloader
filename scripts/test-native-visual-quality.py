@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,10 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local-engine"))
 from native_test_runtime import isolated_runtime
+from native_workbench_test_views import visible_workbench_views, ensure_target_view
 
 
 def descendants(widget):
@@ -42,6 +44,7 @@ def full_bounds(widget):
 
 
 def reveal(app, widget):
+    ensure_target_view(app, widget)
     for parent in ancestors(widget):
         if isinstance(parent, tk.Canvas):
             region = parent.bbox("all")
@@ -96,10 +99,14 @@ def main():
     parser.add_argument("--screens", type=Path, required=True)
     parser.add_argument("--geometry", default="1366x900")
     parser.add_argument("--tk-scale", type=float)
+    parser.add_argument("--appearance", choices=("dark", "light"), default="dark")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="galaxy-visual-") as directory:
         os.environ.update(isolated_runtime(Path(directory) / "runtime"))
+        if args.appearance == "light":
+            from desktop_appearance import save_mode
+            save_mode("light")
         if args.tk_scale:
             original = tk.Tk.__init__
 
@@ -110,21 +117,22 @@ def main():
             tk.Tk.__init__ = scaled
         import entrypoint
         import desktop_ui as ui
-        from desktop_design_tokens import COLOR
+        from desktop_design_tokens import COLOR, THEME_MODE
+        assert THEME_MODE == args.appearance
 
         app = entrypoint.engine.EngineWindow(None)
         app.geometry(args.geometry + "+10+10")
         app.update()
         style = ttk.Style(app)
         report = {
-            "geometry": args.geometry, "tkScale": float(app.tk.call("tk", "scaling")),
+            "appearance": THEME_MODE, "geometry": args.geometry, "tkScale": float(app.tk.call("tk", "scaling")),
             "buttons": [], "scrollbars": [], "clipboard": {},
         }
         tk_errors = []
         app.report_callback_exception = lambda *exc: tk_errors.append(str(exc[1]))
         try:
             widgets = list(descendants(app))
-            canvases = [item for item in widgets if isinstance(item, tk.Canvas) and item.winfo_ismapped()]
+            canvases = [item for item in widgets if isinstance(item, tk.Canvas) and item.winfo_viewable()]
             for canvas in canvases:
                 canvas.yview_moveto(0)
             top_image = capture(app, args.screens / "top.png")
@@ -139,6 +147,21 @@ def main():
             assert all(button.cget("image") and button.cget("command") for button in nav_buttons)
             report["navigation"] = {"functionalActions": len(nav_buttons), "linearIcons": len(app._galaxy_nav_icons),
                                     "staticCurrentMarker": True}
+            def alpha_edges(icon):
+                data=app.tk.call(str(icon), "data", "-format", "png")
+                with Image.open(io.BytesIO(data)) as image:
+                    histogram=image.convert("RGBA").getchannel("A").histogram()
+                return {"transparent":histogram[0],"subpixel":sum(histogram[1:255])}
+            icon_shapes=[alpha_edges(button.cget("image")) for button in nav_buttons]
+            brand_edges=alpha_edges(app._galaxy_brand_canvas._galaxy_brand_image)
+            assert all(shape["transparent"]>0 and shape["subpixel"]>0 for shape in (*icon_shapes,brand_edges))
+            assert all(tkfont.Font(master=app,font=button.cget("font")).actual("weight")=="normal" for button in nav_buttons)
+            brand_size=abs(tkfont.Font(master=app,font=app._galaxy_brand_title.cget("font")).actual("size"))
+            page_size=abs(tkfont.Font(master=app,font=app._galaxy_workbench_header.winfo_children()[0].cget("font")).actual("size"))
+            assert brand_size<page_size
+            report["navigation"]["iconAlphaEdges"]=icon_shapes
+            report["navigation"]["brandAlphaEdges"]=brand_edges
+            report["navigation"]["brandPt"],report["navigation"]["pagePt"]=brand_size,page_size
             login, profile = app._galaxy_login_combo, app._quick_profile_combo
             report["settingsSameRow"] = login.grid_info()["row"] == profile.grid_info()["row"]
             if args.geometry == "1366x900" and not args.tk_scale:
@@ -147,56 +170,63 @@ def main():
                 assert not report["settingsSameRow"]
             for combo in (login, profile):
                 assert combo.winfo_reqwidth() <= combo.winfo_width(), (combo, "combo too narrow")
-            for bar in (item for item in widgets if isinstance(item, ttk.Scrollbar)):
-                if str(bar.cget("style")) != "Galaxy.Vertical.TScrollbar":
-                    continue
-                first, last = map(float, bar.get())
-                needed = first > 0 or last < 1
-                assert bool(bar.winfo_ismapped()) == needed
-                row = {"needed": needed, "view": [first, last], "mapped": bool(bar.winfo_ismapped())}
-                if needed:
-                    name = bar.cget("style")
-                    fg, bg = style.lookup(name, "background"), style.lookup(name, "troughcolor")
-                    row["contrast"] = contrast(app, fg, bg)
-                    assert row["contrast"] >= 3
-                    # Actual screenshot pixels in the thumb/trough are
-                    # required, not just ttk style lookups.
-                    l, t, r, b = bounds(bar)
-                    pixels = {top_image.getpixel((x, y))[:3] for x in range(l, r) for y in range(t, b)}
-                    assert color(app, fg) in pixels and color(app, bg) in pixels
-                else:
-                    parent = bar.master
-                    l, t, r, b = bounds(parent)
-                    x = r - max(1, bar.winfo_reqwidth() // 2)
-                    y = (t + b) // 2
-                    pixel = top_image.getpixel((x, y))[:3]
-                    assert pixel == color(app, parent.cget("bg")), (pixel, parent.cget("bg"))
-                    row["hiddenGutterPixel"] = list(pixel)
-                report["scrollbars"].append(row)
+            audited_bars = set()
+            for view in visible_workbench_views(app):
+                for canvas in (item for item in widgets if isinstance(item, tk.Canvas) and item.winfo_viewable()):
+                    canvas.yview_moveto(0)
+                top_image = capture(app, args.screens / f"top-{view}.png")
+                for bar in (item for item in widgets if isinstance(item, ttk.Scrollbar)):
+                    if str(bar.cget("style")) != "Galaxy.Vertical.TScrollbar" or not bar.master.winfo_ismapped() or bar in audited_bars:
+                        continue
+                    audited_bars.add(bar)
+                    first, last = map(float, bar.get())
+                    needed = first > 0 or last < 1
+                    assert bool(bar.winfo_ismapped()) == needed
+                    row = {"viewName": view, "needed": needed, "view": [first, last], "mapped": bool(bar.winfo_ismapped())}
+                    if needed:
+                        name = bar.cget("style")
+                        fg, bg = style.lookup(name, "background"), style.lookup(name, "troughcolor")
+                        row["contrast"] = contrast(app, fg, bg)
+                        assert row["contrast"] >= 3
+                        # Actual screenshot pixels in the thumb/trough are
+                        # required, not just ttk style lookups.
+                        l, t, r, b = bounds(bar)
+                        pixels = {top_image.getpixel((x, y))[:3] for x in range(l, r) for y in range(t, b)}
+                        assert color(app, fg) in pixels and color(app, bg) in pixels
+                    else:
+                        parent = bar.master
+                        l, t, r, b = bounds(parent)
+                        x = r - max(1, bar.winfo_reqwidth() // 2)
+                        y = (t + b) // 2
+                        pixel = top_image.getpixel((x, y))[:3]
+                        assert pixel == color(app, parent.cget("bg")), (pixel, parent.cget("bg"))
+                        row["hiddenGutterPixel"] = list(pixel)
+                    report["scrollbars"].append(row)
             assert len(report["scrollbars"]) == 3
 
             # Audit every actual mapped custom action. Hidden dialogs and
             # collapsed controls are separately covered by the viewport QA.
-            for widget in (item for item in widgets if isinstance(item, ui.ActionButton) and item.winfo_ismapped()):
-                reveal(app, widget)
-                readable(app, widget)
-                text = widget.cget("text")
-                normal, hover, fg = widget._base, widget._hover, widget.cget("fg")
-                state = str(widget.cget("state"))
-                row = {"text": text, "state": state, "bounds": bounds(widget),
-                       "normalContrast": contrast(app, fg, normal), "hoverContrast": contrast(app, fg, hover)}
-                if widget in nav_buttons:
-                    icon_width = int(app.tk.call("image", "width", widget.cget("image")))
-                    font_width = tkfont.Font(master=app, font=widget.cget("font")).measure(text)
-                    border = 2 * (int(widget.cget("bd")) + int(widget.cget("highlightthickness")))
-                    required = icon_width + font_width + 2 * int(widget.cget("padx")) + border
-                    assert widget.winfo_width() >= required, (text, widget.winfo_width(), required)
-                    row["iconAndTextRequiredWidth"] = required
-                if state != "disabled":
-                    assert min(row["normalContrast"], row["hoverContrast"]) >= 4.5, row
-                else:
-                    assert widget.cget("bg") == COLOR["button_disabled"], row
-                report["buttons"].append(row)
+            for view in visible_workbench_views(app):
+                for widget in (item for item in widgets if isinstance(item, ui.ActionButton) and item.winfo_viewable()):
+                    reveal(app, widget)
+                    readable(app, widget)
+                    text = widget.cget("text")
+                    normal, hover, fg = widget._base, widget._hover, widget.cget("fg")
+                    state = str(widget.cget("state"))
+                    row = {"viewName": view, "text": text, "state": state, "bounds": bounds(widget),
+                           "normalContrast": contrast(app, fg, normal), "hoverContrast": contrast(app, fg, hover)}
+                    if widget in nav_buttons:
+                        icon_width = int(app.tk.call("image", "width", widget.cget("image")))
+                        font_width = tkfont.Font(master=app, font=widget.cget("font")).measure(text)
+                        border = 2 * (int(widget.cget("bd")) + int(widget.cget("highlightthickness")))
+                        required = icon_width + font_width + 2 * int(widget.cget("padx")) + border
+                        assert widget.winfo_width() >= required, (text, widget.winfo_width(), required)
+                        row["iconAndTextRequiredWidth"] = required
+                    if state != "disabled":
+                        assert min(row["normalContrast"], row["hoverContrast"]) >= 4.5, row
+                    else:
+                        assert widget.cget("bg") == COLOR["button_disabled"], row
+                    report["buttons"].append(row)
             assert len(report["buttons"]) >= 24
             primary = app._quick_parse_button
             reveal(app, primary)
@@ -255,6 +285,8 @@ def main():
             on_colors = {on_image.getpixel((px, py))[:3] for px in range(l, r) for py in range(t, b)}
             assert color(app, ui.PANEL_3) in off_colors
             assert color(app, ui.ACCENT) in on_colors and color(app, ui.ACCENT) not in off_colors
+            assert color(app, COLOR["checkmark"]) in on_colors
+            assert contrast(app, COLOR["checkmark"], ui.ACCENT) >= 3
             # Real keyboard toggle; prove the custom visual did not replace
             # the native command/variable or break accessibility semantics.
             check.focus_force()
@@ -277,7 +309,10 @@ def main():
                 app.update()
                 for bar in (item for item in widgets if isinstance(item, ttk.Scrollbar) and str(item.cget("style")) == "Galaxy.Vertical.TScrollbar"):
                     first, last = map(float, bar.get())
-                    assert bool(bar.winfo_ismapped()) == (first > 0 or last < 1)
+                    if bar.master.winfo_ismapped():
+                        assert bool(bar.winfo_ismapped()) == (first > 0 or last < 1)
+                    else:
+                        assert not bar.winfo_ismapped()
             assert not tk_errors, tk_errors
             report["resizeTransitions"] = len(geometries)
             report["tkErrors"] = tk_errors

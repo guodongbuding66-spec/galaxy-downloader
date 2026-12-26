@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -50,7 +51,7 @@ class CourseWorkspaceUrlPrivacyTests(unittest.TestCase):
             self.assertNotIn("PRIVATE", repr(listed))
             self.assertNotIn("SECRET", repr(listed))
 
-            with sqlite3.connect(course_database_path(engine)) as connection:
+            with closing(sqlite3.connect(course_database_path(engine))) as connection:
                 stored_source = connection.execute(
                     "SELECT source_url FROM courses WHERE id=?", (created["id"],)
                 ).fetchone()[0]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import sys
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ LOCAL_ENGINE = ROOT / "local-engine"
 if str(LOCAL_ENGINE) not in sys.path:
     sys.path.insert(0, str(LOCAL_ENGINE))
 
+import desktop_transfers
 from desktop_telegram_download import run_desktop_telegram_download_self_test  # noqa: E402
 
 
@@ -17,7 +19,7 @@ class DesktopTelegramDownloadTests(unittest.TestCase):
         run_desktop_telegram_download_self_test()
 
     def test_transfer_center_mounts_download_tab_through_builder(self) -> None:
-        source = (LOCAL_ENGINE / "desktop_transfers.py").read_text(encoding="utf-8")
+        source = Path(inspect.getsourcefile(desktop_transfers._show_transfer_center)).read_text(encoding="utf-8")
         self.assertIn("from desktop_telegram_download import build_telegram_download_tab", source)
         call = "build_telegram_download_tab(notebook, dialog, engine_module)"
         self.assertIn(call, source)
@@ -81,7 +83,7 @@ class DesktopTelegramDownloadTests(unittest.TestCase):
             self.assertIn(marker, source)
 
     def test_existing_transfer_center_workflows_remain_present(self) -> None:
-        source = (LOCAL_ENGINE / "desktop_transfers.py").read_text(encoding="utf-8")
+        source = Path(inspect.getsourcefile(desktop_transfers._show_transfer_center)).read_text(encoding="utf-8")
         for marker in (
             'notebook.add(torrent_tab, text="Torrent / Magnet")',
             'notebook.add(p2p_tab, text="P2P 短码")',

@@ -27,6 +27,9 @@ on:
       - 'scripts/test-local-aria2-output.py'
       - 'scripts/test-native-aria2-output-safety.py'
       - 'scripts/test-native-aria2-resume-integrity.py'
+      - 'scripts/test-native-bridge-recovery-projection.py'
+      - 'scripts/test-native-recovery-dns.py'
+      - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
@@ -73,6 +76,9 @@ on:
       - 'scripts/test-local-aria2-output.py'
       - 'scripts/test-native-aria2-output-safety.py'
       - 'scripts/test-native-aria2-resume-integrity.py'
+      - 'scripts/test-native-bridge-recovery-projection.py'
+      - 'scripts/test-native-recovery-dns.py'
+      - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
@@ -168,6 +174,14 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-output-safety.py --screens "${{ runner.temp }}/galaxy-native-screens/output-safety"
           export GALAXY_LOCAL_BRIDGE_PORT=18191
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-resume-integrity.py --screens "${{ runner.temp }}/galaxy-native-screens/resume-integrity"
+          export GALAXY_LOCAL_BRIDGE_PORT=18195
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-resume-integrity.py --task-geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/galaxy-native-screens/resume-integrity-high-dpi"
+          export GALAXY_LOCAL_BRIDGE_PORT=18196
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-bridge-recovery-projection.py --screens "${{ runner.temp }}/galaxy-native-screens/recovery-projection"
+          export GALAXY_LOCAL_BRIDGE_PORT=18197
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-recovery-dns.py --screens "${{ runner.temp }}/galaxy-native-screens/recovery-dns"
+          export GALAXY_LOCAL_BRIDGE_PORT=18198
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-recovery-dormant.py --screens "${{ runner.temp }}/galaxy-native-screens/recovery-dormant"
           export GALAXY_LOCAL_BRIDGE_PORT=18193
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-http-open-cancel.py --screens "${{ runner.temp }}/galaxy-native-screens/http-open-cancel"
           export GALAXY_LOCAL_BRIDGE_PORT=18192

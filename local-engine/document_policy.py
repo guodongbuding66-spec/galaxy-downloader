@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from typing import Any
 from urllib.parse import urlparse
 
@@ -289,5 +290,7 @@ def install_document_policy() -> None:
     base._document_payload = _document_payload
 
 
-def parse_web_document(source_url: str, browser: str = "none") -> dict[str, Any]:
-    return base.parse_web_document(source_url, browser)
+def parse_web_document(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+    if cancel_event is None:
+        return base.parse_web_document(source_url, browser)
+    return base.parse_web_document(source_url, browser, cancel_event=cancel_event)

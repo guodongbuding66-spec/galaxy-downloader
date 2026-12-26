@@ -278,7 +278,7 @@ def _show_workbench(window: Any, engine_module: Any) -> None:
         preview_card,
         width=720,
         height=420,
-        bg="#111827",
+        bg=ui.COLOR["media_preview"],
         bd=0,
         highlightthickness=0,
         cursor="crosshair",
@@ -288,7 +288,7 @@ def _show_workbench(window: Any, engine_module: Any) -> None:
         360,
         210,
         text="选择图片或视频后，在这里框选可见水印区域",
-        fill=ui.SUBTLE,
+        fill=ui.COLOR["media_preview_text"],
         font=("Segoe UI", 10),
     )
 
@@ -668,12 +668,12 @@ def _show_workbench(window: Any, engine_module: Any) -> None:
                     cancel_event=event,
                     progress_callback=report,
                 )
-            except MediaCleanupCancelled:
-                def cancelled() -> None:
+            except MediaCleanupCancelled as error:
+                def cancelled(stage=getattr(error, "retained_stage_name", "")) -> None:
                     window._galaxy_media_cleanup_cancel_event = None
                     set_running(False)
                     progress_var.set(0.0)
-                    cleanup_status_var.set("清理任务已取消，原文件未修改")
+                    cleanup_status_var.set("清理任务已取消，原文件未修改" + (f"；保留任务暂存 {stage}" if stage else ""))
 
                 try:
                     dialog.after(0, cancelled)

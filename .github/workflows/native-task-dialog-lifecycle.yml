@@ -1,0 +1,55 @@
+name: Native Task Dialog Lifecycle
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/task_center.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/desktop_accessibility.py'
+      - 'scripts/test-native-task-dialog-lifecycle.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-task-dialog-lifecycle.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/task_center.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/desktop_accessibility.py'
+      - 'scripts/test-native-task-dialog-lifecycle.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-task-dialog-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  native-dialog-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6
+      - name: Actual native close/reopen timer ownership
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18207'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-dialog-lifecycle.py --screens "${{ runner.temp }}/task-dialog-lifecycle"
+      - name: Upload actual screenshots and timer report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-task-dialog-lifecycle
+          path: |
+            ${{ runner.temp }}/task-dialog-lifecycle/*.png
+            ${{ runner.temp }}/task-dialog-lifecycle/report.json
+          if-no-files-found: warn
+          retention-days: 7

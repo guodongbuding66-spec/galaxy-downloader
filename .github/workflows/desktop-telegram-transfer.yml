@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "local-engine/desktop_transfers.py"
+      - "local-engine/desktop_transfers_legacy.py"
+      - "local-engine/desktop_aria2_transfer.py"
       - "local-engine/desktop_telegram_download.py"
       - "local-engine/telegram_transfer.py"
       - "local-engine/telegram_download.py"
@@ -37,6 +39,8 @@ jobs:
           local-engine/telegram_download.py
           local-engine/desktop_telegram_download.py
           local-engine/desktop_transfers.py
+          local-engine/desktop_transfers_legacy.py
+          local-engine/desktop_aria2_transfer.py
           scripts/test-local-desktop-telegram-transfer.py
           scripts/test-local-desktop-telegram-download.py
       - name: Test Desktop Telegram upload contract

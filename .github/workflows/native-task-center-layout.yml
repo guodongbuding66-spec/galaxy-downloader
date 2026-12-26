@@ -1,0 +1,108 @@
+name: Native Task Center Layout
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/task_center.py'
+      - 'local-engine/local_task_provider.py'
+      - 'local-engine/aria2_task_provider.py'
+      - 'scripts/test-native-task-center-state.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'local-engine/queue_controls.py'
+      - 'scripts/test-native-task-center-layout.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-task-center-layout.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/task_center.py'
+      - 'local-engine/local_task_provider.py'
+      - 'local-engine/aria2_task_provider.py'
+      - 'scripts/test-native-task-center-state.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'local-engine/queue_controls.py'
+      - 'scripts/test-native-task-center-layout.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-task-center-layout.yml'
+permissions:
+  contents: read
+jobs:
+  actual-task-center:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: 100
+            scale: '1.333'
+          - profile: 200
+            scale: '2.6667'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6
+      - name: Actual normal and compact tasks, keyboard, scrolling, command admission
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18220
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-layout.py --appearance light --geometry 1120x720 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/task-center/normal"
+          export GALAXY_LOCAL_BRIDGE_PORT=18221
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-layout.py --appearance light --geometry 900x580 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/task-center/compact"
+      - name: Actual dark compact high-DPI
+        if: matrix.profile == 200
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18222'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-layout.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/dark-compact"
+          export GALAXY_LOCAL_BRIDGE_PORT=18223
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-layout.py --appearance light --geometry 1020x620 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/high-dpi-intermediate"
+          export GALAXY_LOCAL_BRIDGE_PORT=18225
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-layout.py --appearance light --geometry 900x580 --tk-scale 2.6667 --tree-padding 12 --screens "${{ runner.temp }}/task-center/theme-padding"
+      - name: Actual state summary, recovery labels and stale action admission
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18224'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-state.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/state"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-state.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/state"
+          fi
+      - name: Upload original screenshots and layout reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-task-center-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/task-center/**/*.png
+            ${{ runner.temp }}/task-center/**/report.json
+          if-no-files-found: warn
+          retention-days: 7

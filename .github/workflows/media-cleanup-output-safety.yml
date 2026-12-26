@@ -1,0 +1,58 @@
+name: Local Media Cleanup Output Safety
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/media_cleanup*.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
+      - 'scripts/test-local-media-cleanup-output-safety.py'
+      - '.github/workflows/media-cleanup-output-safety.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/media_cleanup*.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
+      - 'scripts/test-local-media-cleanup-output-safety.py'
+      - '.github/workflows/media-cleanup-output-safety.yml'
+permissions:
+  contents: read
+jobs:
+  no-replace-cleanup:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - name: Install real FFmpeg on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Real image, video, audit, comparison and filesystem races
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/test-local-media-cleanup-output-safety.py --evidence "${{ runner.temp }}/cleanup-output"
+      - name: Real Windows no-replace, image, audit, comparison and multiprocess filesystem races
+        if: runner.os == 'Windows'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/test-local-media-cleanup-output-safety.py --filesystem-only --evidence "${{ runner.temp }}/cleanup-output"
+      - name: Upload authorized self-authored fixture records
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: cleanup-output-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/cleanup-output/report.json
+            ${{ runner.temp }}/cleanup-output/*.png
+            ${{ runner.temp }}/cleanup-output/*.mp4
+            ${{ runner.temp }}/cleanup-output/*.json
+          if-no-files-found: warn
+          retention-days: 7

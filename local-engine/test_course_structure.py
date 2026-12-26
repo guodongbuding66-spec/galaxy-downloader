@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
@@ -95,7 +96,7 @@ class CourseStructureTests(unittest.TestCase):
             engine, _downloads = self._engine(root)
             summary = ensure_course_structure(engine)
             self.assertEqual(summary["schemaVersion"], 1)
-            with sqlite3.connect(course_database_path(engine)) as connection:
+            with closing(sqlite3.connect(course_database_path(engine))) as connection:
                 base = connection.execute(
                     "SELECT value FROM learning_meta WHERE key='schema_version'"
                 ).fetchone()[0]

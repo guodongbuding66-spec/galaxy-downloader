@@ -7,13 +7,16 @@ paid proxy, no third-party browser service and no user credentials. The browser
 interceptor remains the fallback because this internal storefront API can drift.
 """
 
+from http.client import HTTPException
 import json
+import threading
 import urllib.error
 import urllib.request
 from typing import Any
 
 import dynamic_document as dynamic
 from home_depot_graphql import _product_payload, is_home_depot_product_url, item_id_from_url
+from parse_cancellation import ParseCancelled, access_failure, cancelled_result, ensure_active, open_parse_response, transport_failure
 
 _ENDPOINTS = (
     "https://www.homedepot.com/federation-gateway/graphql?opname=productClientOnlyProduct",
@@ -62,7 +65,9 @@ def _headers(source_url: str) -> dict[str, str]:
     }
 
 
-def parse_home_depot_direct(source_url: str, browser: str = "none") -> dict[str, Any]:
+def parse_home_depot_direct(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
     item_id = item_id_from_url(source_url)
     if not item_id or not is_home_depot_product_url(source_url):
         return {"success": False, "code": "UNSUPPORTED_PLATFORM", "status": 422, "error": "Not a Home Depot product URL"}
@@ -73,23 +78,33 @@ def parse_home_depot_direct(source_url: str, browser: str = "none") -> dict[str,
     failures: list[str] = []
     for endpoint in _ENDPOINTS:
         try:
+            ensure_active(cancel_event)
             request = urllib.request.Request(
                 endpoint,
                 data=request_body,
                 headers=_headers(source_url),
                 method="POST",
             )
-            with urllib.request.urlopen(request, timeout=18) as response:
+            redirect = dynamic.base._SafeRedirectHandler()
+            response_context = (
+                urllib.request.build_opener(redirect).open(request, timeout=18)
+                if cancel_event is None else
+                open_parse_response(request, redirect, timeout=18, cancel_event=cancel_event)
+            )
+            with response_context as response:
+                ensure_active(cancel_event)
                 content_type = str(response.headers.get("Content-Type") or "")
                 if "json" not in content_type.lower():
                     failures.append(f"{endpoint}: unexpected content type {content_type}")
                     continue
                 raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                ensure_active(cancel_event)
                 if len(raw) > _MAX_RESPONSE_BYTES:
                     failures.append(f"{endpoint}: response too large")
                     continue
             payload = json.loads(raw.decode("utf-8", errors="replace"))
             result = _product_payload(source_url, item_id, payload, browser)
+            ensure_active(cancel_event)
             if result is not None:
                 details = result.setdefault("details", {})
                 if isinstance(details, dict):
@@ -97,11 +112,30 @@ def parse_home_depot_direct(source_url: str, browser: str = "none") -> dict[str,
                     details["endpoint"] = endpoint.split("/federation-gateway", 1)[0]
                 return result
             failures.append(f"{endpoint}: product response contained no THD product images")
+        except ParseCancelled:
+            return cancelled_result()
+        except dynamic.base.DocumentAccessError as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                return cancelled_result()
+            return {"success": False, "code": "ACCESS_DENIED", "status": 403, "error": str(exc)}
         except urllib.error.HTTPError as exc:
+            exc.close()
+            if cancel_event is not None and cancel_event.is_set():
+                return cancelled_result()
+            if exc.code in {408, 429} or 500 <= exc.code <= 599:
+                return transport_failure(exc.code)
+            if exc.code in {401, 403, 404, 410, 451}:
+                return access_failure(exc.code)
             failures.append(f"{endpoint}: HTTP {exc.code}")
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                return cancelled_result()
+            return transport_failure(timed_out=isinstance(getattr(exc, "reason", exc), TimeoutError))
+        except (ValueError, json.JSONDecodeError) as exc:
             failures.append(f"{endpoint}: {exc}")
 
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
     return {
         "success": False,
         "code": "DIRECT_GRAPHQL_FAILED",

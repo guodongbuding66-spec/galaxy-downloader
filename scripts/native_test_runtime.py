@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
+
+# CI invokes tests directly, without an inherited application PYTHONPATH.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local-engine"))
 
 from runtime_storage import KNOWN_STATE_FILES, STATE_IMPORT_LEDGER, STATE_IMPORT_LEDGER_VERSION
 

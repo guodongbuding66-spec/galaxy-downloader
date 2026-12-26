@@ -32,6 +32,7 @@ from yt_dlp.extractor.common import InfoExtractor
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--screens", type=Path, required=True)
+    parser.add_argument("--reduce-motion", action="store_true")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--cancel", action="store_true")
     modes.add_argument("--fail", action="store_true")
@@ -39,6 +40,9 @@ def main() -> None:
     shell = args.screens
     shell.mkdir(parents=True, exist_ok=True)
     name = "cancel" if args.cancel else ("fail" if args.fail else "success")
+    if args.reduce_motion:
+        name += "-reduced-motion"
+        os.environ["GALAXY_REDUCE_MOTION"] = "1"
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
     assert ffmpeg and ffprobe, "Install real ffmpeg and ffprobe"
@@ -234,7 +238,14 @@ def main() -> None:
                     assert report["mergingLabel"] == "处理中 · 进度未知"
                     assert app._galaxy_status_display_var.get() == "正在处理"
                     assert app._galaxy_detail_display_var.get() == "正在合并视频与音频；最终文件尚未完成。"
-                    assert report["mergingBarMode"] == "indeterminate"
+                    if args.reduce_motion:
+                        assert not app._galaxy_progress_bar.winfo_ismapped()
+                        assert not app._galaxy_progress_indeterminate
+                        assert app._galaxy_transfer_presentation.progress_label.winfo_ismapped()
+                        report["reducedMotionStaticUnknownProgress"] = True
+                    else:
+                        assert report["mergingBarMode"] == "indeterminate"
+                        assert app._galaxy_progress_bar.winfo_ismapped()
                     assert not app.last_path and report["mergingOpenState"] == "disabled"
                     assert extras._current_file(app) is None
                     click_visible(button)

@@ -52,21 +52,33 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $env:PYTHONPATH = (Resolve-Path 'local-engine').Path
           python local-engine/image_resolution.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/home_depot_graphql.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/home_depot_direct.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/home_depot_policy.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/desktop_dpi.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/desktop_original_images.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/desktop_design_tokens.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/desktop_ui.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/desktop_native_v17.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/entrypoint.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Live Home Depot original-image test
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:PYTHONPATH = (Resolve-Path 'local-engine').Path
+          python local-engine/test_homedepot_live.py --self-test-page-result
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python local-engine/test_homedepot_live.py
 
       - name: Render Home Depot QA evidence

@@ -219,6 +219,44 @@ def _actions(snapshot: Aria2TransferSnapshot) -> tuple[str, ...]:
     return ()
 
 
+def _recovery_label(snapshot: Aria2TransferSnapshot) -> str:
+    """Presentation only; retained bytes are not evidence of safe resume."""
+    if snapshot.state == "cancelled":
+        return "不提供恢复"
+    if snapshot.state not in {"paused", "failed"}:
+        return ""
+    paused = snapshot.state == "paused"
+    if snapshot.publication_pending:
+        return "待核验发布"
+    if snapshot.direct_without_sha:
+        if snapshot.restart_required:
+            return "从头下载" if paused else "从头重试"
+        if snapshot.strong_etag_verified:
+            if paused and snapshot.verified_range_bytes > 0:
+                return "核验后续传"
+            return "核验后继续" if paused else "核验后重试"
+        return "从零开始" if paused else "从头重试"
+    if snapshot.checkpoint_directory:
+        return "核验后继续" if paused else "核验后重试"
+    return "继续任务" if paused else "重试任务"
+
+
+def _recovery_action_message(snapshot: Aria2TransferSnapshot, action: str, changed: bool) -> str:
+    if not changed:
+        return "任务状态未改变，请核对当前状态。"
+    if snapshot.publication_pending:
+        return "已请求核验并发布暂存；处理结果以任务状态为准。"
+    if snapshot.restart_required:
+        request = "从头下载" if action == "resume" else "从头重试"
+        return f"已请求{request}；旧暂存保留。"
+    if snapshot.direct_without_sha and snapshot.strong_etag_verified:
+        return "已请求继续核验；重新核验本地字节和服务端强 ETag 后才能复用区间。"
+    if snapshot.direct_without_sha:
+        return "已请求从零开始；未提供可信 SHA-256 摘要。"
+    request = "继续" if action == "resume" else "重试"
+    return f"已请求{request}任务；仅在核验允许时复用断点。"
+
+
 def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
     with _LOCK:
         records = tuple(_SESSIONS.values())
@@ -242,6 +280,11 @@ def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
             advice = "可在任务中心重试；仅复用本任务已核验的暂存断点。"
         elif snapshot.state == "paused":
             advice = "可从任务中心继续；取消则保留本任务暂存文件。"
+        if snapshot.state == "failed" and snapshot.error:
+            # Put the actual failure reason before the recovery instructions.
+            # The bounded task-center viewport must not hide a validator
+            # change behind generic restart advice; full details remain below.
+            advice = snapshot.error[:220] + ("\n" + advice if advice else "")
         if snapshot.retained_checkpoint_directories:
             previous = "、".join(path.name for path in snapshot.retained_checkpoint_directories)
             advice += f" 旧暂存位于下载目录：{previous}。"
@@ -260,6 +303,7 @@ def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
             advice=advice,
             failure_label=failure,
             actions=_actions(snapshot),
+            recovery_label=_recovery_label(snapshot),
         ))
     return tuple(output)
 
@@ -273,16 +317,16 @@ def _provider_action(task_id: str, action: str) -> LocalTaskActionResult:
         snapshot = _snapshot(record.session)
         if action == "pause" and snapshot.state in {"running", "retrying"}:
             changed = bool(record.session.pause())
-            return LocalTaskActionResult(True, changed, "aria2 任务正在暂停并保留断点。")
+            return LocalTaskActionResult(True, changed, "已请求暂停并保留任务暂存；恢复方式待核验。" if changed else "任务状态未改变，请核对当前状态。")
         if action == "resume" and snapshot.state == "paused":
             changed = bool(record.session.resume())
-            return LocalTaskActionResult(True, changed, "aria2 任务已从断点继续。")
+            return LocalTaskActionResult(True, changed, _recovery_action_message(snapshot, "resume", changed))
         if action == "cancel" and (snapshot.state in _ACTIVE or snapshot.state == "paused"):
             changed = bool(record.session.cancel())
             return LocalTaskActionResult(True, changed, "aria2 任务已请求取消。")
         if action == "retry" and snapshot.state == "failed":
             changed = bool(record.session.retry())
-            return LocalTaskActionResult(True, changed, "aria2 任务已重新加入执行。")
+            return LocalTaskActionResult(True, changed, _recovery_action_message(snapshot, "retry", changed))
     except Exception as exc:
         return LocalTaskActionResult(False, False, f"aria2 任务操作失败：{exc}")
     return LocalTaskActionResult(False, False, "当前 aria2 状态不允许这个操作。")

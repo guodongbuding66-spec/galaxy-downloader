@@ -80,7 +80,7 @@ class OpeningSocketGate:
             return conn
         return create
 
-    def open(self,request,redirect_handler,*,timeout:float):
+    def open(self,request,redirect_handler,*,timeout:float,request_handlers=(),response_deadline=None):
         gate=self
         class TrackedHTTP(HTTPHandler):
             def http_open(self,req):
@@ -95,12 +95,12 @@ class OpeningSocketGate:
             if self._used or self._aborted or self._cancelled():
                 raise OSError("HTTP opening stopped")
             self._used=True;self._opening=True
-        timer=threading.Timer(OPEN_RESPONSE_DEADLINE,self._expire);timer.daemon=True;timer.start()
+        timer=threading.Timer(OPEN_RESPONSE_DEADLINE if response_deadline is None else response_deadline,self._expire);timer.daemon=True;timer.start()
         response=None
         try:
             # The default handlers retain TLS hostname/CA checks and system
             # proxy rules. Only the connected-socket lifecycle is extended.
-            opener=build_opener(TrackedHTTP(),TrackedHTTPS(),redirect_handler)
+            opener=build_opener(TrackedHTTP(),TrackedHTTPS(),redirect_handler,*request_handlers)
             response=opener.open(request,timeout=timeout)
             self._track(getattr(getattr(getattr(response,"fp",None),"raw",None),"_sock",None))
             with self._lock:

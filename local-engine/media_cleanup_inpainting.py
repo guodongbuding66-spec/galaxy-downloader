@@ -3,8 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-import uuid
-from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -20,6 +18,8 @@ from media_cleanup import (
     ProgressCallback,
     SUPPORTED_IMAGE_SUFFIXES,
 )
+
+from media_cleanup_output import CleanupPublication, lexical_output_path, slot_available
 
 DEFAULT_INPAINT_ITERATIONS = 28
 MIN_INPAINT_ITERATIONS = 4
@@ -40,7 +40,7 @@ def _manifest_path(output: Path) -> Path:
 
 
 def _slot_available(output: Path) -> bool:
-    return not output.exists() and not _manifest_path(output).exists()
+    return slot_available(output, paired=True)
 
 
 def _default_output_path(source: Path) -> Path:
@@ -68,8 +68,7 @@ def _validate_source(input_path: Path) -> Path:
 
 
 def _validate_output(source: Path, output_path: Path | None) -> Path:
-    explicit = output_path is not None
-    output = (output_path or _default_output_path(source)).expanduser().resolve()
+    output = lexical_output_path(output_path or _default_output_path(source))
     if output == source:
         raise MediaCleanupError("Image inpainting must not overwrite the original image")
     if output.suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
@@ -77,7 +76,7 @@ def _validate_output(source: Path, output_path: Path | None) -> Path:
     if output.is_symlink():
         raise MediaCleanupError("Image inpainting output cannot be a symbolic link")
     output.parent.mkdir(parents=True, exist_ok=True)
-    if explicit and not _slot_available(output):
+    if not _slot_available(output):
         raise MediaCleanupError("Image inpainting output already exists; choose a new file name")
     return output
 
@@ -259,29 +258,20 @@ def _save_image(
     if isinstance(exif, bytes):
         options["exif"] = exif
 
-    temporary = output.with_name(f".{output.name}.{uuid.uuid4().hex}.part")
-    try:
-        image.save(temporary, format=format_name, **options)
-        if not temporary.is_file() or temporary.stat().st_size <= 0:
-            raise MediaCleanupError("Image inpainting did not produce a valid output file")
-        temporary.replace(output)
-    except Exception:
-        with suppress(OSError):
-            temporary.unlink()
-        raise
+    with output.open("xb") as handle:
+        image.save(handle, format=format_name, **options)
+        handle.flush()
 
 
-def _write_manifest(
+def _manifest_payload(
     source: Path,
     output: Path,
     regions: tuple[CleanupRegion, ...],
     source_sha256: str,
     output_sha256: str,
     iterations: int,
-) -> Path:
-    manifest = _manifest_path(output)
-    temporary = manifest.with_name(f".{manifest.name}.{uuid.uuid4().hex}.part")
-    payload = {
+) -> dict:
+    return {
         "schemaVersion": 1,
         "operation": "visible-overlay-cleanup",
         "method": "pillow-diffusion-inpaint",
@@ -301,17 +291,6 @@ def _write_manifest(
             "This tool does not target invisible provenance or authenticity markers."
         ),
     }
-    try:
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temporary.replace(manifest)
-    except Exception:
-        with suppress(OSError):
-            temporary.unlink()
-        raise
-    return manifest
 
 
 def inpaint_visible_overlay_image(
@@ -325,58 +304,35 @@ def inpaint_visible_overlay_image(
 ) -> MediaCleanupResult:
     source = _validate_source(input_path)
     output = _validate_output(source, output_path)
-    steps = _bounded_iterations(iterations)
-    source_sha256 = _sha256(source)
+    with CleanupPublication(output, paired=True, cancel_event=cancel_event) as publication:
+        steps = _bounded_iterations(iterations)
+        source_sha256 = _sha256(source)
+        try:
+            with Image.open(source) as opened:
+                source_info = dict(opened.info)
+                opened.load()
+                rendered, normalized = diffusion_inpaint(
+                    opened, regions, iterations=steps, cancel_event=cancel_event,
+                    progress_callback=progress_callback,
+                )
+        except MediaCleanupError:
+            raise
+        except Exception as exc:
+            raise MediaCleanupError(f"Could not decode image for inpainting: {exc}") from exc
 
-    try:
-        with Image.open(source) as opened:
-            source_info = dict(opened.info)
-            opened.load()
-            rendered, normalized = diffusion_inpaint(
-                opened,
-                regions,
-                iterations=steps,
-                cancel_event=cancel_event,
-                progress_callback=progress_callback,
-            )
-    except MediaCleanupError:
-        raise
-    except MediaCleanupCancelled:
-        raise
-    except Exception as exc:
-        raise MediaCleanupError(f"Could not decode image for inpainting: {exc}") from exc
-
-    if cancel_event is not None and cancel_event.is_set():
-        raise MediaCleanupCancelled("Image inpainting was cancelled")
-    if progress_callback:
-        progress_callback(92.0, "Writing inpainted image")
-
-    try:
-        _save_image(rendered, output, source_info=source_info)
-        output_sha256 = _sha256(output)
-        manifest = _write_manifest(
-            source,
-            output,
-            normalized,
-            source_sha256,
-            output_sha256,
-            steps,
-        )
-    except Exception:
-        with suppress(OSError):
-            output.unlink()
-        raise
-
+        publication.check_cancel()
+        if progress_callback:
+            progress_callback(92.0, "Writing inpainted image")
+        staged = publication.prepare_media()
+        _save_image(rendered, staged, source_info=source_info)
+        output_sha256 = publication.commit(lambda digest: _manifest_payload(
+            source, output, normalized, source_sha256, digest, steps))
     if progress_callback:
         progress_callback(100.0, "Image inpainting complete")
     return MediaCleanupResult(
-        input_path=source,
-        output_path=output,
-        manifest_path=manifest,
-        regions=normalized,
-        media_kind="image",
-        source_sha256=source_sha256,
-        output_sha256=output_sha256,
+        input_path=source, output_path=output, manifest_path=_manifest_path(output),
+        regions=normalized, media_kind="image",
+        source_sha256=source_sha256, output_sha256=output_sha256,
     )
 
 

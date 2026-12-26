@@ -205,8 +205,8 @@ def _show_ai_tasks(window, engine_module) -> None:
         bg=ui.PANEL_2,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
-        selectbackground=ui.PANEL_3,
-        selectforeground=ui.TEXT,
+        selectbackground=ui.COLOR["selection_fill"],
+        selectforeground=ui.COLOR["selection_text"],
         relief="flat",
         borderwidth=0,
         highlightthickness=ui.FOCUS_RING_WIDTH,
@@ -354,8 +354,8 @@ def _show_ai_tasks(window, engine_module) -> None:
         bg=ui.PANEL_2,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
-        selectbackground=ui.PANEL_3,
-        selectforeground=ui.TEXT,
+        selectbackground=ui.COLOR["selection_fill"],
+        selectforeground=ui.COLOR["selection_text"],
         relief="flat",
         borderwidth=0,
         highlightthickness=1,
@@ -406,8 +406,8 @@ def _show_ai_tasks(window, engine_module) -> None:
     )
     style.map(
         "Galaxy.AITasks.Treeview",
-        background=[("selected", ui.PANEL_3)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["selection_fill"])],
+        foreground=[("selected", ui.COLOR["selection_text"])],
     )
 
     provider_ids: dict[str, str] = {}

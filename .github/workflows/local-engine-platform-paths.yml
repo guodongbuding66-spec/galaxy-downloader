@@ -118,18 +118,29 @@ jobs:
           scripts/test-local-tool-sources.py
           scripts/test-local-tool-install-layout.py
 
-      - name: Validate portable and installed layouts
-        run: |
-          python scripts/test-local-platform-paths.py
-          python scripts/test-local-runtime-paths-policy.py
-          python scripts/test-local-runtime-storage.py
-          python scripts/test-local-tool-manager.py
-          python scripts/test-local-ffmpeg-manager.py
-          python scripts/test-local-managed-tool-metadata.py
-          python scripts/test-local-managed-tool-registry.py
-          python scripts/test-local-managed-tool-actions.py
-          python scripts/test-local-ffmpeg-online-installer.py
-          python scripts/test-local-ffmpeg-update-status.py
-          python scripts/test-local-tool-artifacts.py
-          python scripts/test-local-tool-sources.py
-          python scripts/test-local-tool-install-layout.py
+      - name: Validate portable and installed layouts - test-local-platform-paths.py
+        run: python scripts/test-local-platform-paths.py
+      - name: Validate portable and installed layouts - test-local-runtime-paths-policy.py
+        run: python scripts/test-local-runtime-paths-policy.py
+      - name: Validate portable and installed layouts - test-local-runtime-storage.py
+        run: python scripts/test-local-runtime-storage.py
+      - name: Validate portable and installed layouts - test-local-tool-manager.py
+        run: python scripts/test-local-tool-manager.py
+      - name: Validate portable and installed layouts - test-local-ffmpeg-manager.py
+        run: python scripts/test-local-ffmpeg-manager.py
+      - name: Validate portable and installed layouts - test-local-managed-tool-metadata.py
+        run: python scripts/test-local-managed-tool-metadata.py
+      - name: Validate portable and installed layouts - test-local-managed-tool-registry.py
+        run: python scripts/test-local-managed-tool-registry.py
+      - name: Validate portable and installed layouts - test-local-managed-tool-actions.py
+        run: python scripts/test-local-managed-tool-actions.py
+      - name: Validate portable and installed layouts - test-local-ffmpeg-online-installer.py
+        run: python scripts/test-local-ffmpeg-online-installer.py
+      - name: Validate portable and installed layouts - test-local-ffmpeg-update-status.py
+        run: python scripts/test-local-ffmpeg-update-status.py
+      - name: Validate portable and installed layouts - test-local-tool-artifacts.py
+        run: python scripts/test-local-tool-artifacts.py
+      - name: Validate portable and installed layouts - test-local-tool-sources.py
+        run: python scripts/test-local-tool-sources.py
+      - name: Validate portable and installed layouts - test-local-tool-install-layout.py
+        run: python scripts/test-local-tool-install-layout.py

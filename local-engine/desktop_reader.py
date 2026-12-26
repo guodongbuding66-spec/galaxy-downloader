@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -16,6 +17,7 @@ from reader_workspace import (
     add_annotation,
     add_bookmark,
     delete_annotation,
+    get_book,
     import_book,
     list_annotations,
     list_bookmarks,
@@ -118,104 +120,225 @@ def _show_reader(window, engine_module) -> None:
     dialog = tk.Toplevel(window)
     window._reader_workspace_window = dialog
     dialog.title("Reader · Galaxy Local Engine")
-    dialog.geometry("1120x760")
-    dialog.minsize(900, 620)
+    dialog.geometry(f"{min(1120, dialog.winfo_screenwidth() - 30)}x{min(760, dialog.winfo_screenheight() - 80)}")
+    dialog.minsize(min(900, dialog.winfo_screenwidth() - 30), min(620, dialog.winfo_screenheight() - 80))
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=18, pady=16)
+    from desktop_design_tokens import LAYOUT, font, target_padding
+    from desktop_native_v17 import _scroll_surface
+
+    shell = tk.Frame(dialog, bg=ui.BG, padx=LAYOUT["section"], pady=LAYOUT["content"])
     shell.pack(fill="both", expand=True)
-    ui._label(shell, "Reader", size=16, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(
-        shell,
-        "PDF / EPUB / CBZ / TXT / HTML 本地阅读库 · 搜索 · 进度 · 书签 · 阅读设置 · 标注/笔记",
-        size=8,
-        color=ui.MUTED,
-        bg=ui.BG,
-    ).pack(anchor="w", pady=(3, 10))
+    ui._label(shell, "Reader · 本地阅读库", size="title_sm", weight="bold", bg=ui.BG).pack(anchor="w")
+    introduction = ui._label(
+        shell, "PDF / EPUB / CBZ / TXT / HTML · 搜索、进度、书签、阅读设置与标注",
+        size="caption", color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
+    introduction.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["inline"]))
+
+    def wrap_intro(event):
+        width = max(1, event.width - 2 * LAYOUT["section"] - LAYOUT["micro"])
+        if int(introduction.cget("wraplength")) != width:
+            introduction.configure(wraplength=width)
+    shell.bind("<Configure>", wrap_intro, add="+")
 
     toolbar = tk.Frame(shell, bg=ui.BG)
-    toolbar.pack(fill="x")
+    toolbar.pack(fill="x", pady=(0, LAYOUT["inline"]))
+    toolbar.grid_columnconfigure(0, weight=1)
     query_var = tk.StringVar()
     progress_var = tk.StringVar(value="0")
     locator_var = tk.StringVar(value="start")
     status_var = tk.StringVar(value="就绪")
-    query_entry = tk.Entry(
-        toolbar,
-        textvariable=query_var,
-        bg=ui.PANEL,
-        fg=ui.TEXT,
-        insertbackground=ui.TEXT,
-        relief="flat",
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-    )
-    query_entry.pack(side="left", fill="x", expand=True, ipady=5)
+    count_var = tk.StringVar(value="0 本")
+    query_entry = ui._entry(toolbar, query_var, 1)
+    query_entry.configure(bg=ui.PANEL, selectbackground=ui.COLOR["button_primary"],
+                          selectforeground=ui.COLOR["button_primary_text"])
+    query_entry.grid(row=0, column=0, sticky="ew", ipady=LAYOUT["inline"])
+
+    # Keep the book count apart from operation feedback. Import/save/error
+    # messages must not vanish when refreshing the list. Both areas are
+    # allocated before the flexible reader body.
+    footer = tk.Frame(shell, bg=ui.BG)
+    footer.pack(side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
+    ui._label(footer, variable=count_var, size="body_sm", weight="bold",
+              color=ui.CYAN, bg=ui.BG).pack(side="left", padx=(0, LAYOUT["content"]))
+    status_panel = tk.Frame(footer, bg=ui.BG)
+    status_panel.pack(side="left", fill="x", expand=True)
+    status_text = tk.Text(status_panel, height=1, width=1, wrap="word", font=font("caption"),
+                          bg=ui.BG, fg=ui.MUTED, relief="flat", bd=0, highlightthickness=1,
+                          highlightbackground=ui.BG, highlightcolor=ui.FOCUS,
+                          selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
+                          padx=LAYOUT["micro"], pady=LAYOUT["micro"], state="disabled", takefocus=True)
+    def text_scroll(container, widget):
+        bar = ttk.Scrollbar(container, orient="vertical", style="Galaxy.Vertical.TScrollbar", command=widget.yview)
+        container.grid_columnconfigure(0, weight=1)
+        # Reserve the small gutter to avoid wrap/visibility oscillation, but
+        # show a scrollbar only when there is actually more text to read.
+        container.grid_columnconfigure(1, minsize=bar.winfo_reqwidth())
+        def update_bar(first, last):
+            bar.set(first, last)
+            required = float(first) > 0 or float(last) < 1
+            if required and bar.winfo_manager() != "grid":
+                bar.grid()
+            elif not required and bar.winfo_manager() == "grid":
+                bar.grid_remove()
+        widget.configure(yscrollcommand=update_bar)
+        widget.grid(row=0, column=0, sticky="ew")
+        bar.grid(row=0, column=1, sticky="ns")
+    text_scroll(status_panel, status_text)
+    def render_status(*_args):
+        value = status_var.get()
+        status_text.configure(state="normal", fg=ui.DANGER if "失败" in value else ui.MUTED)
+        status_text.delete("1.0", "end")
+        status_text.insert("end", value)
+        status_text.configure(state="disabled")
+        status_text.yview_moveto(0)
+    status_var.trace_add("write", render_status)
+    render_status()
 
     body = tk.Frame(shell, bg=ui.BG)
-    body.pack(fill="both", expand=True, pady=(10, 0))
+    body.pack(fill="both", expand=True)
+    body.grid_rowconfigure(0, weight=1)
+    body.grid_columnconfigure(1, weight=1)
+    library = tk.Frame(body, bg=ui.PANEL, highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
+    library.grid(row=0, column=0, sticky="nsew", padx=(0, LAYOUT["inline"]))
+    library.grid_rowconfigure(0, weight=1)
+    library.grid_columnconfigure(0, weight=1)
     books_list = tk.Listbox(
-        body,
-        width=38,
-        bg=ui.PANEL,
-        fg=ui.TEXT,
-        selectbackground=ui.PANEL_3,
-        selectforeground=ui.TEXT,
-        relief="flat",
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-        activestyle="none",
-        exportselection=False,
+        library, width=1, font=font("body_sm"), bg=ui.PANEL, fg=ui.TEXT,
+        selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
+        relief="flat", highlightthickness=1, highlightbackground=ui.PANEL, highlightcolor=ui.FOCUS,
+        activestyle="none", exportselection=False, takefocus=True,
     )
-    books_list.pack(side="left", fill="both", expand=True)
+    books_list.grid(row=0, column=0, sticky="nsew")
 
-    detail = tk.Frame(body, bg=ui.PANEL, padx=14, pady=12)
-    detail.pack(side="left", fill="both", expand=True, padx=(10, 0))
+    style = ttk.Style(dialog)
+    horizontal_style = "Galaxy.Reader.Horizontal.TScrollbar"
+    style.configure(horizontal_style, troughcolor=ui.PANEL, background=ui.COLOR["scroll_thumb"],
+                    bordercolor=ui.PANEL, lightcolor=ui.COLOR["scroll_thumb"], darkcolor=ui.COLOR["scroll_thumb"],
+                    arrowcolor=ui.MUTED)
+    style.map(horizontal_style, background=[("pressed", ui.COLOR["scroll_thumb_hover"]),
+                                           ("active", ui.COLOR["scroll_thumb_hover"])])
+
+    def list_scrollbars(container, widget):
+        vertical = ttk.Scrollbar(container, orient="vertical", command=widget.yview, style="Galaxy.Vertical.TScrollbar")
+        horizontal = ttk.Scrollbar(container, orient="horizontal", command=widget.xview, style=horizontal_style)
+        container.grid_columnconfigure(1, minsize=vertical.winfo_reqwidth())
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        def show_vertical(first, last):
+            vertical.set(first, last)
+            required = float(first) > 0 or float(last) < 1
+            if required and vertical.winfo_manager() != "grid":
+                vertical.grid()
+            elif not required and vertical.winfo_manager() == "grid":
+                vertical.grid_remove()
+        def show_horizontal(first, last):
+            horizontal.set(first, last)
+            required = float(first) > 0 or float(last) < 1
+            if required and horizontal.winfo_manager() != "grid":
+                horizontal.grid()
+            elif not required and horizontal.winfo_manager() == "grid":
+                horizontal.grid_remove()
+        widget.configure(xscrollcommand=show_horizontal, yscrollcommand=show_vertical)
+    list_scrollbars(library, books_list)
+
+    detail = tk.Frame(body, bg=ui.PANEL, padx=LAYOUT["inline"], pady=LAYOUT["inline"],
+                      highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
+    detail.grid(row=0, column=1, sticky="nsew")
+    def fit_panes(event):
+        width = min(310, max(190, round(event.width * .26)))
+        if int(body.grid_columnconfigure(0, "minsize")) != width:
+            body.grid_columnconfigure(0, minsize=width)
+    body.bind("<Configure>", fit_panes, add="+")
+
     title_var = tk.StringVar(value="未选择书籍")
     meta_var = tk.StringVar(value="")
-    ui._label(detail, variable=title_var, size=12, weight="bold").pack(anchor="w")
-    ui._label(detail, variable=meta_var, size=8, color=ui.MUTED, wraplength=620, justify="left").pack(anchor="w", pady=(5, 10))
+    # An imported title may contain 240 characters. Keep its full text
+    # available without letting a long title eliminate the tab viewport.
+    book_header = tk.Frame(detail, bg=ui.PANEL)
+    book_header.pack(fill="x", pady=(0, LAYOUT["inline"]))
+    book_summary = tk.Text(book_header, height=2, width=1, wrap="word", font=font("body_sm"),
+                           bg=ui.PANEL, fg=ui.TEXT, relief="flat", bd=0, highlightthickness=1,
+                           highlightbackground=ui.PANEL, highlightcolor=ui.FOCUS,
+                           selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
+                           padx=LAYOUT["micro"], pady=LAYOUT["micro"], state="disabled", takefocus=True)
+    book_summary.tag_configure("title", font=font("body_sm", bold=True))
+    book_summary.tag_configure("meta", foreground=ui.MUTED)
+    text_scroll(book_header, book_summary)
+    summary_signature = None
+    def render_summary(*_args):
+        nonlocal summary_signature
+        signature = (title_var.get(), meta_var.get())
+        if signature == summary_signature:
+            return
+        summary_signature = signature
+        book_summary.configure(state="normal")
+        book_summary.delete("1.0", "end")
+        book_summary.insert("end", signature[0], "title")
+        if signature[1]:
+            book_summary.insert("end", "\n" + signature[1], "meta")
+        book_summary.configure(state="disabled")
+        book_summary.yview_moveto(0)
+    title_var.trace_add("write", render_summary)
+    meta_var.trace_add("write", render_summary)
+    render_summary()
 
-    notebook = ttk.Notebook(detail)
+    style.configure("Galaxy.Reader.TNotebook", background=ui.PANEL)
+    style.configure("Galaxy.Reader.TNotebook.Tab", font=font("body_sm"), background=ui.PANEL_2,
+                    foreground=ui.TEXT, padding=(LAYOUT["inline"], LAYOUT["micro"]))
+    style.map("Galaxy.Reader.TNotebook.Tab", background=[("selected", ui.COLOR["selection_fill"]), ("active", ui.PANEL_3)],
+              foreground=[("selected", ui.COLOR["selection_text"]), ("active", ui.TEXT)])
+    notebook = ttk.Notebook(detail, style="Galaxy.Reader.TNotebook")
     notebook.pack(fill="both", expand=True)
-    progress_tab = tk.Frame(notebook, bg=ui.PANEL, padx=10, pady=10)
-    settings_tab = tk.Frame(notebook, bg=ui.PANEL, padx=10, pady=10)
-    annotations_tab = tk.Frame(notebook, bg=ui.PANEL, padx=10, pady=10)
-    notebook.add(progress_tab, text="进度与书签")
-    notebook.add(settings_tab, text="阅读设置")
-    notebook.add(annotations_tab, text="标注与笔记")
+    notebook.enable_traversal()
+
+    def scroll_page(label):
+        page = tk.Frame(notebook, bg=ui.PANEL)
+        notebook.add(page, text=label)
+        viewport, content = _scroll_surface(page, bg=ui.PANEL, padding=LAYOUT["inline"])
+        viewport.pack(fill="both", expand=True)
+        return content
+
+    progress_tab = scroll_page("进度与书签")
+    settings_tab = scroll_page("阅读设置")
+    annotations_tab = scroll_page("标注与笔记")
+
+    def enter(parent, variable):
+        widget = ui._entry(parent, variable, 1)
+        widget.configure(bg=ui.BG, selectbackground=ui.COLOR["button_primary"],
+                         selectforeground=ui.COLOR["button_primary_text"])
+        return widget
+
+    def wrap_page_label(label, parent):
+        def resize(event):
+            width = max(1, event.width - 2 * LAYOUT["inline"] - LAYOUT["micro"])
+            if int(label.cget("wraplength")) != width:
+                label.configure(wraplength=width)
+        parent.bind("<Configure>", resize, add="+")
 
     # Progress / bookmark surface.
-    ui._label(progress_tab, "阅读进度 %", size=7, color=ui.SUBTLE).pack(anchor="w")
-    progress_entry = tk.Entry(
-        progress_tab,
-        textvariable=progress_var,
-        bg=ui.BG,
-        fg=ui.TEXT,
-        insertbackground=ui.TEXT,
-        relief="flat",
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-    )
-    progress_entry.pack(fill="x", pady=(4, 8), ipady=4)
-    ui._label(progress_tab, "Locator / 位置", size=7, color=ui.SUBTLE).pack(anchor="w")
-    locator_entry = tk.Entry(
-        progress_tab,
-        textvariable=locator_var,
-        bg=ui.BG,
-        fg=ui.TEXT,
-        insertbackground=ui.TEXT,
-        relief="flat",
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-    )
-    locator_entry.pack(fill="x", pady=(4, 10), ipady=4)
+    progress_fields = tk.Frame(progress_tab, bg=ui.PANEL)
+    progress_fields.pack(fill="x", pady=(0, LAYOUT["inline"]))
+    progress_fields.grid_columnconfigure(0, weight=1, minsize=120)
+    progress_fields.grid_columnconfigure(1, weight=3, minsize=180)
+    ui._label(progress_fields, "阅读进度 %", size="caption", color=ui.SUBTLE).grid(row=0, column=0, sticky="w")
+    ui._label(progress_fields, "Locator / 位置", size="caption", color=ui.SUBTLE).grid(
+        row=0, column=1, sticky="w", padx=(LAYOUT["inline"], 0))
+    progress_entry = enter(progress_fields, progress_var)
+    progress_entry.grid(row=1, column=0, sticky="ew", pady=(LAYOUT["micro"], 0), ipady=LAYOUT["micro"])
+    locator_entry = enter(progress_fields, locator_var)
+    locator_entry.grid(row=1, column=1, sticky="ew", padx=(LAYOUT["inline"], 0),
+                       pady=(LAYOUT["micro"], 0), ipady=LAYOUT["micro"])
 
     progress_actions = tk.Frame(progress_tab, bg=ui.PANEL)
     progress_actions.pack(fill="x")
     bookmarks_var = tk.StringVar(value="暂无书签")
     ui._label(progress_tab, "书签", size=7, color=ui.SUBTLE).pack(anchor="w", pady=(14, 0))
-    ui._label(progress_tab, variable=bookmarks_var, size=8, color=ui.MUTED, wraplength=600, justify="left").pack(anchor="w", pady=(4, 0))
+    marks_label = ui._label(progress_tab, variable=bookmarks_var, size="body_sm", color=ui.MUTED,
+                            wraplength=360, justify="left", anchor="w")
+    marks_label.pack(fill="x", pady=(LAYOUT["micro"], 0))
+    wrap_page_label(marks_label, progress_tab)
 
     # Settings surface.
     font_size_var = tk.StringVar(value="18")
@@ -232,18 +355,10 @@ def _show_reader(window, engine_module) -> None:
     def setting_row(parent, row: int, label: str, variable: tk.Variable, values: tuple[str, ...] | None = None):
         ui._label(parent, label, size=7, color=ui.SUBTLE).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=6)
         if values is None:
-            widget = tk.Entry(
-                parent,
-                textvariable=variable,
-                bg=ui.BG,
-                fg=ui.TEXT,
-                insertbackground=ui.TEXT,
-                relief="flat",
-                highlightthickness=1,
-                highlightbackground=ui.BORDER,
-            )
+            widget = enter(parent, variable)
         else:
-            widget = ttk.Combobox(parent, textvariable=variable, values=values, state="readonly")
+            widget = ttk.Combobox(parent, textvariable=variable, values=values, state="readonly",
+                                  width=8, style="Galaxy.TCombobox")
         widget.grid(row=row, column=1, sticky="ew", pady=6, ipady=3 if values is None else 0)
         return widget
 
@@ -258,44 +373,47 @@ def _show_reader(window, engine_module) -> None:
     focus_row.pack(fill="x", pady=(8, 0))
     focus_check = tk.Checkbutton(
         focus_row,
-        text="Focus Mode",
+        text="Focus Mode · 专注模式",
         variable=focus_mode_var,
         bg=ui.PANEL,
         fg=ui.TEXT,
         selectcolor=ui.BG,
         activebackground=ui.PANEL,
         activeforeground=ui.TEXT,
-        anchor="w",
+        font=font("body_sm"),
+        pady=target_padding(tkfont.Font(master=dialog, font=font("body_sm")).metrics("linespace"), compact=True),
+        highlightbackground=ui.PANEL, highlightcolor=ui.FOCUS, highlightthickness=2,
+        anchor="w", takefocus=True,
     )
-    focus_check.pack(side="left")
-    ui._label(
-        settings_tab,
-        variable=settings_hint_var,
-        size=7,
-        color=ui.MUTED,
-        wraplength=600,
-        justify="left",
-    ).pack(anchor="w", pady=(10, 0))
+    focus_check.pack(anchor="w")
+    settings_hint = ui._label(settings_tab, variable=settings_hint_var, size="caption", color=ui.MUTED,
+                              wraplength=360, justify="left", anchor="w")
+    settings_hint.pack(fill="x", pady=(LAYOUT["inline"], 0))
+    wrap_page_label(settings_hint, settings_tab)
 
     # Annotation surface.
     annotation_rows: list[dict[str, Any]] = []
+    annotation_results = tk.Frame(annotations_tab, bg=ui.PANEL)
+    annotation_results.pack(fill="x")
+    annotation_results.grid_columnconfigure(0, weight=1)
     annotation_list = tk.Listbox(
-        annotations_tab,
-        height=8,
+        annotation_results,
+        height=4, width=1, font=font("body_sm"),
         bg=ui.BG,
         fg=ui.TEXT,
-        selectbackground=ui.PANEL_3,
-        selectforeground=ui.TEXT,
+        selectbackground=ui.COLOR["selection_fill"],
+        selectforeground=ui.COLOR["selection_text"],
         relief="flat",
         highlightthickness=1,
         highlightbackground=ui.BORDER,
         activestyle="none",
         exportselection=False,
     )
-    annotation_list.pack(fill="x")
+    annotation_list.grid(row=0, column=0, sticky="ew")
+    list_scrollbars(annotation_results, annotation_list)
 
     annotation_form = tk.Frame(annotations_tab, bg=ui.PANEL)
-    annotation_form.pack(fill="both", expand=True, pady=(10, 0))
+    annotation_form.pack(fill="x", pady=(LAYOUT["inline"], 0))
     annotation_form.columnconfigure(1, weight=1)
     annotation_kind_var = tk.StringVar(value="highlight")
     annotation_locator_var = tk.StringVar(value="start")
@@ -306,28 +424,21 @@ def _show_reader(window, engine_module) -> None:
         textvariable=annotation_kind_var,
         values=_ANNOTATION_KINDS,
         state="readonly",
-        width=14,
+        width=8,
+        style="Galaxy.TCombobox",
     )
     annotation_kind_combo.grid(row=0, column=1, sticky="ew", pady=4)
 
     ui._label(annotation_form, "Locator / 位置", size=7, color=ui.SUBTLE).grid(row=1, column=0, sticky="w", padx=(0, 10), pady=4)
-    annotation_locator_entry = tk.Entry(
-        annotation_form,
-        textvariable=annotation_locator_var,
-        bg=ui.BG,
-        fg=ui.TEXT,
-        insertbackground=ui.TEXT,
-        relief="flat",
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-    )
+    annotation_locator_entry = enter(annotation_form, annotation_locator_var)
     annotation_locator_entry.grid(row=1, column=1, sticky="ew", pady=4, ipady=3)
 
     ui._label(annotation_form, "选中文本", size=7, color=ui.SUBTLE).grid(row=2, column=0, sticky="nw", padx=(0, 10), pady=4)
     selected_text_box = ScrolledText(
         annotation_form,
-        height=4,
+        height=3, width=1, font=font("body_sm"),
         wrap="word",
+        selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
         bg=ui.BG,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
@@ -342,8 +453,9 @@ def _show_reader(window, engine_module) -> None:
     ui._label(annotation_form, "笔记", size=7, color=ui.SUBTLE).grid(row=3, column=0, sticky="nw", padx=(0, 10), pady=4)
     note_box = ScrolledText(
         annotation_form,
-        height=4,
+        height=3, width=1, font=font("body_sm"),
         wrap="word",
+        selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
         bg=ui.BG,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
@@ -354,28 +466,73 @@ def _show_reader(window, engine_module) -> None:
         pady=6,
     )
     note_box.grid(row=3, column=1, sticky="nsew", pady=4)
-    annotation_form.rowconfigure(2, weight=1)
-    annotation_form.rowconfigure(3, weight=1)
+    def next_control(event):
+        event.widget.tk_focusNext().focus_set()
+        return "break"
+    def previous_control(event):
+        event.widget.tk_focusPrev().focus_set()
+        return "break"
+    for text_control in (selected_text_box, note_box, book_summary, status_text):
+        text_control.bind("<Tab>", next_control)
+        text_control.bind("<Shift-Tab>", previous_control)
+        text_control.bind("<ISO_Left_Tab>", previous_control)
 
     annotation_actions = tk.Frame(annotations_tab, bg=ui.PANEL)
     annotation_actions.pack(fill="x", pady=(10, 0))
 
     rows: list[dict[str, Any]] = []
+    # Selection and drafts belong to a stable book ID, never a visible row
+    # number. Drafts are in-dialog only; changing books writes no annotation.
+    context_id: str | None = None
+    remembered_id: str | None = None
+    drafts: dict[str, tuple[str, str, str, str]] = {}
+    annotation_baseline = ("highlight", "start", "", "")
+    position_baseline: tuple[str, str] | None = None
+    settings_baseline: tuple[Any, ...] | None = None
 
     def selected() -> dict[str, Any] | None:
         selection = books_list.curselection()
-        return rows[selection[0]] if selection else None
+        return rows[selection[0]] if selection and selection[0] < len(rows) else None
 
     def selected_annotation() -> dict[str, Any] | None:
         selection = annotation_list.curselection()
-        return annotation_rows[selection[0]] if selection else None
+        return annotation_rows[selection[0]] if selection and selection[0] < len(annotation_rows) else None
 
     def set_widget_enabled(widget, enabled: bool) -> None:
         state = "normal" if enabled else "disabled"
-        if isinstance(widget, ttk.Combobox):
+        if isinstance(widget, ui.ActionButton):
+            widget.state(["!disabled"] if enabled else ["disabled"])
+        elif isinstance(widget, ttk.Combobox):
             widget.configure(state="readonly" if enabled else "disabled")
         else:
             widget.configure(state=state)
+        widget.configure(takefocus=enabled)
+
+    def annotation_values():
+        return (annotation_kind_var.get(), annotation_locator_var.get(),
+                selected_text_box.get("1.0", "end-1c"), note_box.get("1.0", "end-1c"))
+
+    def write_annotation_values(values, *, baseline=True):
+        nonlocal annotation_baseline
+        annotation_kind_var.set(values[0])
+        annotation_locator_var.set(values[1])
+        for editor, value in zip((selected_text_box, note_box), values[2:]):
+            previous = str(editor.cget("state"))
+            editor.configure(state="normal")
+            editor.delete("1.0", "end")
+            editor.insert("1.0", value)
+            editor.configure(state=previous)
+        if baseline:
+            annotation_baseline = values
+
+    def remember_draft():
+        if context_id is None:
+            return
+        values = annotation_values()
+        if values != annotation_baseline and (values[2].strip() or values[3].strip()):
+            drafts[context_id] = values
+        else:
+            drafts.pop(context_id, None)
 
     def apply_format_controls(book: dict[str, Any] | None) -> None:
         format_id = str((book or {}).get("format") or "").strip().lower()
@@ -408,56 +565,106 @@ def _show_reader(window, engine_module) -> None:
         else:
             settings_hint_var.set("当前格式仅保存通用阅读偏好。")
 
-    def refresh_annotations(book: dict[str, Any] | None) -> None:
-        annotation_rows.clear()
-        annotation_list.delete(0, "end")
-        if not book:
-            return
-        try:
-            annotation_rows.extend(list_annotations(engine_module, book["id"], limit=2000))
-        except Exception as exc:
-            status_var.set(f"标注加载失败：{exc}")
-            return
-        for item in annotation_rows:
-            annotation_list.insert("end", _annotation_summary(item))
-
-    def load_settings(book: dict[str, Any] | None) -> None:
-        settings = _normalize_settings(book)
-        font_size_var.set(str(settings["fontSize"]))
-        content_width_var.set(str(settings["contentWidth"]))
-        theme_var.set(str(settings["theme"]))
-        focus_mode_var.set(bool(settings["focusMode"]))
-        reading_mode_var.set(str(settings["readingMode"]))
-        manga_direction_var.set(str(settings["mangaDirection"]))
+    def update_context_controls(book):
+        enabled = book is not None
+        for widget in (progress_entry, locator_entry, annotation_locator_entry, annotation_kind_combo,
+                       selected_text_box, note_box, save_progress_button, bookmark_button,
+                       save_settings_button, add_annotation_button):
+            set_widget_enabled(widget, enabled)
+        set_widget_enabled(remove_annotation_button, enabled and selected_annotation() is not None)
         apply_format_controls(book)
 
-    def refresh_detail(*_args) -> None:
+    def refresh_annotations(book, *, keep_selection=True):
+        selected_item = selected_annotation() if keep_selection else None
+        identity = str(selected_item["id"]) if selected_item else None
+        annotation_rows.clear()
+        annotation_list.delete(0, "end")
+        if book:
+            try:
+                annotation_rows.extend(list_annotations(engine_module, book["id"], limit=2000))
+            except Exception as exc:
+                status_var.set(f"标注加载失败：{exc}")
+            for index, item in enumerate(annotation_rows):
+                annotation_list.insert("end", _annotation_summary(item))
+                if str(item["id"]) == identity:
+                    annotation_list.selection_set(index)
+                    annotation_list.activate(index)
+        set_widget_enabled(remove_annotation_button, bool(book) and selected_annotation() is not None)
+
+    def settings_values():
+        return (font_size_var.get(), content_width_var.get(), theme_var.get(), focus_mode_var.get(),
+                reading_mode_var.get(), manga_direction_var.get())
+
+    def load_settings(book, *, force=True):
+        nonlocal settings_baseline
+        settings = _normalize_settings(book)
+        values = (str(settings["fontSize"]), str(settings["contentWidth"]), str(settings["theme"]),
+                  bool(settings["focusMode"]), str(settings["readingMode"]), str(settings["mangaDirection"]))
+        if force or settings_values() == settings_baseline:
+            for variable, value in zip((font_size_var, content_width_var, theme_var, focus_mode_var,
+                                        reading_mode_var, manga_direction_var), values):
+                variable.set(value)
+        settings_baseline = values
+        apply_format_controls(book)
+
+    def refresh_detail(*_args, force_position=False):
+        nonlocal context_id, remembered_id, position_baseline
         book = selected()
+        book_id = str(book["id"]) if book else None
+        changed = book_id != context_id
+        locator = str((book or {}).get("locator") or "start")
+        if changed:
+            remember_draft()
+            context_id = book_id
+            if book_id:
+                remembered_id = book_id
+            # Clear all inspected data before exposing any different book.
+            # Restore only an unsaved local draft keyed to this exact ID.
+            write_annotation_values(("highlight", locator, "", ""))
+            if book_id in drafts:
+                write_annotation_values(drafts[book_id], baseline=False)
         if not book:
             title_var.set("未选择书籍")
             meta_var.set("")
             bookmarks_var.set("")
-            refresh_annotations(None)
+            progress_var.set("0")
+            locator_var.set("start")
+            position_baseline = ("0", "start")
+            refresh_annotations(None, keep_selection=False)
             load_settings(None)
+            update_context_controls(None)
             return
+        # Viewer callbacks may arrive while a user edits this same book.
+        # Adopt new persisted position only if our local fields are pristine.
+        values = (str(book.get("progressPercent") or 0), locator)
+        if changed or force_position or (progress_var.get(), locator_var.get()) == position_baseline:
+            progress_var.set(values[0])
+            locator_var.set(values[1])
+        position_baseline = values
+        # A clean, empty annotation form follows the current persisted
+        # position; inspected records or unsaved drafts retain their locator.
+        if (not changed and annotation_baseline[1] != locator and annotation_values() == annotation_baseline
+                and not any(annotation_baseline[2:])):
+            write_annotation_values((annotation_baseline[0], locator, "", ""))
         title_var.set(str(book.get("title") or book.get("sourceName") or "Book"))
-        progress_var.set(str(book.get("progressPercent") or 0))
-        locator = str(book.get("locator") or "start")
-        locator_var.set(locator)
-        annotation_locator_var.set(locator)
         meta_var.set(
             f"{str(book.get('format') or '').upper()} · {int(book.get('sizeBytes') or 0):,} bytes · "
             f"{float(book.get('progressPercent') or 0):.1f}%"
         )
         marks = list_bookmarks(engine_module, book["id"], limit=20)
         bookmarks_var.set("\n".join(f"• {item.get('label') or item.get('locator')}" for item in marks) or "暂无书签")
-        load_settings(book)
-        refresh_annotations(book)
+        load_settings(book, force=changed)
+        refresh_annotations(book, keep_selection=not changed)
+        update_context_controls(book)
 
     books_list.bind("<<ListboxSelect>>", refresh_detail)
 
-    def refresh() -> None:
+    def row_label(book):
+        return f"{book.get('title')} · {book.get('format')} · {float(book.get('progressPercent') or 0):.1f}%"
+
+    def refresh(announce: bool = False, *, preferred_id=None) -> None:
         text = query_var.get().strip()
+        wanted = preferred_id or str((selected() or {}).get("id") or remembered_id or "")
         try:
             if text:
                 matches = search_reader(engine_module, text, limit=200)
@@ -467,18 +674,76 @@ def _show_reader(window, engine_module) -> None:
             else:
                 rows[:] = list_books(engine_module, limit=500)
             books_list.delete(0, "end")
-            for book in rows:
-                books_list.insert(
-                    "end",
-                    f"{book.get('title')} · {book.get('format')} · {float(book.get('progressPercent') or 0):.1f}%",
-                )
+            match = None
+            for index, book in enumerate(rows):
+                books_list.insert("end", row_label(book))
+                if str(book["id"]) == wanted:
+                    match = index
             if rows:
-                books_list.selection_set(0)
-                books_list.activate(0)
+                index = match if match is not None else 0
+                books_list.selection_set(index)
+                books_list.activate(index)
+                books_list.see(index)
             refresh_detail()
-            status_var.set(f"{len(rows)} 本")
+            count_var.set(f"{len(rows)} 本")
+            if announce:
+                status_var.set("书籍列表已刷新")
         except Exception as exc:
             status_var.set(f"失败：{exc}")
+
+    def sync_book(book_id, *, force_position=False):
+        # Each visual reader reports its own stable ID. A callback from a
+        # different open book can update its row, but cannot change the form.
+        try:
+            if not dialog.winfo_exists():
+                return
+            fresh = get_book(engine_module, book_id)
+            if fresh is None:
+                if any(str(item["id"]) == str(book_id) for item in rows):
+                    refresh()
+                return
+            current = selected()
+            current_id = str(current["id"]) if current else None
+            for index, item in enumerate(rows):
+                if str(item["id"]) != str(book_id):
+                    continue
+                label = row_label(fresh)
+                rows[index] = fresh
+                if books_list.get(index) != label:
+                    selection = books_list.curselection()
+                    first = books_list.yview()[0]
+                    books_list.delete(index)
+                    books_list.insert(index, label)
+                    books_list.selection_clear(0, "end")
+                    if selection:
+                        books_list.selection_set(selection[0])
+                        books_list.activate(selection[0])
+                    books_list.yview_moveto(first)
+                break
+            if current_id == str(book_id):
+                refresh_detail(force_position=force_position)
+        except ReaderWorkspaceError as exc:
+            try:
+                if dialog.winfo_exists():
+                    status_var.set(f"同步失败：{exc}")
+            except tk.TclError:
+                pass
+        except tk.TclError:
+            # A callback from a closing reader must not revive its workspace.
+            return
+
+    def active_book_for_write():
+        book = selected()
+        if book is None:
+            status_var.set("请先选择书籍")
+            return None
+        if str(book["id"]) != context_id:
+            # Tk selection notifications may be queued behind a quick click.
+            # Never use stale editors for a new ID, even for direct commands.
+            refresh_detail()
+            status_var.set("书籍已切换，请确认当前内容后再保存")
+            return None
+        return book
 
     def import_file() -> None:
         value = filedialog.askopenfilename(
@@ -489,33 +754,32 @@ def _show_reader(window, engine_module) -> None:
         if not value:
             return
         try:
-            import_book(engine_module, Path(value))
+            imported = import_book(engine_module, Path(value))
+            # The user explicitly opened this local file. Clear an old
+            # filter so its newly imported identity is visible, not replaced
+            # by an unrelated first match.
+            query_var.set("")
             status_var.set("已导入")
-            refresh()
+            refresh(preferred_id=imported["id"])
         except ReaderWorkspaceError as exc:
             messagebox.showerror(engine_module.APP_NAME, str(exc), parent=dialog)
 
     def save_progress() -> None:
-        book = selected()
+        book = active_book_for_write()
         if not book:
-            status_var.set("请先选择书籍")
             return
         try:
             progress = float(progress_var.get() or 0)
             locator = locator_var.get()
             update_reading_position(engine_module, book["id"], progress, locator)
-            book["progressPercent"] = max(0.0, min(progress, 100.0))
-            book["locator"] = locator
-            annotation_locator_var.set(locator)
+            sync_book(book["id"], force_position=True)
             status_var.set("进度已保存")
-            refresh()
         except Exception as exc:
             status_var.set(f"失败：{exc}")
 
     def bookmark() -> None:
-        book = selected()
+        book = active_book_for_write()
         if not book:
-            status_var.set("请先选择书籍")
             return
         try:
             add_bookmark(
@@ -535,7 +799,7 @@ def _show_reader(window, engine_module) -> None:
             status_var.set("请先选择 PDF 书籍")
             return
         try:
-            show_pdf_reader(engine_module, book, parent=dialog, on_change=refresh_detail)
+            show_pdf_reader(engine_module, book, parent=dialog, on_change=lambda identity=book["id"]: sync_book(identity))
             status_var.set("PDF 阅读器已打开")
         except (DesktopPdfReaderError, ReaderWorkspaceError) as exc:
             status_var.set(f"PDF 打开失败：{exc}")
@@ -546,7 +810,7 @@ def _show_reader(window, engine_module) -> None:
             status_var.set("请先选择 EPUB 书籍")
             return
         try:
-            show_epub_reader(engine_module, book, parent=dialog, on_change=refresh_detail)
+            show_epub_reader(engine_module, book, parent=dialog, on_change=lambda identity=book["id"]: sync_book(identity))
             status_var.set("EPUB 阅读器已打开")
         except (DesktopEpubReaderError, ReaderWorkspaceError) as exc:
             status_var.set(f"EPUB 打开失败：{exc}")
@@ -557,7 +821,7 @@ def _show_reader(window, engine_module) -> None:
             status_var.set("请先选择 CBZ 书籍")
             return
         try:
-            show_cbz_reader(dialog, engine_module, book, on_change=refresh_detail)
+            show_cbz_reader(dialog, engine_module, book, on_change=lambda identity=book["id"]: sync_book(identity))
             status_var.set("CBZ 阅读器已打开")
         except (DesktopCbzReaderError, ReaderWorkspaceError) as exc:
             status_var.set(f"CBZ 打开失败：{exc}")
@@ -573,9 +837,8 @@ def _show_reader(window, engine_module) -> None:
             open_cbz_reader()
 
     def save_settings() -> None:
-        book = selected()
+        book = active_book_for_write()
         if not book:
-            status_var.set("请先选择书籍")
             return
         try:
             payload = _settings_payload(
@@ -611,14 +874,13 @@ def _show_reader(window, engine_module) -> None:
             status_var.set(f"失败：{exc}")
 
     def add_reader_annotation() -> None:
-        book = selected()
+        book = active_book_for_write()
         if not book:
-            status_var.set("请先选择书籍")
             return
         selected_text = selected_text_box.get("1.0", "end-1c").strip()
         note = note_box.get("1.0", "end-1c").strip()
         try:
-            add_annotation(
+            added = add_annotation(
                 engine_module,
                 book["id"],
                 annotation_locator_var.get(),
@@ -626,66 +888,93 @@ def _show_reader(window, engine_module) -> None:
                 selected_text=selected_text,
                 note=note,
             )
-            selected_text_box.delete("1.0", "end")
-            note_box.delete("1.0", "end")
-            refresh_annotations(book)
-            if annotation_rows:
-                annotation_list.selection_clear(0, "end")
-                annotation_list.selection_set(len(annotation_rows) - 1)
-                annotation_list.see(len(annotation_rows) - 1)
+            drafts.pop(str(book["id"]), None)
+            write_annotation_values((annotation_kind_var.get(), annotation_locator_var.get(), "", ""))
+            refresh_annotations(book, keep_selection=False)
+            for index, record in enumerate(annotation_rows):
+                if record["id"] == added["id"]:
+                    annotation_list.selection_set(index)
+                    annotation_list.activate(index)
+                    annotation_list.see(index)
+                    break
+            set_widget_enabled(remove_annotation_button, selected_annotation() is not None)
             status_var.set("标注已添加")
         except Exception as exc:
             status_var.set(f"失败：{exc}")
 
     def remove_reader_annotation() -> None:
-        book = selected()
+        book = active_book_for_write()
+        if not book:
+            return
         item = selected_annotation()
-        if not book or not item:
+        if not item:
             status_var.set("请先选择标注")
             return
         try:
             if not delete_annotation(engine_module, item["id"]):
                 raise ReaderWorkspaceError("Annotation 不存在")
-            refresh_annotations(book)
+            drafts.pop(str(book["id"]), None)
+            write_annotation_values(("highlight", str(book.get("locator") or "start"), "", ""))
+            refresh_annotations(book, keep_selection=False)
             status_var.set("标注已删除")
         except Exception as exc:
             status_var.set(f"失败：{exc}")
 
     def inspect_annotation(*_args) -> None:
         item = selected_annotation()
+        set_widget_enabled(remove_annotation_button, selected() is not None and item is not None)
         if not item:
             return
-        annotation_kind_var.set(str(item.get("kind") or "highlight"))
-        annotation_locator_var.set(str(item.get("locator") or "start"))
-        selected_text_box.delete("1.0", "end")
-        selected_text_box.insert("1.0", str(item.get("selectedText") or ""))
-        note_box.delete("1.0", "end")
-        note_box.insert("1.0", str(item.get("note") or ""))
+        write_annotation_values((str(item.get("kind") or "highlight"), str(item.get("locator") or "start"),
+                                 str(item.get("selectedText") or ""), str(item.get("note") or "")))
 
     annotation_list.bind("<<ListboxSelect>>", inspect_annotation)
 
-    ui.ActionButton(progress_actions, text="保存进度", command=save_progress, kind="secondary", compact=True).pack(side="left")
-    ui.ActionButton(progress_actions, text="添加书签", command=bookmark, kind="ghost", compact=True).pack(side="left", padx=(6, 0))
+    save_progress_button = ui.ActionButton(progress_actions, text="保存进度", command=save_progress, kind="secondary", compact=True)
+    bookmark_button = ui.ActionButton(progress_actions, text="添加书签", command=bookmark, kind="ghost", compact=True)
     open_pdf_button = ui.ActionButton(progress_actions, text="打开 PDF 阅读器", command=open_pdf_reader, kind="ghost", compact=True)
-    open_pdf_button.pack(side="left", padx=(6, 0))
-    open_pdf_button.configure(state="disabled", cursor="arrow")
     open_epub_button = ui.ActionButton(progress_actions, text="打开 EPUB 阅读器", command=open_epub_reader, kind="ghost", compact=True)
-    open_epub_button.pack(side="left", padx=(6, 0))
-    open_epub_button.configure(state="disabled", cursor="arrow")
     open_cbz_button = ui.ActionButton(progress_actions, text="打开 CBZ 阅读器", command=open_cbz_reader, kind="ghost", compact=True)
-    open_cbz_button.pack(side="left", padx=(6, 0))
-    open_cbz_button.configure(state="disabled", cursor="arrow")
-    ui.ActionButton(settings_tab, text="保存阅读设置", command=save_settings, kind="secondary", compact=True).pack(anchor="e", pady=(14, 0))
-    ui.ActionButton(annotation_actions, text="添加标注", command=add_reader_annotation, kind="secondary", compact=True).pack(side="left")
-    ui.ActionButton(annotation_actions, text="删除所选", command=remove_reader_annotation, kind="ghost", compact=True).pack(side="left", padx=(6, 0))
+    for visual in (open_pdf_button, open_epub_button, open_cbz_button):
+        set_widget_enabled(visual, False)
 
-    footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(10, 0))
-    ui._label(footer, variable=status_var, size=8, color=ui.MUTED, bg=ui.BG).pack(side="left")
-    ui.ActionButton(footer, text="导入", command=import_file, kind="ghost", compact=True).pack(side="right")
-    ui.ActionButton(toolbar, text="搜索/刷新", command=refresh, kind="ghost", compact=True).pack(side="right", padx=(8, 0))
+    def responsive_actions(parent, buttons):
+        size_signature = None
+        def place_actions(event=None):
+            nonlocal size_signature
+            width = event.width if event is not None else parent.winfo_width()
+            if width < 10:
+                return
+            sizes = tuple((button.winfo_reqwidth(), button.winfo_reqheight()) for button in buttons)
+            signature = (width, sizes)
+            if signature == size_signature:
+                return
+            size_signature = signature
+            height = max(item[1] for item in sizes)
+            gap = LAYOUT["micro"]
+            x = y = 0
+            for button, (required, _) in zip(buttons, sizes):
+                if x and x + required > width:
+                    x, y = 0, y + height + gap
+                button.place(x=x, y=y, width=required, height=height)
+                x += required + gap
+            parent.configure(height=y + height)
+        parent.bind("<Configure>", place_actions, add="+")
+        place_actions()
 
-    query_entry.bind("<Return>", lambda _event: refresh())
+    responsive_actions(progress_actions, (save_progress_button, bookmark_button, open_pdf_button, open_epub_button, open_cbz_button))
+    save_settings_button = ui.ActionButton(settings_tab, text="保存阅读设置", command=save_settings, kind="secondary", compact=True)
+    save_settings_button.pack(anchor="w", pady=(LAYOUT["content"], 0))
+    add_annotation_button = ui.ActionButton(annotation_actions, text="添加标注", command=add_reader_annotation, kind="secondary", compact=True)
+    remove_annotation_button = ui.ActionButton(annotation_actions, text="删除所选", command=remove_reader_annotation, kind="ghost", compact=True)
+    responsive_actions(annotation_actions, (add_annotation_button, remove_annotation_button))
+
+    ui.ActionButton(toolbar, text="搜索/刷新", command=lambda: refresh(True), kind="secondary", compact=True).grid(
+        row=0, column=1, padx=(LAYOUT["inline"], 0))
+    ui.ActionButton(toolbar, text="导入", command=import_file, kind="primary", compact=True).grid(
+        row=0, column=2, padx=(LAYOUT["micro"], 0))
+
+    query_entry.bind("<Return>", lambda _event: refresh(True))
     books_list.bind("<Double-Button-1>", lambda _event: open_selected_visual_reader())
     dialog.bind("<Control-s>", lambda _event: save_settings() if notebook.index(notebook.select()) == 1 else save_progress())
 
@@ -706,21 +995,26 @@ def _add_reader_entry(window, engine_module) -> None:
     ui._divider(card, bg=ui.PANEL_2).pack(fill="x", pady=(0, 9))
     text = tk.Frame(card, bg=ui.PANEL_2)
     text.pack(side="left", fill="x", expand=True)
-    ui._label(text, "Reader", size=8, weight="bold", bg=ui.PANEL_2).pack(anchor="w")
-    ui._label(
-        text,
-        "PDF / EPUB / CBZ / TXT / HTML · 搜索 · 进度 · 书签 · 设置 · 标注",
-        size=7,
-        color=ui.SUBTLE,
-        bg=ui.PANEL_2,
-    ).pack(anchor="w", pady=(2, 0))
-    ui.ActionButton(
-        card,
-        text="打开 Reader",
-        command=lambda: _show_reader(window, engine_module),
-        kind="secondary",
-        compact=True,
-    ).pack(side="right")
+    title = ui._label(text, "Reader", size="body_sm", weight="bold", bg=ui.PANEL_2,
+                      anchor="w", justify="left")
+    title.pack(fill="x")
+    description = ui._label(
+        text, "PDF / EPUB / CBZ / TXT / HTML · 搜索 · 进度 · 书签 · 设置 · 标注",
+        size="caption", color=ui.SUBTLE, bg=ui.PANEL_2, anchor="w", justify="left",
+        wraplength=300,
+    )
+    description.pack(fill="x", pady=(2, 0))
+    button = ui.ActionButton(card, text="打开 Reader", command=lambda: _show_reader(window, engine_module),
+                             kind="secondary", compact=True)
+    # Reserve the real entry action before the flexible heading/description.
+    # At high DPI the original long label consumed the whole horizontal row.
+    button.pack(before=text, side="right", padx=(8, 0))
+    def wrap_entry(event):
+        width = max(1, event.width - 4)
+        if int(description.cget("wraplength")) != width:
+            description.configure(wraplength=width)
+            title.configure(wraplength=width)
+    text.bind("<Configure>", wrap_entry, add="+")
     window._galaxy_reader_entry_built = True
 
 

@@ -189,7 +189,10 @@ def _preview_clipboard_candidate(window, engine_module) -> None:
     if url_var is None:
         return
     url_var.set(candidate)
-    _set_detection_state(window, "已送入下载工作台，正在解析预览…")
+    if getattr(window, "_quick_submitting", False) or getattr(window, "_quick_original_images_busy", False):
+        _set_detection_state(window, "已送入下载工作台；上一任务提交结束后可点击解析。")
+    else:
+        _set_detection_state(window, "已送入下载工作台，正在解析预览…")
     # Import lazily to avoid a module-cycle during workbench registration.
     import desktop_download_workbench as workbench
 
@@ -259,7 +262,7 @@ def _install_clipboard_controls(window, engine_module) -> None:
                     t = step / size
                     x = edge + round((x0 + (x1 - x0) * t) * size)
                     y = edge + round((y0 + (y1 - y0) * t) * size)
-                    icon.put(ui.TEXT, to=(x, y, min(side, x + edge + 1), min(side, y + edge + 1)))
+                    icon.put(ui.COLOR["checkmark"], to=(x, y, min(side, x + edge + 1), min(side, y + edge + 1)))
         return icon
 
     images = (indicator(), indicator(selected=True), indicator(disabled=True))
@@ -285,11 +288,12 @@ def _install_clipboard_controls(window, engine_module) -> None:
     hint = ui._label(
         row,
         variable=window._clipboard_status_var,
-        size=7,
+        size="body_sm",
         color=ui.SUBTLE,
         bg=ui.PANEL_2,
         wraplength=440,
         justify="left",
+        anchor="w",
     )
     preview = ui.ActionButton(
         row,
@@ -306,7 +310,10 @@ def _install_clipboard_controls(window, engine_module) -> None:
         width = event.width if event is not None else row.winfo_width()
         if width <= 1:
             return
-        controls_width = check.winfo_reqwidth() + preview.winfo_reqwidth() + 16
+        # Wide layout uses 10px + 8px of hint margins. Reserve the actual
+        # margins, then its native label padding, rather than clipping the
+        # final glyph on DPI-scaled widths near the layout threshold.
+        controls_width = check.winfo_reqwidth() + preview.winfo_reqwidth() + 18
         # Give the status copy its own row when the DPI/viewport cannot fit
         # all three controls. Never shrink the preview action into ellipsis.
         mode = "wide" if width >= controls_width + 150 else "compact" if width >= controls_width else "stack"
@@ -329,7 +336,7 @@ def _install_clipboard_controls(window, engine_module) -> None:
                 check.grid(row=0, column=0, sticky="w")
                 hint.grid(row=1, column=0, sticky="ew", padx=0, pady=(4, 0), columnspan=1)
                 preview.grid(row=2, column=0, sticky="ew", padx=0, pady=(4, 0), columnspan=1)
-        wrap = max(40, width - controls_width) if mode == "wide" else max(40, width)
+        wrap = max(40, width - controls_width - 4) if mode == "wide" else max(40, width - 4)
         if int(hint.cget("wraplength")) != wrap:
             hint.configure(wraplength=wrap)
 
