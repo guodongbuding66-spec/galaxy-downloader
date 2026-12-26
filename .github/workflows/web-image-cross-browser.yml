@@ -1,0 +1,95 @@
+name: Offline image cross-browser acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/**/*'
+      - 'scripts/local-image-*.py'
+      - 'scripts/verify-image-background-evidence.py'
+      - 'scripts/verify-qa-evidence.py'
+      - 'scripts/qa_evidence.py'
+      - '.github/workflows/web-image-cross-browser.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'wrangler.jsonc'
+      - 'vite.config.ts'
+      - 'next.config.ts'
+  push:
+    branches: [main]
+    paths:
+      - 'src/**/*'
+      - 'scripts/local-image-*.py'
+      - 'scripts/verify-image-background-evidence.py'
+      - 'scripts/verify-qa-evidence.py'
+      - 'scripts/qa_evidence.py'
+      - '.github/workflows/web-image-cross-browser.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'wrangler.jsonc'
+      - 'vite.config.ts'
+      - 'next.config.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-image-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-image-browser:
+    name: Offline images (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      PYTHONDONTWRITEBYTECODE: '1'
+      IMAGE_QA_BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+      - name: Build exact candidate
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Install the pinned browser
+        run: |
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps "$IMAGE_QA_BROWSER"
+      - name: Real offline image browser gate
+        env:
+          IMAGE_QA_EVIDENCE: ${{ runner.temp }}/galaxy-offline-image-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$IMAGE_QA_EVIDENCE/screens"
+          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > "$IMAGE_QA_EVIDENCE/worker.log" 2>&1 &
+          worker=$!
+          trap 'kill "$worker" 2>/dev/null || true; tail -n 25 "$IMAGE_QA_EVIDENCE/worker.log"' EXIT
+          origin=http://127.0.0.1:8787
+          ready=false
+          for attempt in $(seq 1 90); do
+            if curl --noproxy '*' -fsS --max-time 2 "$origin/build-info.json" > "$IMAGE_QA_EVIDENCE/build-info.json"; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          python3 -c 'import json,os,subprocess;from pathlib import Path;p=json.loads((Path(os.environ["IMAGE_QA_EVIDENCE"])/"build-info.json").read_text()); assert p["commit"]==subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip() and p["tree"]==subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip() and p["trackedChanges"] is False,p'
+          python3 scripts/local-image-background-smoke.py --origin "$origin" --browser "$IMAGE_QA_BROWSER" --screens "$IMAGE_QA_EVIDENCE/screens" | tee "$IMAGE_QA_EVIDENCE/browser.log"
+          python3 scripts/verify-image-background-evidence.py "$IMAGE_QA_EVIDENCE" --browser "$IMAGE_QA_BROWSER"
+      - name: Upload original screenshots, outputs and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: offline-image-${{ matrix.browser }}
+          path: ${{ runner.temp }}/galaxy-offline-image-evidence/
+          if-no-files-found: warn
+          retention-days: 30

@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 from pathlib import Path
 
@@ -13,7 +14,10 @@ LOCAL_ENGINE = ROOT / "local-engine"
 if str(LOCAL_ENGINE) not in sys.path:
     sys.path.insert(0, str(LOCAL_ENGINE))
 
-from aria2_task_provider import _detail, run_aria2_task_provider_self_test  # noqa: E402
+from aria2_task_provider import (  # noqa: E402
+    _detail, _source_kind, _provider_snapshots, _LOCK, _SESSIONS,
+    register_aria2_session, run_aria2_task_provider_self_test,
+)
 from aria2_transfer import Aria2TransferError, Aria2TransferOptions, Aria2TransferSession, run_aria2_transfer_self_test
 from desktop_aria2_transfer import torrent_snapshot_text  # noqa: E402
 from task_center import run_task_center_self_test  # noqa: E402
@@ -26,6 +30,51 @@ class Aria2TransferTests(unittest.TestCase):
 
     def test_task_provider_projection_and_actions(self) -> None:
         run_aria2_task_provider_self_test()
+
+    def test_task_type_is_source_scheme_not_url_suffix(self):
+        cases = [
+            ("HTTP://example.invalid/video.torrent", "HTTP"),
+            ("https://example.invalid/get?filename=archive.torrent", "HTTPS"),
+            ("https://example.invalid/file.torrent#fragment.torrent", "HTTPS"),
+            ("https://example.invalid/video.torrent/", "HTTPS"),
+            ("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", "Magnet"),
+            ("/tmp/fixture.TORRENT", "Torrent"),
+            (r"C:\downloads\fixture.torrent", "Torrent"),
+            (r"\\server\share\fixture.torrent", "Torrent"),
+            ("fixture.torrent", "Torrent"),
+            ("file:///tmp/fixture.torrent", "aria2"),
+            ("ftp://example.invalid/fixture.torrent", "aria2"),
+            ("other:fixture.torrent", "aria2"),
+            ("", "aria2"),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertEqual(_source_kind(source), expected)
+
+    def test_registration_is_threadsafe_by_session_identity_and_title(self):
+        with tempfile.TemporaryDirectory() as folder:
+            opts = Aria2TransferOptions(
+                source="https://example.invalid/file.torrent?token=fixture-secret.torrent",
+                destination=Path(folder),
+            )
+            one = Aria2TransferSession(Path("aria2c"), opts)
+            another = Aria2TransferSession(Path("aria2c"), opts)
+            ids = []
+            try:
+                with ThreadPoolExecutor(max_workers=8) as executor:
+                    ids.extend(executor.map(lambda _: register_aria2_session(one), range(16)))
+                self.assertEqual(len(set(ids)), 1)
+                self.assertEqual(register_aria2_session(one, title="replace?"), ids[0])
+                ids.append(register_aria2_session(another))
+                self.assertNotEqual(ids[0], ids[-1])
+                rows = [r for r in _provider_snapshots() if r.task_id in ids]
+                self.assertEqual(len(rows), 2)
+                self.assertTrue(all(r.title == "HTTPS 下载" and r.task_type == "HTTPS" for r in rows), rows)
+                self.assertNotIn("fixture-secret", repr(rows))
+            finally:
+                with _LOCK:
+                    for task_id in ids:
+                        _SESSIONS.pop(task_id, None)
 
     def test_task_center_routes_provider_pause_resume(self) -> None:
         run_task_center_self_test()

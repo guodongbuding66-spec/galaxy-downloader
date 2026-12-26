@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import tkinter as tk
+import tkinter.font as tkfont
 import webbrowser
 from tkinter import ttk
 
-from desktop_design_tokens import LAYOUT, TYPE, font
+from desktop_design_tokens import LAYOUT, TYPE, font, target_padding
 from desktop_hooks import run_after_build_ui_hooks
 from media_policy import aria2c_available
 
@@ -154,6 +155,43 @@ def _scroll_surface(parent, *, bg, padding=12):
             widget = getattr(widget, "master", None)
     for event_name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
         parent.winfo_toplevel().bind(event_name, wheel, add="+")
+
+    def focus_in(event):
+        focused = event.widget
+        ancestor = getattr(focused, "master", None)
+        while ancestor is not None and ancestor is not inner:
+            ancestor = getattr(ancestor, "master", None)
+        if ancestor is not inner:
+            return
+
+        def reveal():
+            try:
+                if not focused.winfo_ismapped() or focused.focus_get() is not focused:
+                    return
+                bounds = canvas.bbox("all")
+                if bounds is None or bounds[3] <= bounds[1]:
+                    return
+                viewport = canvas.winfo_height()
+                view_top = canvas.canvasy(0)
+                top = canvas.canvasy(focused.winfo_rooty() - canvas.winfo_rooty())
+                bottom = top + focused.winfo_height()
+                # Tab/Shift-Tab can enter mapped widgets outside an embedded
+                # canvas viewport. Reveal without changing the focus or
+                # scrolling the other independent workbench surfaces.
+                if top < view_top:
+                    target = top
+                elif bottom > view_top + viewport:
+                    target = bottom - viewport
+                else:
+                    return
+                if focused.winfo_height() > viewport:
+                    target = top
+                canvas.yview_moveto((target - bounds[1]) / (bounds[3] - bounds[1]))
+            except tk.TclError:
+                pass  # The page/window may have closed before idle.
+        canvas.after_idle(reveal)
+
+    parent.winfo_toplevel().bind("<FocusIn>", focus_in, add="+")
     return outer, inner
 
 
@@ -427,11 +465,17 @@ def install_native_desktop_v17(engine_module, ui_module):
             width = body.winfo_width()
             if width <= 1:
                 return
-            compact = width < 1140
-            if compact == current_layout:
+            # A physical 1366px display at 200% DPI has far less room for
+            # three columns than a 1366px display at 100%; keep the rail
+            # inline only when the scaled layout has enough actual pixels.
+            ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
+            compact = width < round(1140 * ratio)
+            rail_width = 0 if compact else round(280 * ratio)
+            layout_key = (compact, rail_width)
+            if layout_key == current_layout:
                 return
-            current_layout = compact
-            body.grid_columnconfigure(2, minsize=0 if compact else 280)
+            current_layout = layout_key
+            body.grid_columnconfigure(2, minsize=rail_width)
             body.grid_rowconfigure(0, weight=3 if compact else 1)
             body.grid_rowconfigure(1, weight=1 if compact else 0, minsize=145 if compact else 0)
             nav_outer.grid_configure(rowspan=2 if compact else 1)
@@ -481,11 +525,13 @@ def install_native_desktop_v17(engine_module, ui_module):
         toggle_row = tk.Frame(advanced, bg=ui.PANEL)
         toggle_row.pack(fill="x")
         window._advanced_toggle_var = tk.StringVar(value="高级下载设置  ›")
+        toggle_font = font("body", bold=True)
+        toggle_line_height = int(tkfont.Font(master=window, font=toggle_font).metrics("linespace"))
         toggle = tk.Button(
             toggle_row,
             textvariable=window._advanced_toggle_var,
             command=lambda: ui._toggle_advanced(window),
-            font=font("body", bold=True),
+            font=toggle_font,
             bg=ui.PANEL,
             fg=ui.TEXT,
             activebackground=ui.PANEL,
@@ -496,8 +542,8 @@ def install_native_desktop_v17(engine_module, ui_module):
             highlightbackground=ui.PANEL,
             highlightcolor=ui.FOCUS,
             cursor="hand2",
-            padx=0,
-            pady=8,
+            padx=6,
+            pady=target_padding(toggle_line_height),
             takefocus=True,
         )
         toggle.pack(side="left")
@@ -543,6 +589,21 @@ def install_native_desktop_v17(engine_module, ui_module):
 
         run_after_build_ui_hooks(window)
         _arrange_buttons(header_actions, columns=1, leading=nav_title)
+        # At large DPI the fixed 166px rail used to squeeze the native
+        # labels beneath their measured text width. Derive its minimum
+        # from real button requests, frame padding and the scrollbar.
+        nav_bar = next(child for child in nav_outer.winfo_children() if isinstance(child, ttk.Scrollbar))
+        nav_minimum = 166
+
+        def fit_navigation(_event=None):
+            nonlocal nav_minimum
+            required = max(166, header_actions.winfo_reqwidth() + nav_bar.winfo_reqwidth() + 8)
+            if required != nav_minimum:
+                nav_minimum = required
+                body.grid_columnconfigure(0, minsize=required)
+
+        header_actions.bind("<Configure>", fit_navigation, add="+")
+        window.after_idle(fit_navigation)
         _arrange_buttons(queue_head, columns=2, leading=queue_copy)
         _arrange_buttons(actions, columns=2)
         window._galaxy_ui_tick()

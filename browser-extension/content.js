@@ -252,13 +252,12 @@
     if (["hls", "dash"].includes(candidate.mediaKind)) {
       try {
         const response = await chrome.runtime.sendMessage({ type: "galaxy:get-handoff-source", id: candidate.id });
-        if (response?.ok && response.url) {
-          openGalaxy(response.url);
-          return;
-        }
-      } catch {
-        // Fall through to page-level yt-dlp extraction.
+        if (response?.ok && response.url) openGalaxy(response.url);
+        else setStatus(response?.error || "候选来源已失效，请重新打开媒体列表。", "error");
+      } catch (error) {
+        setStatus(String(error?.message || error), "error");
       }
+      return;
     }
     openGalaxy(location.href);
   }

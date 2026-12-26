@@ -33,6 +33,8 @@
   let postImagesButton = null;
   let activeFilter = "all";
   const selectedIds = new Set();
+  let submitting = false;
+  let refreshVersion = 0;
 
   function matchesFilter(candidate) {
     if (activeFilter === "all") return true;
@@ -83,35 +85,46 @@
     if (candidate.mediaKind === "hls" || candidate.mediaKind === "dash") {
       try {
         const response = await chrome.runtime.sendMessage({ type: "galaxy:get-handoff-source", id: candidate.id });
-        if (response?.ok && response.url) {
-          openGalaxy(response.url);
-          return;
-        }
-      } catch {
-        // Page-level parser fallback below.
+        if (response?.ok && response.url) openGalaxy(response.url);
+        else setStatus(response?.error || "候选来源已失效，请刷新。", "error");
+      } catch (error) {
+        setStatus(String(error?.message || error), "error");
       }
+      return;
     }
     openGalaxy(location.href);
   }
 
   async function downloadOne(candidate) {
+    if (submitting) return;
+    submitting = true;
+    updateSelectionUi();
     setStatus(`正在创建 ${mediaLabel(candidate.mediaKind)} 下载任务…`);
     try {
       const response = await chrome.runtime.sendMessage({ type: "galaxy:download-candidate", id: candidate.id });
-      if (response?.ok) setStatus("已创建 Chrome 下载任务。", "success");
+      if (response?.ok) {
+        selectedIds.delete(candidate.id);
+        renderRows();
+        setStatus("已创建 Chrome 下载任务。", "success");
+      }
       else setStatus(response?.error || "无法直接下载该媒体源。", "error");
     } catch (error) {
       setStatus(String(error?.message || error), "error");
+    } finally {
+      submitting = false;
+      updateSelectionUi();
     }
   }
 
   async function batchDownload() {
+    if (submitting) return;
     const ids = [...selectedIds].slice(0, 20);
     if (!ids.length) {
       setStatus("请先勾选要批量下载的项目。", "error");
       return;
     }
-    batchButton.disabled = true;
+    submitting = true;
+    updateSelectionUi();
     setStatus(`正在提交 ${ids.length} 个下载任务…`);
     try {
       const response = await chrome.runtime.sendMessage({ type: "galaxy:download-candidates", ids });
@@ -120,13 +133,15 @@
         return;
       }
       const rejected = Array.isArray(response.rejected) ? response.rejected.length : 0;
-      setStatus(`已启动 ${response.started || 0} 项${response.failed ? ` · 失败 ${response.failed}` : ""}${rejected ? ` · 拒绝 ${rejected}` : ""}。`, response.failed || rejected ? "warn" : "success");
-      for (const id of ids) selectedIds.delete(id);
+      setStatus(`已启动 ${response.started || 0} 项${response.failed ? ` · 失败 ${response.failed}（仍选中，可重试）` : ""}${rejected ? ` · 拒绝 ${rejected}（请刷新候选）` : ""}。`, response.failed || rejected ? "warn" : "success");
+      // Only remove confirmed submissions and invalid IDs. An unsuccessful
+      // browser submission stays selected so a retry never repeats successes.
+      for (const id of [...(response.startedIds || []), ...(response.rejected || [])]) selectedIds.delete(id);
       renderRows();
     } catch (error) {
       setStatus(String(error?.message || error), "error");
     } finally {
-      batchButton.disabled = false;
+      submitting = false;
       updateSelectionUi();
     }
   }
@@ -157,13 +172,16 @@
     const visibleDirect = directVisibleCandidates();
     const selectedVisible = visibleDirect.filter((candidate) => selectedIds.has(candidate.id));
     batchButton.textContent = selectedIds.size ? `批量下载 ${Math.min(selectedIds.size, 20)}` : "批量下载";
-    batchButton.disabled = selectedIds.size === 0;
+    batchButton.disabled = submitting || selectedIds.size === 0;
+    for (const control of listNode.querySelectorAll("[data-direct-control]")) control.disabled = submitting;
     selectButton.textContent = visibleDirect.length && selectedVisible.length === visibleDirect.length ? "取消全选" : "全选当前";
-    selectButton.disabled = visibleDirect.length === 0;
+    selectButton.disabled = submitting || visibleDirect.length === 0;
+    if (postImagesButton) postImagesButton.disabled = submitting;
     summaryNode.textContent = `${visibleCandidates().length} 个当前候选 · ${candidates.length} 个总候选 · 单次最多批量下载 20 项`;
   }
 
   function toggleSelectVisible() {
+    if (submitting) return;
     const visibleDirect = directVisibleCandidates();
     const allSelected = visibleDirect.length > 0 && visibleDirect.every((candidate) => selectedIds.has(candidate.id));
     for (const candidate of visibleDirect) {
@@ -193,7 +211,8 @@
       select.className = "select";
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
-      checkbox.disabled = !candidate.directDownload;
+      checkbox.disabled = submitting || !candidate.directDownload;
+      if (candidate.directDownload) checkbox.dataset.directControl = "";
       checkbox.checked = selectedIds.has(candidate.id);
       checkbox.title = candidate.directDownload ? "加入批量下载" : "流媒体需交给 Galaxy";
       checkbox.addEventListener("change", () => {
@@ -233,6 +252,8 @@
         const direct = document.createElement("button");
         direct.type = "button";
         direct.textContent = "下载";
+        direct.dataset.directControl = "";
+        direct.disabled = submitting;
         direct.addEventListener("click", () => void downloadOne(candidate));
         actions.appendChild(direct);
       }
@@ -250,20 +271,30 @@
   }
 
   async function refreshCandidates() {
-    setStatus("正在读取当前页面候选源…");
+    const version = ++refreshVersion;
+    const pageUrl = location.href;
+    const duringSubmission = submitting;
+    if (!submitting) setStatus("正在读取当前页面候选源…");
     try {
       const response = await chrome.runtime.sendMessage({ type: "galaxy:get-candidates" });
+      if (version !== refreshVersion) return;
+      if (location.href !== pageUrl) {
+        selectedIds.clear(); candidates = []; renderTabs(); renderRows();
+        if (!submitting && !duringSubmission) setStatus("页面已切换，请刷新候选。", "warn");
+        return;
+      }
       candidates = response?.ok && Array.isArray(response.candidates) ? response.candidates : [];
       const validIds = new Set(candidates.filter((candidate) => candidate.directDownload).map((candidate) => candidate.id));
       for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
       renderTabs();
       renderRows();
-      setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
+      if (!submitting && !duringSubmission) setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
     } catch (error) {
-      candidates = [];
+      if (version !== refreshVersion) return;
+      candidates = []; selectedIds.clear();
       renderTabs();
       renderRows();
-      setStatus(String(error?.message || error), "error");
+      if (!submitting && !duringSubmission) setStatus(String(error?.message || error), "error");
     }
   }
 
@@ -285,10 +316,11 @@
     return null;
   }
   async function downloadPostImages() {
+    if (submitting) return;
     const product=Boolean(globalThis.GalaxyPostAssets?.productId(location.href));
     const post=globalThis.GalaxyPostAssets?.fromPage(document,location.href);
     if(!post?.images?.length){setStatus(product?"未能确认当前可见的公开商品图集。请确认商品页正常显示后重试；未下载任何图片。":"未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
-    const page=location.href;postImagesButton.disabled=true;
+    const page=location.href;submitting=true;updateSelectionUi();
     let accepted=0,failed=0,changed=false,unavailable=false;
     const limit=Math.min(20,post.images.length);
     try{
@@ -303,7 +335,7 @@
       changed ||= location.href!==page;
       const omitted=post.images.length-accepted-failed;
       setStatus((product?"公开商品图集":"作品原图候选")+"：已提交 "+accepted+"，提交失败 "+failed+(omitted>0?"，未提交 "+omitted+" 项":"")+(changed?"；页面已切换，停止提交。":unavailable?"；当前公开商品或访问状态无法确认，停止提交。":"；请在下载中心确认完成状态。")+" 水印状态未验证。",failed||omitted||changed||unavailable?"warn":"success");
-    }finally{postImagesButton.disabled=false;}
+    }finally{submitting=false;updateSelectionUi();}
   }
   function renderCaption() {
     captionPanel.replaceChildren();

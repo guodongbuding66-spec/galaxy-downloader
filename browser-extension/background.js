@@ -18,6 +18,9 @@ const MAX_CANDIDATES_PER_TAB = 200;
 const MAX_BATCH_DOWNLOADS = 20;
 const SETTINGS_KEY = "galaxyMediaCaptureSettings";
 const tabs = new Map();
+const activeCandidateSubmissions = new Set();
+const staleCandidateMessage = "候选来源已失效，请刷新当前页面的候选后重试。";
+const busyCandidateMessage = "正在提交下载任务，请等待本次回执。";
 let settings = defaultExtensionSettings();
 
 let settingsReady = false;
@@ -64,7 +67,6 @@ async function saveSettings(value) {
     if (domainIsIgnored(state.pageUrl, settings)) {
       state.candidates = [];
       state.byId.clear();
-      state.nextId = 1;
       clearAutoHandoffState(state);
       void updateBadge(tabId, 0);
       continue;
@@ -94,7 +96,6 @@ function stateFor(tabId) {
     state = {
       pageUrl: "",
       candidates: [],
-      nextId: 1,
       byId: new Map(),
       autoHandoffCompleted: new Set(),
       autoHandoffPending: new Set(),
@@ -121,7 +122,7 @@ function rebuildIds(state) {
   const next = new Map();
   for (const candidate of state.candidates) {
     const key = `${candidate.mediaKind}:${candidate.url}`;
-    const id = previousByKey.get(key) || String(state.nextId++);
+    const id = previousByKey.get(key) || crypto.randomUUID();
     next.set(id, candidate);
   }
   state.byId = next;
@@ -133,7 +134,6 @@ function addCandidates(tabId, rawCandidates, pageUrl = "") {
   if (pageUrl && state.pageUrl && pageUrl !== state.pageUrl) {
     state.candidates = [];
     state.byId.clear();
-    state.nextId = 1;
     clearAutoHandoffState(state);
   }
   if (pageUrl) state.pageUrl = pageUrl;
@@ -201,27 +201,43 @@ async function downloadCandidate(candidate, { saveAs = false } = {}) {
   return id;
 }
 
+// Candidate IDs are opaque, unique across page resets and worker restarts.
+// Each occurrence must still belong to the active page when submitted.
+async function currentCandidate(tabId, id, state, pageUrl) {
+  if (!state || !pageUrl || !state.byId.has(id)) return null;
+  const current = await chrome.tabs.get(tabId).catch(() => null);
+  if (!current || current.url !== pageUrl || tabs.get(tabId) !== state || state.pageUrl !== pageUrl) return null;
+  const candidate = state.byId.get(id);
+  return candidate && filterCandidatesForSettings([candidate], pageUrl, settings).length ? candidate : null;
+}
+
+async function withCandidateSubmission(tabId, action) {
+  if (activeCandidateSubmissions.has(tabId)) throw Error(busyCandidateMessage);
+  activeCandidateSubmissions.add(tabId);
+  try { return await action(); }
+  finally { activeCandidateSubmissions.delete(tabId); }
+}
+
 async function batchDownloadCandidates(tabId, ids) {
-  const state = stateFor(tabId);
+  const state = tabs.get(tabId);
+  const pageUrl = state?.pageUrl;
   const uniqueIds = [...new Set((Array.isArray(ids) ? ids : []).map((value) => String(value || "")).filter(Boolean))].slice(0, MAX_BATCH_DOWNLOADS);
-  let started = 0;
-  let failed = 0;
-  const rejected = [];
+  const startedIds = [], failedIds = [], rejected = [];
 
   for (const id of uniqueIds) {
-    const candidate = state.byId.get(id);
+    const candidate = await currentCandidate(tabId, id, state, pageUrl);
     if (!candidate || !canDirectDownload(candidate)) {
       rejected.push(id);
       continue;
     }
     try {
       await downloadCandidate(candidate);
-      started += 1;
+      startedIds.push(id);
     } catch {
-      failed += 1;
+      failedIds.push(id);
     }
   }
-  return { started, failed, rejected, requested: uniqueIds.length, limit: MAX_BATCH_DOWNLOADS };
+  return { started: startedIds.length, failed: failedIds.length, startedIds, failedIds, rejected, requested: uniqueIds.length, limit: MAX_BATCH_DOWNLOADS };
 }
 
 function productPageIdentity(value) {
@@ -285,7 +301,6 @@ function handleMessage(message, sender, sendResponse) {
     state.pageUrl = String(message.pageUrl || "");
     state.candidates = [];
     state.byId.clear();
-    state.nextId = 1;
     clearAutoHandoffState(state);
     void updateBadge(tabId, 0);
     sendResponse({ ok: true, count: 0, ignored: domainIsIgnored(state.pageUrl, settings) });
@@ -306,66 +321,72 @@ function handleMessage(message, sender, sendResponse) {
   if (message?.type === "galaxy:download-observed") {
     const pageUrl = String(message.pageUrl || sender.tab?.url || "");
     const candidate = normalizeCandidate(message.candidate, { baseUrl: pageUrl });
-    if (!candidate || !filterCandidatesForSettings([candidate], pageUrl, settings).length || !canDirectDownload(candidate)) {
+    if (!candidate || !canDirectDownload(candidate) || !pageUrl) {
       sendResponse({ ok: false, error: "This observed element is not an allowed direct-download source." });
       return false;
     }
-    // For a user-triggered structured product batch, bind every submission
-    // to the top-level current SKU, not a stale SPA page or another origin.
-    if (message.pageProductId !== undefined) {
-      if (!isProductGalleryMessage(message, sender, pageUrl, candidate)) {
-        sendResponse({ok:false,error:"The current product page could not be verified."});return false;
-      }
-      chrome.tabs.get(tabId).then(current=>{
-        if (productPageIdentity(current?.url)!==String(message.pageProductId) ||
-            !filterCandidatesForSettings([candidate], current.url, settings).length) {
-          throw Error("The product page changed or capture is disabled.");
-        }
-        addCandidates(tabId, [candidate], pageUrl);
-        return downloadCandidate(candidate,{saveAs:message.saveAs});
-      }).then(downloadId=>sendResponse({ok:true,downloadId}),
-        error=>sendResponse({ok:false,error:String(error?.message||error)}));
-      return true;
+    // Hover/structured galleries must use the same admission lock as the
+    // candidate panel. The originating page and captured element's page
+    // must agree with the live top-level tab; never silently rebase an
+    // old element or old gallery on a new SPA route.
+    if ((sender.frameId !== undefined && sender.frameId !== 0) ||
+        (sender.url && sender.url !== pageUrl) ||
+        (message.candidate?.pageUrl && message.candidate.pageUrl !== pageUrl)) {
+      sendResponse({ ok: false, error: staleCandidateMessage });
+      return false;
     }
-    addCandidates(tabId, [candidate], pageUrl);
-    downloadCandidate(candidate, { saveAs: message.saveAs })
-      .then((downloadId) => sendResponse({ ok: true, downloadId }))
+    const product = message.pageProductId !== undefined;
+    if (product && !isProductGalleryMessage(message, sender, pageUrl, candidate)) {
+      sendResponse({ok:false,error:"The current product page could not be verified."});
+      return false;
+    }
+    withCandidateSubmission(tabId, async () => {
+      const current = await chrome.tabs.get(tabId).catch(() => null);
+      if (!current || current.url !== pageUrl ||
+          (product && productPageIdentity(current.url) !== String(message.pageProductId)) ||
+          !filterCandidatesForSettings([candidate], current.url, settings).length) {
+        throw Error(staleCandidateMessage);
+      }
+      addCandidates(tabId, [candidate], pageUrl);
+      return downloadCandidate(candidate, { saveAs: message.saveAs });
+    }).then((downloadId) => sendResponse({ ok: true, downloadId }))
       .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
   }
 
   if (message?.type === "galaxy:download-candidate") {
-    const candidate = stateFor(tabId).byId.get(String(message.id || ""));
-    if (!candidate || !canDirectDownload(candidate)) {
-      sendResponse({ ok: false, error: "This source must be handled by Galaxy Local Engine." });
-      return false;
-    }
-    downloadCandidate(candidate, { saveAs: message.saveAs })
-      .then((downloadId) => sendResponse({ ok: true, downloadId }))
+    const state = tabs.get(tabId), pageUrl = state?.pageUrl;
+    withCandidateSubmission(tabId, async () => {
+      const candidate = await currentCandidate(tabId, String(message.id || ""), state, pageUrl);
+      if (!candidate || !canDirectDownload(candidate)) throw Error(staleCandidateMessage);
+      return downloadCandidate(candidate, { saveAs: message.saveAs });
+    }).then((downloadId) => sendResponse({ ok: true, downloadId }))
       .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
   }
 
   if (message?.type === "galaxy:download-candidates") {
-    batchDownloadCandidates(tabId, message.ids)
+    withCandidateSubmission(tabId, () => batchDownloadCandidates(tabId, message.ids))
       .then((result) => sendResponse({ ok: true, ...result }))
       .catch((error) => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
   }
 
   if (message?.type === "galaxy:get-handoff-source") {
-    const candidate = stateFor(tabId).byId.get(String(message.id || ""));
-    if (!candidate) {
-      sendResponse({ ok: false, error: "Media source not found." });
-      return false;
-    }
-    sendResponse({
-      ok: true,
-      url: candidate.url,
-      mediaKind: candidate.mediaKind,
-      usePageUrl: !requiresGalaxyHandoff(candidate) && !canDirectDownload(candidate),
-    });
-    return false;
+    const state = tabs.get(tabId), pageUrl = state?.pageUrl;
+    currentCandidate(tabId, String(message.id || ""), state, pageUrl).then(candidate => {
+      if (!candidate) {
+        sendResponse({ ok: false, error: staleCandidateMessage });
+        return;
+      }
+      sendResponse({
+        ok: true,
+        url: candidate.url,
+        mediaKind: candidate.mediaKind,
+        usePageUrl: !requiresGalaxyHandoff(candidate) && !canDirectDownload(candidate),
+      });
+    }).catch(() => sendResponse({ok:false,error:staleCandidateMessage}));
+    return true;
   }
 
   sendResponse({ ok: false, error: "Unknown Galaxy extension message." });

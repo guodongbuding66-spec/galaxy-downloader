@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from aria2_transfer import Aria2Progress, Aria2TransferSnapshot
 from local_task_provider import (
@@ -33,21 +34,43 @@ class _TrackedSession:
     task_id: str
     session: Any
     title: str
+    task_type: str
 
 
 _LOCK = threading.RLock()
 _SESSIONS: dict[str, _TrackedSession] = {}
 
 
-def _title_for_session(session: Any) -> str:
-    source = str(getattr(getattr(session, "options", None), "source", "") or "").strip()
-    if source.lower().startswith("magnet:"):
+def _source_kind(source: str) -> str:
+    """Label the input transport, not a downloaded filename or payload type.
+
+    HTTP and HTTPS can carry arbitrary content, including a torrent file.
+    Inspect their scheme *before* looking at a local file suffix. A Windows
+    drive letter is not a URL protocol. Unknown inputs remain generic.
+    """
+    try:
+        scheme = urlsplit(source).scheme.lower()
+    except ValueError:
+        return "aria2"
+    if scheme in {"http", "https"}:
+        return scheme.upper()
+    if scheme == "magnet":
+        return "Magnet"
+    if scheme and not (len(scheme) == 1 and source[1:2] == ":"):
+        return "aria2"
+    return "Torrent" if Path(source.replace("\\", "/")).suffix.lower() == ".torrent" else "aria2"
+
+
+def _title_for_session(session: Any, source: str, task_type: str) -> str:
+    if task_type == "Magnet":
         return "Magnet 下载"
-    if source.lower().endswith(".torrent"):
+    if task_type == "Torrent":
         name = Path(source.replace("\\", "/")).name.strip()
         return name[:180] or "Torrent 下载"
+    # Never derive a title from a remote URL. Its path, query or fragment
+    # could include credentials or signed access parameters.
     name = str(getattr(getattr(session, "options", None), "file_name", "") or "").strip()
-    return name[:180] or "aria2 下载"
+    return name[:180] or f"{task_type} 下载"
 
 
 def _snapshot(session: Any) -> Aria2TransferSnapshot:
@@ -73,12 +96,20 @@ def _prune_locked() -> None:
 def register_aria2_session(session: Any, *, title: str = "") -> str:
     if session is None or not callable(getattr(session, "snapshot", None)):
         raise TypeError("aria2 session must expose snapshot()")
-    task_id = f"aria2-{uuid.uuid4().hex[:16]}"
-    record = _TrackedSession(task_id, session, str(title or "").strip()[:180] or _title_for_session(session))
     with _LOCK:
+        # Reopening a presenter or a concurrent caller must not create two
+        # rows for one running worker. Preserve its initial title and ID.
+        # Distinct session objects may intentionally have the same source.
+        for existing in _SESSIONS.values():
+            if existing.session is session:
+                return existing.task_id
+        task_id = f"aria2-{uuid.uuid4().hex[:16]}"
+        source = str(getattr(getattr(session, "options", None), "source", "") or "").strip()
+        task_type = _source_kind(source)
+        record = _TrackedSession(task_id, session, str(title or "").strip()[:180] or _title_for_session(session, source, task_type), task_type)
         _SESSIONS[task_id] = record
         _prune_locked()
-    return task_id
+        return task_id
 
 
 def aria2_tasks_active() -> bool:
@@ -153,7 +184,7 @@ def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
             state=state,
             title=record.title,
             provider_label=_PROVIDER_LABEL,
-            task_type="Torrent / aria2",
+            task_type=record.task_type,
             progress_percent=progress,
             detail=_detail(snapshot),
             advice=advice,

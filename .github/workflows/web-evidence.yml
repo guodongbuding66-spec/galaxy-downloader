@@ -67,6 +67,7 @@ jobs:
             python3 scripts/browser-douyin-export-smoke.py --origin "$origin"
             python3 scripts/parser-refusal-smoke.py "$origin" GREEN
           elif [ "$QA_SUITE" = converter ]; then
+            python3 scripts/local-image-background-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/background"
             python3 scripts/local-image-layout-smoke.py --origin "$origin"
           elif [ "$QA_SUITE" = batch ]; then
             python3 scripts/batch-csv-record-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/csv-records"

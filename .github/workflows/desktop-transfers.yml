@@ -19,6 +19,7 @@ on:
       - 'scripts/test-local-desktop-qr-transfer.py'
       - 'scripts/test-local-aria2-transfer.py'
       - 'scripts/test-native-aria2-interaction.py'
+      - 'scripts/test-native-aria2-protocol-labels.py'
       - 'scripts/test-local-qr-transfer.py'
       - '.github/workflows/desktop-transfers.yml'
   push:
@@ -40,6 +41,7 @@ on:
       - 'scripts/test-local-desktop-qr-transfer.py'
       - 'scripts/test-local-aria2-transfer.py'
       - 'scripts/test-native-aria2-interaction.py'
+      - 'scripts/test-native-aria2-protocol-labels.py'
       - 'scripts/test-local-qr-transfer.py'
       - '.github/workflows/desktop-transfers.yml'
 permissions: {contents: read}
@@ -97,6 +99,10 @@ jobs:
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
           mkdir -p "$GALAXY_HOME"
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-interaction.py --screens "${{ runner.temp }}/galaxy-native-screens"
+          export GALAXY_HOME="${{ runner.temp }}/galaxy-native-label-fixture"
+          export GALAXY_LOCAL_BRIDGE_PORT=18188
+          mkdir -p "$GALAXY_HOME"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-protocol-labels.py --screens "${{ runner.temp }}/galaxy-native-screens/protocol-labels"
       - name: Upload native interaction screenshot evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
