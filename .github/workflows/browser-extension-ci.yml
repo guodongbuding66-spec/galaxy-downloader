@@ -126,6 +126,10 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Verify unpacked MV3 product capture, exact bytes and access-policy stops
         run: python browser-extension/tests/test_product_gallery_browser.py
+      - name: Verify candidate selection and batch admission in Chromium
+        run: python browser-extension/tests/test_candidate_submission_browser.py
+      - name: Verify hover and observed-source admission in Chromium
+        run: python browser-extension/tests/test_observed_submission_browser.py
       - name: Upload real product-capture smoke evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

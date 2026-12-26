@@ -37,7 +37,23 @@ export type ExactImageLayout = {
     allowUpscale: boolean
 }
 export type ImageSizeTarget = { maximumBytes: number; minimumQuality: number }
-export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout; target?: ImageSizeTarget }
+/** Optional opaque matte. Undefined keeps legacy format-specific defaults:
+ * PNG/WebP retain alpha; JPEG/BMP use white. */
+export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout; target?: ImageSizeTarget; background?: string }
+
+export function parseImageBackground(input: string): string | undefined {
+    const normalized = input.trim().toLowerCase()
+    return /^#[0-9a-f]{6}$/.test(normalized) ? normalized : undefined
+}
+export function imageBackground(format: ImageFormat, custom?: string): string | null {
+    if (custom !== undefined) {
+        if (typeof custom !== 'string') fail('settings')
+        const color = parseImageBackground(custom)
+        if (!color) fail('settings')
+        return color
+    }
+    return format === 'image/jpeg' || format === 'image/bmp' ? '#ffffff' : null
+}
 
 /** A blank size target preserves single-encode behavior. KiB is binary (1024 bytes). */
 export function parseSizeTargetKiB(input: string): number | null | undefined {
@@ -233,6 +249,39 @@ function pngCrc(bytes: Uint8Array, start: number, end: number) {
     return (crc ^ 0xffffffff) >>> 0
 }
 
+// An eXIf chunk is a TIFF profile without the JPEG APP1 identifier. Only
+// the bounded IFD0 Orientation tag of type SHORT, count 1, may permit swapped
+// axes. Other EXIF data is discarded, never interpreted by this preflight.
+export function pngExifSwapsAxes(profile: Uint8Array): boolean {
+    if (profile.length < 14) return false
+    const le=profile[0]===0x49 && profile[1]===0x49
+    if (!le && !(profile[0]===0x4d && profile[1]===0x4d)) return false
+    const v=new DataView(profile.buffer,profile.byteOffset,profile.byteLength)
+    if (v.getUint16(2,le)!==42) return false
+    const offset=v.getUint32(4,le)
+    const tables: {start:number; end:number}[]=[]
+    let address=offset
+    // Validate linked IFD table geometry without interpreting unrelated tags.
+    // Bound the chain, reject overlaps/cycles, truncation and odd TIFF offsets.
+    while(address!==0){
+        if(address<8 || address%2!==0 || address>profile.length-2 || tables.length>=64) return false
+        const end=address+2+12*v.getUint16(address,le)+4
+        if(end>profile.length || tables.some(t=>address<t.end && t.start<end)) return false
+        tables.push({start:address,end})
+        address=v.getUint32(end-4,le)
+    }
+    if(!tables.length) return false
+    const count=v.getUint16(offset,le)
+    let orientation: number | undefined
+    for(let i=0;i<count;i++){
+        const p=offset+2+i*12
+        if(v.getUint16(p,le)!==0x0112) continue
+        if(orientation!==undefined || v.getUint16(p+2,le)!==3 || v.getUint32(p+4,le)!==1) return false
+        orientation=v.getUint16(p+8,le)
+    }
+    return orientation!==undefined && orientation>=5 && orientation<=8
+}
+
 // Native format envelopes; GIF instead goes through the complete bounded index decoder.
 // Inspect before allocating a decoder/canvas; never silently flatten an animation.
 export function inspectLocalImage(bytes: Uint8Array) {
@@ -248,16 +297,20 @@ export function inspectLocalImage(bytes: Uint8Array) {
     if (mime === 'image/png') {
         if (bytes.length < 33 || v.getUint32(8) !== 13 || tag(12) !== 'IHDR') fail('invalid')
         const size = dimensions(v.getUint32(16), v.getUint32(20))
-        let dataBytes = 0
+        let dataBytes = 0, exifCount = 0, exifAxisSwap = false
         for (let p = 8, count = 0; p + 12 <= bytes.length && ++count <= 65536;) {
             const length = v.getUint32(p), name = tag(p + 4)
             if (p + 12 + length > bytes.length) fail('invalid')
             if (pngCrc(bytes,p+4,p+8+length) !== v.getUint32(p+8+length)) fail('invalid')
             if (name === 'acTL' || name === 'fcTL' || name === 'fdAT') fail('animated')
+            if (name === 'eXIf') {
+                if (++exifCount > 1) fail('invalid') // PNG allows at most one profile.
+                exifAxisSwap = pngExifSwapsAxes(bytes.subarray(p+8,p+8+length))
+            }
             if (name === 'IDAT') dataBytes += length
             if (name === 'IEND') {
                 if (!dataBytes || length !== 0 || p + 12 !== bytes.length) fail('invalid')
-                return { mime, ...size }
+                return { mime, ...size, ...(exifAxisSwap ? {exifAxisSwap:true} : {}) }
             }
             p += 12 + length
         }
@@ -361,6 +414,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     options: ImageConversionOptions = {maximumSide: null, quality: DEFAULT_IMAGE_QUALITY}) {
     signal.throwIfAborted()
     if (!FORMATS.includes(format) || !Number.isSafeInteger(options.quality) || options.quality < 1 || options.quality > 100) fail('settings')
+    const background = imageBackground(format, options.background)
     if (options.target) {
         if (format !== 'image/jpeg' && format !== 'image/webp') fail('settings')
         validateSizeTarget(options.target,options.quality)
@@ -396,9 +450,9 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
             await img.decode()
             signal.throwIfAborted()
             original = dimensions(img.naturalWidth, img.naturalHeight)
-            // JPEG/WebP EXIF orientation can swap the displayed axes.
+            // JPEG/WebP or a validated PNG eXIf orientation may swap displayed axes.
             if (!(original.width === info.width && original.height === info.height) &&
-                !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
+                !((info.mime === 'image/jpeg' || info.mime === 'image/webp' || (info.mime==='image/png' && 'exifAxisSwap' in info && info.exifAxisSwap===true)) && original.height === info.width && original.width === info.height)) fail('invalid')
             source=img
         }
         const placement = options.exact ? exactImagePlacement(original.width, original.height, options.exact) : undefined
@@ -408,7 +462,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         canvas.height = size.height
         const ctx = canvas.getContext('2d')
         if (!ctx) fail('unsupported')
-        if (format === 'image/jpeg' || format === 'image/bmp') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height) }
+        if (background !== null) { ctx.fillStyle = background; ctx.fillRect(0, 0, canvas.width, canvas.height) }
         ctx.imageSmoothingEnabled = true
         ctx.imageSmoothingQuality = 'high'
         if (placement) {

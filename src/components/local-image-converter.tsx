@@ -5,9 +5,10 @@ import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
 import { IMAGE_TARGET_COPY } from '@/lib/image-target-copy'
 import { IMAGE_QUEUE_COPY } from '@/lib/image-queue-copy'
+import { IMAGE_BACKGROUND_COPY } from '@/lib/image-background-copy'
 import { packImageOutputs, type ImageOutput } from '@/lib/local-image-zip'
 import { admitImages } from '@/lib/local-image-queue'
-import { convertLocalImage, DEFAULT_IMAGE_QUALITY, DEFAULT_MINIMUM_TARGET_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, parseSizeTargetKiB, parseTargetMinimumQuality, type Failure, type ImageFormat, type ImageConversionOptions } from '@/lib/local-image-converter'
+import { convertLocalImage, DEFAULT_IMAGE_QUALITY, DEFAULT_MINIMUM_TARGET_QUALITY, FORMATS, IMAGE_LIMITS, ImageConversionError, nextImageName, parseMaximumSide, parseExactImageSize, parseSizeTargetKiB, parseTargetMinimumQuality, parseImageBackground, type Failure, type ImageFormat, type ImageConversionOptions } from '@/lib/local-image-converter'
 
 const subscribeReady = () => () => {}
 const clientReady = () => true
@@ -25,6 +26,7 @@ export function LocalImageConverter() {
     const l = IMAGE_LAYOUT_COPY[locale]
     const t = IMAGE_TARGET_COPY[locale]
     const q = IMAGE_QUEUE_COPY[locale]
+    const b = IMAGE_BACKGROUND_COPY[locale]
     const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady)
     const [files, setFiles] = useState<QueuedFile[]>([])
     const queue = useRef<QueuedFile[]>([])
@@ -47,6 +49,10 @@ export function LocalImageConverter() {
         const target=preferred??row?.querySelector<HTMLButtonElement>('button:enabled')??inputRef.current
         target?.focus()
     },[files])
+    const [backgroundMode, setBackgroundMode] = useState<'default'|'solid'>('default')
+    const [backgroundInput, setBackgroundInput] = useState('#ffffff')
+    const parsedBackground = parseImageBackground(backgroundInput)
+    const validBackground = backgroundMode === 'default' || parsedBackground !== undefined
     const [format, setFormat] = useState<ImageFormat>('image/png')
     const [maximum, setMaximum] = useState('')
     const [quality, setQuality] = useState(DEFAULT_IMAGE_QUALITY)
@@ -191,7 +197,7 @@ export function LocalImageConverter() {
         finally{if(task.current===controller){task.current=null;setZipProgress(null)}}
     }
     const start = async () => {
-        if (task.current || !queue.current.length || !validSize || !validTarget) return
+        if (task.current || !queue.current.length || !validSize || !validTarget || !validBackground) return
         const selected = queue.current.map(item=>item.file)
         const options: ImageConversionOptions = resizeMode === 'long-edge'
             ? {maximumSide:maximumSide!,quality}
@@ -199,6 +205,7 @@ export function LocalImageConverter() {
         if (targetBytes !== null && targetBytes !== undefined && minimumQuality !== undefined) {
             options.target = {maximumBytes:targetBytes,minimumQuality}
         }
+        if (backgroundMode === 'solid') options.background = parsedBackground!
         clearOutputs()
         const controller = new AbortController()
         const {signal} = controller
@@ -318,6 +325,35 @@ export function LocalImageConverter() {
                     <span className="break-words">{l.allowUpscale}</span>
                 </label>
             </div>}
+            <fieldset className="grid min-w-0 gap-2">
+                <legend className="mb-1 text-sm font-medium">{b.title}</legend>
+                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                    <label className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
+                        <input type="radio" name="image-background-mode" value="default" checked={backgroundMode==='default'}
+                            disabled={!ready||busy} onChange={()=>{clearOutputs();setBackgroundMode('default')}}/>
+                        <span className="min-w-0 break-words">{format==='image/jpeg'||format==='image/bmp'?b.white:b.transparent}</span>
+                    </label>
+                    <label className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
+                        <input type="radio" name="image-background-mode" value="solid" checked={backgroundMode==='solid'}
+                            disabled={!ready||busy} onChange={()=>{clearOutputs();setBackgroundMode('solid')}}/>
+                        <span className="min-w-0 break-words">{b.custom}</span>
+                    </label>
+                </div>
+                {backgroundMode==='solid'&&<div className="grid min-w-0 gap-1">
+                    <label htmlFor="image-background-hex" className="text-sm font-medium">{b.hex}</label>
+                    <div className="flex min-w-0 items-center gap-2">
+                        <input type="color" aria-label={b.picker} className="h-11 w-12 shrink-0 cursor-pointer rounded-md border bg-background p-1"
+                            disabled={!ready||busy} value={parsedBackground??'#ffffff'}
+                            onChange={e=>{clearOutputs();setBackgroundInput(e.target.value)}}/>
+                        <input id="image-background-hex" className={cls+' h-11 w-full min-w-0 bg-background font-mono'} type="text"
+                            maxLength={64} spellCheck={false} autoComplete="off" value={backgroundInput} placeholder="#RRGGBB" disabled={!ready||busy}
+                            aria-invalid={!validBackground} aria-describedby={!validBackground?'image-background-error image-background-hint':'image-background-hint'}
+                            onChange={e=>{clearOutputs();setBackgroundInput(e.target.value)}}/>
+                    </div>
+                    {!validBackground&&<p id="image-background-error" role="alert" className="text-xs text-destructive">{b.invalid}</p>}
+                </div>}
+                <p id="image-background-hint" className="text-xs text-muted-foreground">{b.hint}</p>
+            </fieldset>
             {format === 'image/png' || format === 'image/bmp' ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
                 <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-size-target">{t.size}
                     <input id="image-size-target" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={sizeTarget} placeholder={t.noTarget}
@@ -341,7 +377,7 @@ export function LocalImageConverter() {
                     <p id="image-target-bounds" className="text-xs text-muted-foreground">{t.boundsHint}</p>
                 </>}
             </div>}
-            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize || !validTarget} onClick={()=>void start()}>{c.start}</button>
+            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize || !validTarget || !validBackground} onClick={()=>void start()}>{c.start}</button>
             {busy && <button type="button" className={cls} onClick={()=>task.current?.abort()}>{c.stop}</button>}
         </div>
         <p role="status" aria-live="polite" className="text-sm">{zipProgress!==null?q.packing:(status==='zipStopped'?c.cancelled:status&&c[status])} {files.length > 0 && status && (status==='working'||status==='ready'||status==='cancelled'||status==='zipStopped') && rows.length + ' / ' + files.length}{rows.length > 0 && ' · '+c.ok+': '+rows.filter(r=>r.url).length+' · '+c.failed+': '+rows.filter(r=>r.error).length}</p>

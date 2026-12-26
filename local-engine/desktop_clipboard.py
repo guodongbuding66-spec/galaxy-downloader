@@ -218,13 +218,13 @@ def _install_clipboard_controls(window, engine_module) -> None:
 
     row = ui.tk.Frame(panel, bg=ui.PANEL_2)
     row.pack(fill="x", pady=(8, 0))
-    ui.ttk.Checkbutton(
+    check = ui.ttk.Checkbutton(
         row,
         text="监听剪贴板",
         variable=window._clipboard_monitor_var,
         command=lambda: _toggle_monitor(window, engine_module),
-    ).pack(side="left")
-    ui._label(
+    )
+    hint = ui._label(
         row,
         variable=window._clipboard_status_var,
         size=7,
@@ -232,15 +232,55 @@ def _install_clipboard_controls(window, engine_module) -> None:
         bg=ui.PANEL_2,
         wraplength=440,
         justify="left",
-    ).pack(side="left", padx=(10, 8), fill="x", expand=True)
-    window._clipboard_preview_button = ui.ActionButton(
+    )
+    preview = ui.ActionButton(
         row,
         text="预览剪贴板链接",
         command=lambda: _preview_clipboard_candidate(window, engine_module),
         kind="ghost",
         compact=True,
     )
-    window._clipboard_preview_button.pack(side="right")
+    window._clipboard_preview_button = preview
+    layout = None
+
+    def reflow(event=None):
+        nonlocal layout
+        width = event.width if event is not None else row.winfo_width()
+        if width <= 1:
+            return
+        controls_width = check.winfo_reqwidth() + preview.winfo_reqwidth() + 16
+        # Give the status copy its own row when the DPI/viewport cannot fit
+        # all three controls. Never shrink the preview action into ellipsis.
+        mode = "wide" if width >= controls_width + 150 else "compact" if width >= controls_width else "stack"
+        if mode != layout:
+            layout = mode
+            for column in range(3):
+                row.grid_columnconfigure(column, weight=0)
+            if mode == "wide":
+                row.grid_columnconfigure(1, weight=1)
+                check.grid(row=0, column=0, sticky="w")
+                hint.grid(row=0, column=1, sticky="ew", padx=(10, 8), pady=0, columnspan=1)
+                preview.grid(row=0, column=2, sticky="e", padx=0, pady=0, columnspan=1)
+            elif mode == "compact":
+                row.grid_columnconfigure(0, weight=1)
+                check.grid(row=0, column=0, sticky="w")
+                preview.grid(row=0, column=1, sticky="e", padx=(8, 0), pady=0, columnspan=1)
+                hint.grid(row=1, column=0, sticky="ew", padx=0, pady=(4, 0), columnspan=2)
+            else:
+                row.grid_columnconfigure(0, weight=1)
+                check.grid(row=0, column=0, sticky="w")
+                hint.grid(row=1, column=0, sticky="ew", padx=0, pady=(4, 0), columnspan=1)
+                preview.grid(row=2, column=0, sticky="ew", padx=0, pady=(4, 0), columnspan=1)
+        wrap = max(40, width - controls_width) if mode == "wide" else max(40, width)
+        if int(hint.cget("wraplength")) != wrap:
+            hint.configure(wraplength=wrap)
+
+    check.grid(row=0, column=0, sticky="w")
+    hint.grid(row=1, column=0, sticky="ew", columnspan=2)
+    preview.grid(row=0, column=1, sticky="e", padx=(8, 0))
+    row.grid_columnconfigure(0, weight=1)
+    row.bind("<Configure>", reflow, add="+")
+    row.after_idle(reflow)
     window._clipboard_preview_button.state(["disabled"])
 
     if enabled:

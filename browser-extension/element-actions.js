@@ -8,6 +8,8 @@
 
   let activeElement = null;
   let activeCandidate = null;
+  let activeRawSource = "";
+  let submitting = false;
   let hideTimer = 0;
   let host = null;
   let tray = null;
@@ -117,6 +119,7 @@
     clearTimeout(hideTimer);
     activeElement = element;
     activeCandidate = candidate;
+    activeRawSource = String(element.currentSrc || element.src || "");
     tray.hidden = false;
     directButton.hidden = Boolean(candidate.isBlob || !candidate.url);
     galaxyButton.textContent = candidate.isBlob ? "Galaxy 解析" : "Galaxy";
@@ -127,6 +130,7 @@
   function hideNow() {
     activeElement = null;
     activeCandidate = null;
+    activeRawSource = "";
     if (tray) tray.hidden = true;
   }
 
@@ -135,15 +139,30 @@
     hideTimer = setTimeout(hideNow, HIDE_DELAY_MS);
   }
 
-  async function directDownload() {
+  function verifiedActiveCandidate() {
     const candidate = activeCandidate;
+    const current = activeElement && document.contains(activeElement) ? candidateFor(activeElement) : null;
+    if (candidate && current && candidate.pageUrl === location.href &&
+        candidate.mediaKind === current.mediaKind && candidate.url === current.url &&
+        candidate.isBlob === current.isBlob &&
+        activeRawSource === String(activeElement.currentSrc || activeElement.src || "")) {
+      return candidate;
+    }
+    setStatus("页面或媒体已变化，请重新选择。", "error");
+    return null;
+  }
+
+  async function directDownload() {
+    if (submitting) return;
+    const candidate = verifiedActiveCandidate();
     if (!candidate?.url || candidate.isBlob) return;
+    submitting = true;
     directButton.disabled = true;
     setStatus("创建下载…");
     try {
       const response = await chrome.runtime.sendMessage({
         type: "galaxy:download-observed",
-        pageUrl: location.href,
+        pageUrl: candidate.pageUrl,
         candidate,
       });
       if (response?.ok) setStatus("已开始", "success");
@@ -151,6 +170,7 @@
     } catch (error) {
       setStatus(String(error?.message || error || "下载失败"), "error");
     } finally {
+      submitting = false;
       directButton.disabled = false;
     }
   }
@@ -189,7 +209,7 @@
     galaxyButton.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const candidate = activeCandidate;
+      const candidate = verifiedActiveCandidate();
       if (!candidate) return;
       openGalaxy(candidate.isBlob ? location.href : candidate.url);
     });
