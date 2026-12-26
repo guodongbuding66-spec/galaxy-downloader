@@ -314,9 +314,11 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
         } catch (error) {
             if (abortRef.current !== controller || controller.signal.aborted) return;
             setProgress(null);
-            setFailure(error instanceof EngineStartupError ? copy.engineFailure : copy.failed);
+            const message = error instanceof EngineStartupError ? copy.engineFailure : copy.failed;
+            setFailure(message);
+            // User-facing errors must remain localized and never expose raw exceptions.
             console.error('Final media export failed:', error);
-            toast.error(copy.failed, { description: error instanceof Error ? error.message : String(error) });
+            toast.error(message);
         } finally {
             if (abortRef.current === controller) {
                 abortRef.current = null;

@@ -1,7 +1,8 @@
-"""Exercise the real browser fallback from the Chinese production UI, no local engine.
+"""Exercise real browser fallback, cancellation and localized failure UI without a local engine.
 Requires FFmpeg/ffprobe and Playwright Chromium. Only generated colour and digital
 silence are used. No resolver or external media URL ever reaches a network.
-The engine worker, core JS/WASM, and their real response headers are NOT mocked.
+Success paths use genuine engine assets and response headers; failure paths
+deliberately block engine availability or return an HTTP media error.
 """
 import argparse
 import asyncio
@@ -29,6 +30,18 @@ def fixtures(root):
             '-t', '3', *codec, '-movflags', '+faststart', str(root / basename))
 
 
+# Explicit UI expectations (not derived from the implementation).
+# locale, download button, cancel button, engine error, other export error
+LOCALES = [
+    ('zh', '浏览器备用下载', '取消处理', '浏览器合成引擎未能启动。请重试，或使用本机引擎。', '生成最终视频失败'),
+    ('zh-tw', '瀏覽器備用下載', '取消處理', '瀏覽器合成引擎未能啟動。請重試，或使用本機引擎。', '產生最終影片失敗'),
+    ('en', 'Browser fallback', 'Cancel', 'The browser media engine could not start. Retry or use the local engine.', 'Failed to build video'),
+    ('ja', 'ブラウザー予備保存', 'キャンセル', 'ブラウザーの合成エンジンを起動できませんでした。再試行するか、ローカルエンジンを使用してください。', '動画生成に失敗しました'),
+    ('es', 'Descarga alternativa', 'Cancelar', 'No se pudo iniciar el motor del navegador. Reintenta o usa el motor local.', 'No se pudo crear el vídeo'),
+    ('ru', 'Резервная загрузка', 'Отмена', 'Не удалось запустить обработку в браузере. Повторите попытку или используйте локальный движок.', 'Не удалось создать видео'),
+]
+
+
 async def smoke(args):
     origin = args.origin.rstrip('/')
     site = urlsplit(origin)
@@ -48,7 +61,11 @@ async def smoke(args):
                 launch['proxy'] = {'server': os.environ['https_proxy']}
             browser = await p.chromium.launch(**launch)
             try:
-                for cancel in [False, True]:
+                cases = [] if args.errors_only else [('cold-start', LOCALES[0]), ('cancel-retry', LOCALES[0])]
+                cases += [(fault, copy) for copy in LOCALES for fault in ('engine-error', 'media-error')]
+                for case, (locale, browser_button, cancel_button, engine_error, media_error) in cases:
+                    cancel = case == 'cancel-retry'
+                    fault = case if case.endswith('-error') else None
                     context = await browser.new_context(service_workers='block', accept_downloads=True)
                     page = await context.new_page()
                     hold = asyncio.Event()
@@ -57,6 +74,9 @@ async def smoke(args):
                     page.on('worker', lambda w: workers.append(w.url))
                     page.on('pageerror', lambda err: errors.append(str(err)))
                     page.on('download', lambda d: downloads.append(d))
+                    diagnostic_errors = []
+                    page.on('console', lambda msg: diagnostic_errors.append(msg.text)
+                            if msg.type == 'error' and msg.text.startswith('Final media export failed:') else None)
                     async def route(r):
                         req = r.request
                         u = urlsplit(req.url)
@@ -78,6 +98,8 @@ async def smoke(args):
                         if known:
                             f = root / ('video.mp4' if known == 'video' else 'audio.m4a')
                             media.append((known, req.method))
+                            if fault == 'media-error' and known == 'video':
+                                return await r.fulfill(status=502, headers=cors, body='Controlled media failure')
                             return await r.fulfill(body=f.read_bytes() if req.method != 'HEAD' else b'',
                                                    headers={**cors, 'content-type': known + '/mp4'})
                         if (u.scheme, u.netloc) != (site.scheme, site.netloc):
@@ -87,6 +109,16 @@ async def smoke(args):
                         # Only normal product UI and its static assets may reach the origin.
                         if u.path.startswith('/ffmpeg-core/'):
                             cores.append(u.path)
+                            if fault == 'engine-error':
+                                # Hold *all* parallel core requests until the
+                                # running UI has rendered its cancel control.
+                                if u.path.endswith('/ffmpeg-core.js'):
+                                    hold.set()
+                                await release.wait()
+                                try:
+                                    return await r.abort()
+                                except BrowserError:
+                                    return  # a sibling request may already be cancelled
                             if cancel and not hold.is_set() and u.path.endswith('/ffmpeg-core.js'):
                                 hold.set()
                                 await release.wait()
@@ -94,20 +126,51 @@ async def smoke(args):
                                     return await r.continue_()
                                 except BrowserError:
                                     return  # expected when an aborted attempt finishes
-                        if u.path == '/zh' or u.path.startswith(('/assets/', '/ffmpeg-core/', '/icons/', '/fonts/')):
+                        if u.path == '/' + locale or u.path.startswith(('/assets/', '/ffmpeg-core/', '/icons/', '/fonts/')):
                             return await r.continue_()
                         return await r.abort()
                     await context.route('**/*', route)
                     try:
-                        await page.goto(origin + '/zh', wait_until='domcontentloaded', timeout=90000)
+                        await page.goto(origin + '/' + locale, wait_until='domcontentloaded', timeout=90000)
                         inp = page.locator('#url')
                         await inp.fill(source, timeout=90000)
                         await page.locator('form').filter(has=inp).locator('button[type=submit]').click()
-                        start = page.get_by_role('button', name='浏览器备用下载', exact=True)
+                        start = page.get_by_role('button', name=browser_button, exact=True)
+                        stop = page.get_by_role('button', name=cancel_button, exact=True)
+                        if fault:
+                            await start.click()
+                            if fault == 'engine-error':
+                                await asyncio.wait_for(hold.wait(), timeout=30)
+                                await stop.wait_for(state='visible', timeout=4000)
+                                release.set()
+                            expected = engine_error if fault == 'engine-error' else media_error
+                            inline = page.get_by_role('alert').filter(has_text=expected)
+                            await inline.wait_for(state='visible', timeout=10000)
+                            assert (await inline.inner_text()).strip() == expected
+                            # The full visible error toast, not just the title, must
+                            # match the localized copy; no raw exception may leak.
+                            toast = page.locator('[data-sonner-toast][data-type="error"]')
+                            await toast.wait_for(state='visible', timeout=4000)
+                            assert (await toast.inner_text()).strip() == expected, await toast.inner_text()
+                            await start.wait_for(state='visible', timeout=4000)
+                            assert await start.is_enabled() and not await stop.is_visible()
+                            assert not downloads and not errors, (downloads, errors)
+                            # Confirm the selected fault actually reached the export
+                            # catch; diagnostics stay in the console, never the UI.
+                            diagnostics = ('Unable to start the browser media engine',) if fault == 'engine-error' else (
+                                'Download request failed (502)', 'Download failed with HTTP 502')
+                            assert len(diagnostic_errors) == 1 and any(
+                                raw in diagnostic_errors[0] for raw in diagnostics), diagnostic_errors
+                            assert bool(cores) == (fault == 'engine-error'), cores
+                            assert ('video', 'GET') in media, media
+                            print(json.dumps({'case': fault, 'locale': locale, 'message': expected,
+                                              'retryEnabled': True, 'downloads': len(downloads)},
+                                             ensure_ascii=False), flush=True)
+                            continue
                         if cancel:
                             await start.click()
                             await asyncio.wait_for(hold.wait(), timeout=30)
-                            await page.get_by_role('button', name='取消处理', exact=True).click()
+                            await stop.click()
                             await start.wait_for(state='visible', timeout=4000)
                         async with page.expect_download(timeout=100000) as saved:
                             await start.click()
@@ -137,7 +200,7 @@ async def smoke(args):
                             assert response.ok and response.headers.get(
                                 'cross-origin-embedder-policy') == 'credentialless', (endpoint, response.status, response.headers)
                         assert any(path.endswith('part-1') for path in cores), cores
-                        print(json.dumps({'case': 'cancel-retry' if cancel else 'cold-start',
+                        print(json.dumps({'case': case,
                                           'bytes': output.stat().st_size, 'sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
                                           'tracks': ['h264 96x96', 'aac mono 16000Hz'], 'externalCore': external_core,
                                           'worker': urlsplit(mux).path, 'downloads': len(downloads)}), flush=True)
@@ -153,4 +216,5 @@ if __name__ == '__main__':
     parser.add_argument('--origin', default='http://127.0.0.1:8787')
     parser.add_argument('--chromium')
     parser.add_argument('--use-env-proxy', action='store_true')
+    parser.add_argument('--errors-only', action='store_true', help='Run only the twelve localized failure scenarios')
     asyncio.run(smoke(parser.parse_args()))
