@@ -213,6 +213,62 @@ const RESUME_COPY: Record<string, ResumeCopy> = {
   },
 };
 
+// The loopback engine reports the entire local queue, not necessarily the
+// source currently displayed by this website. Never imply this result page's
+// media was saved merely because the latest local job reached a terminal state.
+type StatusCopy = {
+  latest: string; complete: string; reportedComplete: string; partial: string;
+  archive: string; archiveUnverified: string; noOutput: string; failed: string;
+  cancelled: string; unknown: string; track: string; job: string; processing: string;
+  files: string; items: string;
+};
+
+const STATUS_COPY: Record<string, StatusCopy> = {
+  zh: { latest: '最近一次本机任务', complete: '核验完成', reportedComplete: '引擎报告完成', partial: '部分完成',
+    archive: '归档跳过', archiveUnverified: '成品未核验', noOutput: '未生成最终文件', failed: '下载失败', cancelled: '已取消',
+    unknown: '进度未知', track: '当前文件 / 轨道', job: '任务进度', processing: '正在处理 · 进度未知',
+    files: '已确认 {count} 个文件', items: '已核验 {verified}/{expected} 项' },
+  'zh-tw': { latest: '最近一次本機工作', complete: '核驗完成', reportedComplete: '引擎回報完成', partial: '部分完成',
+    archive: '歸檔略過', archiveUnverified: '成品未核驗', noOutput: '未產生最終檔案', failed: '下載失敗', cancelled: '已取消',
+    unknown: '進度未知', track: '目前檔案 / 軌道', job: '工作進度', processing: '正在處理 · 進度未知',
+    files: '已確認 {count} 個檔案', items: '已核驗 {verified}/{expected} 項' },
+  en: { latest: 'Latest local engine job', complete: 'Verified complete', reportedComplete: 'Engine reports completion', partial: 'Partial output',
+    archive: 'Skipped by archive', archiveUnverified: 'Output unverified', noOutput: 'No final file produced', failed: 'Download failed', cancelled: 'Cancelled',
+    unknown: 'Progress unknown', track: 'Current file / track', job: 'Job progress', processing: 'Processing · progress unknown',
+    files: 'Confirmed files: {count}', items: '{verified}/{expected} verified items' },
+  ja: { latest: '直近のローカルジョブ', complete: '確認済みの完了', reportedComplete: 'エンジンが完了を報告', partial: '一部のみ完成',
+    archive: '履歴によりスキップ', archiveUnverified: '出力未確認', noOutput: '最終ファイルなし', failed: 'ダウンロード失敗', cancelled: 'キャンセル済み',
+    unknown: '進捗不明', track: '現在のファイル / トラック', job: 'ジョブの進捗', processing: '処理中 · 進捗不明',
+    files: '確認済みファイル {count} 件', items: '確認済み {verified}/{expected} 件' },
+  es: { latest: 'Última tarea local', complete: 'Finalización verificada', reportedComplete: 'El motor informa de que ha terminado', partial: 'Resultado parcial',
+    archive: 'Omitida por el historial', archiveUnverified: 'Resultado sin verificar', noOutput: 'Sin archivo final', failed: 'Descarga fallida', cancelled: 'Cancelada',
+    unknown: 'Progreso desconocido', track: 'Archivo / pista actual', job: 'Progreso de la tarea', processing: 'Procesando · progreso desconocido',
+    files: 'Archivos confirmados: {count}', items: '{verified}/{expected} elementos verificados' },
+  ru: { latest: 'Последняя локальная задача', complete: 'Завершено и проверено', reportedComplete: 'Движок сообщает о завершении', partial: 'Частичный результат',
+    archive: 'Пропущено по истории', archiveUnverified: 'Результат не проверен', noOutput: 'Итоговый файл не создан', failed: 'Ошибка загрузки', cancelled: 'Отменено',
+    unknown: 'Ход выполнения неизвестен', track: 'Текущий файл / дорожка', job: 'Ход выполнения задачи', processing: 'Обработка · ход выполнения неизвестен',
+    files: 'Подтверждено файлов: {count}', items: 'Проверено: {verified}/{expected}' },
+};
+
+function terminalLabel(status: LocalEngineBridgeStatus, copy: StatusCopy): string | null {
+  if (status.state === 'failed') {
+    switch (status.outputOutcome) {
+      case 'partial': return copy.partial;
+      case 'archive-skip': return copy.archive;
+      case 'archive-unverified': return copy.archiveUnverified;
+      case 'no-output': return copy.noOutput;
+      default: return copy.failed;
+    }
+  }
+  if (status.state === 'cancelled') return copy.cancelled;
+  if (status.state === 'completed') {
+    if (status.outputOutcome && status.outputOutcome !== 'complete') return copy.archiveUnverified;
+    return status.outputOutcome === 'complete' && (status.verifiedOutputCount ?? 0) > 0
+      ? copy.complete : copy.reportedComplete;
+  }
+  return null;
+}
+
 function resumeCopyFor(pathname: string | null): ResumeCopy {
   const locale = pathname?.split('/').filter(Boolean)[0] || 'en';
   return RESUME_COPY[locale] || RESUME_COPY.en;
@@ -267,6 +323,7 @@ export function LocalEngineDownloadCard({
   const pathname = usePathname();
   const copy = copyFor(pathname);
   const resumeCopy = resumeCopyFor(pathname);
+  const statusCopy = STATUS_COPY[pathname?.split('/').filter(Boolean)[0] || 'en'] || STATUS_COPY.en;
   const launchHint = copy.launchHint.replace('{version}', LOCAL_ENGINE_REQUIRED_VERSION);
   const collectionItems = useMemo(() => result.pages?.filter((page) => page.page > 0) || [], [result.pages]);
   const subtitleTracks = useMemo(() => scopedSubtitles(result), [result]);
@@ -355,6 +412,14 @@ export function LocalEngineDownloadCard({
     useAria2c: Boolean(advancedBridge?.aria2Ready && advancedOptions.useAria2c),
   };
 
+  const finalLabel = bridge ? terminalLabel(bridge, statusCopy) : null;
+  const determinateProgress = bridge?.state === 'downloading' && bridge.progressDeterminate === true
+    && (bridge.progressScope === 'job' || bridge.progressScope === 'file');
+  const activePercent = determinateProgress ? Math.floor(Math.min(99, bridge.progress)) : null;
+  const confirmedItems = bridge?.verifiedItemCount !== undefined && bridge.expectedItemCount != null
+    && bridge.expectedItemCount > 0 && bridge.verifiedItemCount <= bridge.expectedItemCount
+    ? statusCopy.items.replace('{verified}', String(bridge.verifiedItemCount)).replace('{expected}', String(bridge.expectedItemCount))
+    : null;
   const queueCapacity = bridge?.queueCapacity || 0;
   const queueLength = bridge?.queueLength || 0;
   const queuedJobs = bridge?.queuedJobs || [];
@@ -534,16 +599,36 @@ export function LocalEngineDownloadCard({
         ) : null}
       </div>
 
-      {bridge?.busy ? (
-        <div className="mt-3 space-y-1.5" role="status" aria-live="polite">
-          <div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
-            <span className="min-w-0 truncate">{bridge.detail || bridge.status}</span>
-            <span className="shrink-0 tabular-nums">{Math.round(bridge.progress)}%</span>
+      {bridge && finalLabel ? (
+        <div data-local-engine-terminal role="status" aria-live="polite" className="mt-3 min-w-0 space-y-1 border-y py-2 text-xs">
+          <p className="text-muted-foreground">{statusCopy.latest}</p>
+          <p className="text-[13px] font-medium leading-5">{finalLabel}</p>
+          {bridge.verifiedOutputCount !== undefined || confirmedItems ? (
+            <p className="break-words text-muted-foreground">
+              {[
+                bridge.verifiedOutputCount !== undefined ? statusCopy.files.replace('{count}', String(bridge.verifiedOutputCount)) : null,
+                confirmedItems,
+              ].filter(Boolean).join(' · ')}
+            </p>
+          ) : null}
+          {bridge.detail ? <p className="whitespace-pre-wrap break-words text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">{bridge.detail}</p> : null}
+        </div>
+      ) : bridge?.busy ? (
+        <div data-local-engine-progress className="mt-3 min-w-0 space-y-1.5" role="status" aria-live="polite">
+          <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
+            <span>{activePercent !== null
+              ? (bridge.progressScope === 'file' ? statusCopy.track : statusCopy.job)
+              : (bridge.state === 'processing' ? statusCopy.processing : statusCopy.unknown)}</span>
+            {activePercent !== null ? <span className="shrink-0 tabular-nums">{activePercent}%</span> : null}
           </div>
-          <div className="h-1 overflow-hidden bg-muted">
-            <div className="h-full bg-foreground transition-[width] duration-300" style={{ width: `${bridge.progress}%` }} />
-          </div>
-          <div className="flex justify-between gap-3 text-[10px] tabular-nums text-muted-foreground">
+          {activePercent !== null ? (
+            <div role="progressbar" aria-label={bridge.progressScope === 'file' ? statusCopy.track : statusCopy.job}
+              aria-valuemin={0} aria-valuemax={100} aria-valuenow={activePercent} className="h-1 overflow-hidden bg-muted">
+              <div className="h-full bg-foreground transition-[width] duration-150 motion-reduce:transition-none motion-reduce:duration-0" style={{ width: `${activePercent}%` }} />
+            </div>
+          ) : null}
+          <p className="break-words text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">{bridge.detail || bridge.status}</p>
+          <div className="flex flex-wrap justify-between gap-3 text-xs tabular-nums text-muted-foreground">
             <span>{bridge.speed}</span><span>{bridge.downloaded}</span><span>ETA {bridge.eta}</span>
           </div>
         </div>

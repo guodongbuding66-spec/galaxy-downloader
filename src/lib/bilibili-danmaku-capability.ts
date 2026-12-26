@@ -1,3 +1,4 @@
+import { loopbackAddressSpaceHint, type LoopbackRequestInit } from '@/lib/loopback-address-space'
 import {
   normalizeLocalEngineDanmakuFormats,
   type LocalEngineDanmakuFormat,
@@ -8,10 +9,6 @@ const LOOPBACK_STATUS_URLS = [
   'http://127.0.0.1:17836/status',
 ] as const
 const CAPABILITY_TIMEOUT_MS = 1200
-
-interface LoopbackRequestInit extends RequestInit {
-  targetAddressSpace?: 'loopback'
-}
 
 export function normalizeBilibiliDanmakuFormatCapability(
   value: unknown,
@@ -34,7 +31,7 @@ export async function getBilibiliDanmakuFormatCapability(
       const init: LoopbackRequestInit = {
         cache: 'no-store',
         signal: controller.signal,
-        targetAddressSpace: 'loopback',
+        ...loopbackAddressSpaceHint(),
       }
       const response = await fetcher(url, init)
       if (!response.ok) continue

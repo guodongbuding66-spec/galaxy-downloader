@@ -316,7 +316,7 @@ jobs:
           merge-multiple: false
           digest-mismatch: error
 
-      - name: Require all 26 tests (24 original + 2 audio) and identical source/build fingerprints
+      - name: Require all 27 tests (24 original + 3 added) and identical source/build fingerprints
         run: python3 scripts/ci-browser-shards.py verify --evidence "$RUNNER_TEMP/galaxy-ci-receipts" --bundle-sha "$BUILD_BUNDLE_SHA"
 
   codeql:

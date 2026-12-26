@@ -1,3 +1,4 @@
+import { loopbackAddressSpaceHint, type LoopbackRequestInit } from '@/lib/loopback-address-space'
 import { abortableResult } from '@/lib/abortable-result'
 import { terminalParseRefusal } from '@/lib/parse-access-policy'
 import {
@@ -49,6 +50,9 @@ export interface LocalEngineResumeJob {
   resumeMode: LocalEngineResumeMode
 }
 
+export type LocalEngineProgressScope = 'job' | 'file' | 'processing'
+export type LocalEngineOutputOutcome = 'complete' | 'partial' | 'archive-skip' | 'archive-unverified' | 'no-output'
+
 export interface LocalEngineBridgeStatus {
   ok: boolean
   bridgeProtocol: number
@@ -58,6 +62,12 @@ export interface LocalEngineBridgeStatus {
   detail: string
   busy: boolean
   progress: number
+  progressScope?: LocalEngineProgressScope
+  progressDeterminate?: boolean
+  outputOutcome?: LocalEngineOutputOutcome
+  verifiedOutputCount?: number
+  verifiedItemCount?: number
+  expectedItemCount?: number | null
   speed: string
   eta: string
   downloaded: string
@@ -263,10 +273,6 @@ export function localizeLocalEngineSubmissionMessage(
   return message ?? fallback
 }
 
-type LoopbackRequestInit = RequestInit & {
-  targetAddressSpace?: 'loopback'
-}
-
 let preferredBridgeBaseUrl: string | null = null
 let lastBridgeDiagnostic: string | null = null
 
@@ -329,7 +335,7 @@ async function bridgeFetch(
         // stops a body read. A local timeout still permits the existing
         // alternate loopback address; caller cancellation never does.
         signal: callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal,
-        targetAddressSpace: 'loopback',
+        ...loopbackAddressSpaceHint(),
       }
       const response = await abortableResult(fetch(`${baseUrl}${path}`, requestInit), callerSignal)
       callerSignal?.throwIfAborted()
@@ -543,16 +549,33 @@ export function normalizeLocalEngineBridgeStatusPayload(value: unknown): LocalEn
   const resumeJobs = normalizeLocalEngineResumeJobs(payload.resumeJobs)
   const rawActiveJobId = String(payload.activeJobId || '').trim()
   const activeJobId = QUEUE_JOB_ID_PATTERN.test(rawActiveJobId) ? rawActiveJobId : null
+  const state = String(payload.state || 'ready')
+  const reportedProgress = Number(payload.progress || 0)
+  const progressScope = payload.progressScope === 'job' || payload.progressScope === 'file' || payload.progressScope === 'processing'
+    ? payload.progressScope : undefined
+  const progressDeterminate = typeof payload.progressDeterminate === 'boolean' ? payload.progressDeterminate : undefined
+  const outputOutcome = payload.outputOutcome === 'complete' || payload.outputOutcome === 'partial'
+    || payload.outputOutcome === 'archive-skip' || payload.outputOutcome === 'archive-unverified' || payload.outputOutcome === 'no-output'
+    ? payload.outputOutcome : undefined
+  const count = (value: unknown): number | undefined => (
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  )
 
   return {
     ok: true,
     bridgeProtocol,
     version: payload.version,
-    state: String(payload.state || 'ready'),
+    state,
     status: String(payload.status || 'Ready'),
     detail: String(payload.detail || ''),
     busy: Boolean(payload.busy),
-    progress: Math.max(0, Math.min(100, Number(payload.progress || 0))),
+    progress: Number.isFinite(reportedProgress) ? Math.max(0, Math.min(state === 'completed' ? 100 : 99, reportedProgress)) : 0,
+    progressScope,
+    progressDeterminate: typeof payload.progress === 'number' && Number.isFinite(payload.progress) ? progressDeterminate : undefined,
+    outputOutcome,
+    verifiedOutputCount: count(payload.verifiedOutputCount),
+    verifiedItemCount: count(payload.verifiedItemCount),
+    expectedItemCount: payload.expectedItemCount === null ? null : count(payload.expectedItemCount),
     speed: String(payload.speed || '—'),
     eta: String(payload.eta || '—'),
     downloaded: String(payload.downloaded || '—'),
