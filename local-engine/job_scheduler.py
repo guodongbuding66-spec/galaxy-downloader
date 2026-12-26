@@ -6,6 +6,21 @@ from typing import Generic, TypeVar
 T = TypeVar("T")
 
 
+def media_worker_running(window: object) -> bool:
+    """The worker owns the slot through its complete outer wrapper chain."""
+    return bool(getattr(window, "running", False) or getattr(window, "_galaxy_worker_in_flight", False))
+
+
+def media_worker_slot_busy(window: object) -> bool:
+    """Include a reserved dispatch before the worker thread takes ownership.
+
+    The base downloader can set running=False before history, resume-state,
+    sidecar and library finalizers complete. Conversely, dequeuing or persisting
+    a new job can precede the worker's running flag. Both gaps own the slot.
+    """
+    return media_worker_running(window) or bool(getattr(window, "_galaxy_dispatch_reserved", False))
+
+
 class JobScheduler(Generic[T]):
     """Small deterministic scheduler core shared by queue and future batch work.
 

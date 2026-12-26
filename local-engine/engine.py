@@ -16,6 +16,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled, DownloadError
 
 from bridge import LocalBridge, bridge_is_running, post_job_to_running_engine
+from job_scheduler import media_worker_running, media_worker_slot_busy
 from external_ytdlp import (
     ExternalYtDlpError,
     build_external_command,
@@ -364,6 +365,8 @@ class EngineWindow(tk.Tk):
         self.cancel_event = threading.Event()
         self.last_path: Path | None = None
         self.running = False
+        self._galaxy_worker_in_flight = False
+        self._galaxy_dispatch_reserved = bool(job)
         self._state_lock = threading.Lock()
         self._bridge_snapshot: dict[str, Any] = {
             "version": VERSION,
@@ -409,7 +412,20 @@ class EngineWindow(tk.Tk):
             return
 
         if self.job:
-            self.after(120, self.start_job)
+            # A protocol startup job is already admitted, even during the
+            # window's first paint delay. Later Bridge requests must queue.
+            def start_initial() -> None:
+                try:
+                    self.start_job()
+                except Exception:
+                    # Do not leave other already-accepted queued jobs
+                    # apparently eligible but unable to dispatch.
+                    if not media_worker_running(self):
+                        self.queue_paused = True
+                    raise
+                finally:
+                    self._galaxy_dispatch_reserved = False
+            self.after(120, start_initial)
 
     def _build_ui(self) -> None:
         style = ttk.Style(self)
@@ -511,6 +527,8 @@ class EngineWindow(tk.Tk):
     def bridge_status(self) -> dict[str, Any]:
         with self._state_lock:
             snapshot = dict(self._bridge_snapshot)
+        # Even after the downloader returns, finalizers still own this slot.
+        snapshot["busy"] = bool(snapshot.get("busy")) or media_worker_slot_busy(self)
         snapshot.update(
             {
                 "version": VERSION,
@@ -734,15 +752,61 @@ class EngineWindow(tk.Tk):
         self._update_bridge(progress=0.0, speed="—", eta="—", downloaded="—")
 
     def start_job(self) -> None:
-        if not self.job or self.running:
+        if not self.job or media_worker_running(self):
             return
+        self._galaxy_worker_in_flight = True
         self.running = True
-        self.cancel_event.clear()
-        self._reset_job_ui()
-        self.cancel_button.state(["!disabled"])
-        self._update_bridge(busy=True, state="starting")
-        self.set_status("Starting", self.job.source_url)
-        threading.Thread(target=self._run_job, daemon=True).start()
+        try:
+            self.cancel_event.clear()
+            self._reset_job_ui()
+            self.cancel_button.state(["!disabled"])
+            self._update_bridge(busy=True, state="starting")
+            self.set_status("Starting", self.job.source_url)
+            threading.Thread(target=self._run_owned_job, daemon=True).start()
+        except Exception:
+            # No worker was started if setup or Thread.start failed.
+            self.running = False
+            self._galaxy_worker_in_flight = False
+            self._update_bridge(busy=False, state="failed")
+            try:
+                self.cancel_button.state(["disabled"])
+                self.set_status("Download failed", "Could not start the local media worker")
+            except Exception:
+                pass
+            raise
+
+    def _run_owned_job(self) -> None:
+        """Own the slot outside the entire installed _run_job wrapper chain."""
+        try:
+            self._run_job()
+        except Exception:
+            # A wrapper can fail before the base downloader starts. Preserve
+            # an already-earned terminal result (e.g. history write failed
+            # after successful media) but do not leave Starting forever.
+            try:
+                state = self.bridge_status().get("state")
+                if state not in {"completed", "cancelled", "paused", "failed"}:
+                    self.set_status("Download failed", "Local media worker stopped before finishing")
+            except Exception:
+                pass
+            raise
+        finally:
+            self.running = False
+            try:
+                # Release and dispatch on the same Tk admission thread. The
+                # downloader's internal running flag may already be false.
+                self.ui(self._release_media_worker_slot)
+            except Exception:
+                # The UI may have been destroyed by a forced shutdown.
+                self._galaxy_worker_in_flight = False
+                self._update_bridge(busy=False)
+
+    def _release_media_worker_slot(self) -> None:
+        self._galaxy_worker_in_flight = False
+        self._update_bridge(busy=False)
+        starter = getattr(self, "_start_next_queued_job", None)
+        if callable(starter):
+            starter()
 
     def submit_bridge_job(self, payload: dict[str, Any]) -> tuple[bool, str]:
         try:
@@ -754,21 +818,25 @@ class EngineWindow(tk.Tk):
         result: dict[str, Any] = {"accepted": False, "message": "Local engine did not accept the job"}
 
         def accept() -> None:
-            if self.running:
+            if media_worker_slot_busy(self):
                 result.update(
                     accepted=False,
                     message="Galaxy Local Engine is already processing another job",
                 )
             else:
-                self.job = job
-                self.deiconify()
-                self.lift()
+                self._galaxy_dispatch_reserved = True
                 try:
-                    self.focus_force()
-                except tk.TclError:
-                    pass
-                self.start_job()
-                result.update(accepted=True, message="Download job accepted")
+                    self.job = job
+                    self.deiconify()
+                    self.lift()
+                    try:
+                        self.focus_force()
+                    except tk.TclError:
+                        pass
+                    self.start_job()
+                    result.update(accepted=True, message="Download job accepted")
+                finally:
+                    self._galaxy_dispatch_reserved = False
             completed.set()
 
         self.after(0, accept)

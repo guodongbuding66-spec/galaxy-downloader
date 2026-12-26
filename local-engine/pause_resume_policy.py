@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from batch_identity import batch_identity_from_payload
+from job_scheduler import media_worker_running, media_worker_slot_busy
 
 RESUME_STATE_FILENAME = "resume-jobs.json"
 RESUME_SCHEMA_VERSION = 1
@@ -295,7 +296,7 @@ def install_pause_resume_policy(engine_module):
         payload["resumeJobCount"] = len(records)
         payload["resumeJobs"] = records
         payload["canPause"] = bool(getattr(window, "running", False)) and not window.pause_event.is_set()
-        payload["canResume"] = (not bool(getattr(window, "running", False))) and bool(records)
+        payload["canResume"] = not media_worker_slot_busy(window) and bool(records)
         return payload
 
     def persist(window, state: str, *, force: bool = False) -> None:
@@ -336,9 +337,10 @@ def install_pause_resume_policy(engine_module):
             original_update_bridge(window, state="paused", busy=False)
 
     def start_job(window) -> None:
-        if not getattr(window, "job", None) or bool(getattr(window, "running", False)):
+        if not getattr(window, "job", None) or media_worker_running(window):
             return
-        if not getattr(window, "_active_resume_job_id", ""):
+        new_record = not bool(getattr(window, "_active_resume_job_id", ""))
+        if new_record:
             window._active_resume_job_id = uuid.uuid4().hex
             window._active_resume_created_at = _utc_now()
             window._resume_queue_was_paused = bool(getattr(window, "queue_paused", False))
@@ -347,7 +349,32 @@ def install_pause_resume_policy(engine_module):
             persist(window, "running", force=True)
         except Exception:
             pass
-        original_start_job(window)
+        try:
+            original_start_job(window)
+        except Exception:
+            # The base worker could not take ownership. Avoid a ghost running
+            # record when the queue retains a not-yet-started item. For an
+            # explicit resume, retain its checkpoint instead.
+            if not media_worker_running(window):
+                failed_id = str(getattr(window, "_active_resume_job_id", "") or "")
+                if not new_record:
+                    window._pause_queue_holder_id = failed_id
+                    window.queue_paused = True
+                try:
+                    if new_record:
+                        window._resume_store.remove(failed_id)
+                    else:
+                        persist(window, "interrupted", force=True)
+                except Exception:
+                    pass
+                window._active_resume_job_id = ""
+                window._active_resume_created_at = ""
+                window._resume_last_persist_at = 0.0
+                if new_record:
+                    original_update_bridge(window, busy=False, state="failed", status="Download failed")
+                else:
+                    original_update_bridge(window, busy=False, state="paused", status="Paused")
+            raise
 
     def run_job(window) -> None:
         job_id = str(getattr(window, "_active_resume_job_id", "") or "")
@@ -378,7 +405,7 @@ def install_pause_resume_policy(engine_module):
             return False
         window.queue_paused = bool(getattr(window, "_resume_queue_was_paused", False))
         window._pause_queue_holder_id = ""
-        if start_if_idle and not window.queue_paused and not bool(getattr(window, "running", False)):
+        if start_if_idle and not window.queue_paused and not media_worker_slot_busy(window):
             starter = getattr(window, "_start_next_queued_job", None)
             if callable(starter):
                 starter()
@@ -407,7 +434,7 @@ def install_pause_resume_policy(engine_module):
         return pause_active_job(window)
 
     def resume_job(window, job_id: str | None = None) -> bool:
-        if bool(getattr(window, "running", False)):
+        if media_worker_slot_busy(window):
             return False
         records = window._resume_store.records()
         if not records:
@@ -424,32 +451,53 @@ def install_pause_resume_policy(engine_module):
         except Exception:
             return False
 
-        window.job = job
-        window._active_resume_job_id = str(selected["id"])
-        window._active_resume_created_at = str(selected.get("createdAt") or _utc_now())
-        window._resume_queue_was_paused = bool(selected.get("queueWasPaused", False))
-        if not restore_queue_after_pause(window, str(selected["id"]), start_if_idle=False):
-            # After an application restart there is no in-memory queue hold to
-            # release, but preserve the recorded queue preference for the new run.
-            window.queue_paused = window._resume_queue_was_paused
-        window.cancel_event.clear()
-        window.pause_event.clear()
-        selected["state"] = "running"
-        window._resume_store.upsert(selected)
-        window.deiconify()
-        window.lift()
+        window._galaxy_dispatch_reserved = True
         try:
-            window.focus_force()
+            window.job = job
+            window._active_resume_job_id = str(selected["id"])
+            window._active_resume_created_at = str(selected.get("createdAt") or _utc_now())
+            window._resume_queue_was_paused = bool(selected.get("queueWasPaused", False))
+            if not restore_queue_after_pause(window, str(selected["id"]), start_if_idle=False):
+                # After an application restart there is no in-memory queue hold to
+                # release, but preserve the recorded queue preference for the new run.
+                window.queue_paused = window._resume_queue_was_paused
+            window.cancel_event.clear()
+            window.pause_event.clear()
+            selected["state"] = "running"
+            window._resume_store.upsert(selected)
+            window.deiconify()
+            window.lift()
+            try:
+                window.focus_force()
+            except Exception:
+                pass
+            original_set_status(window, "Resuming", "正在从本机保留的下载检查点继续…")
+            original_update_bridge(window, state="resuming", busy=True)
+            start_job(window)
+            return True
         except Exception:
-            pass
-        original_set_status(window, "Resuming", "正在从本机保留的下载检查点继续…")
-        original_update_bridge(window, state="resuming", busy=True)
-        start_job(window)
-        return True
+            # Preparation may fail before start_job even runs (e.g. the
+            # state write or window activation). Keep the original resume
+            # identity and prevent other jobs from stealing the hold.
+            if not media_worker_running(window):
+                window.queue_paused = True
+                window._pause_queue_holder_id = str(selected["id"])
+                selected["state"] = "interrupted"
+                try:
+                    window._resume_store.upsert(selected)
+                except Exception:
+                    pass
+                window._active_resume_job_id = ""
+                window._active_resume_created_at = ""
+                window._resume_last_persist_at = 0.0
+                original_update_bridge(window, busy=False, state="paused", status="Paused")
+            return False
+        finally:
+            window._galaxy_dispatch_reserved = False
 
     def discard_resume_job(window, job_id: str) -> bool:
         wanted = str(job_id or "")
-        if wanted == str(getattr(window, "_active_resume_job_id", "") or "") and bool(getattr(window, "running", False)):
+        if wanted == str(getattr(window, "_active_resume_job_id", "") or "") and media_worker_slot_busy(window):
             return False
         removed = window._resume_store.remove(wanted)
         if removed:

@@ -8,6 +8,7 @@ from typing import Any, Callable
 import bridge as base_bridge
 from batch_bridge import MAX_BATCH_BRIDGE_REQUEST_BYTES, handle_batch_download_request, run_batch_bridge_self_test
 from bridge_submission_policy import StructuredLocalBridge, normalize_submission_result
+from job_queue import _tk_handoff
 
 RESUME_BRIDGE_PROTOCOL_VERSION = 5
 
@@ -60,7 +61,6 @@ class PauseResumeLocalBridge(StructuredLocalBridge):
         if not callable(callback) or self._control_owner is None:
             return False, 501, "RESUME_CONTROL_UNAVAILABLE", "This local engine does not expose pause/resume controls"
 
-        completed = threading.Event()
         result: dict[str, object] = {
             "ok": False,
             "status": 409,
@@ -78,15 +78,14 @@ class PauseResumeLocalBridge(StructuredLocalBridge):
                     code="CONTROL_FAILED",
                     message=f"Local engine control failed: {exc}",
                 )
-            finally:
-                completed.set()
 
-        try:
-            self._control_owner.after(0, invoke)
-        except Exception as exc:  # noqa: BLE001
-            return False, 503, "ENGINE_SHUTTING_DOWN", f"Desktop window is unavailable: {exc}"
-
-        if not completed.wait(timeout=2.0):
+        # Use the same atomic claim/cancel handoff as download admission.
+        # A timed-out callback that has not been claimed by Tk cannot later
+        # pause/resume/discard a different job after the user retries.
+        outcome = _tk_handoff(self._control_owner.after, invoke)
+        if outcome == "failed":
+            return False, 503, "ENGINE_SHUTTING_DOWN", "Desktop window is unavailable"
+        if outcome == "expired":
             return False, 504, "ENGINE_HANDOFF_TIMEOUT", "Timed out while handing the control to the desktop window"
         return (
             bool(result["ok"]),

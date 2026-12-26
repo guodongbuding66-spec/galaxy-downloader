@@ -26,6 +26,15 @@ on:
       - 'scripts/test-native-aria2-history.py'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-aria2-interaction.py'
+      - 'scripts/test-native-media-queue-admission.py'
+      - 'fixtures/media-queue-*'
+      - 'local-engine/job_queue.py'
+      - 'local-engine/job_scheduler.py'
+      - 'local-engine/queue_controls.py'
+      - 'local-engine/pause_resume_policy.py'
+      - 'local-engine/resume_bridge.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/entrypoint.py'
       - 'scripts/test-native-aria2-protocol-labels.py'
       - 'scripts/test-local-qr-transfer.py'
       - '.github/workflows/desktop-transfers.yml'
@@ -55,6 +64,15 @@ on:
       - 'scripts/test-native-aria2-history.py'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-aria2-interaction.py'
+      - 'scripts/test-native-media-queue-admission.py'
+      - 'fixtures/media-queue-*'
+      - 'local-engine/job_queue.py'
+      - 'local-engine/job_scheduler.py'
+      - 'local-engine/queue_controls.py'
+      - 'local-engine/pause_resume_policy.py'
+      - 'local-engine/resume_bridge.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/entrypoint.py'
       - 'scripts/test-native-aria2-protocol-labels.py'
       - 'scripts/test-local-qr-transfer.py'
       - '.github/workflows/desktop-transfers.yml'
@@ -125,6 +143,8 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-history.py --screens "${{ runner.temp }}/galaxy-native-screens/history"
           export GALAXY_LOCAL_BRIDGE_PORT=18190
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-output-safety.py --screens "${{ runner.temp }}/galaxy-native-screens/output-safety"
+          export GALAXY_LOCAL_BRIDGE_PORT=18192
+          xvfb-run -a -s '-screen 0 1600x1050x24' python scripts/test-native-media-queue-admission.py --screens "${{ runner.temp }}/galaxy-native-screens/media-queue"
       - name: Upload native interaction screenshot evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

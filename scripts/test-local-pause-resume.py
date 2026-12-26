@@ -5,6 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,39 @@ class Value:
 class FakeJob:
     source_url: str
     video_quality: str = "best"
+
+
+class ResumeControlAdmissionTests(unittest.TestCase):
+    def test_unclaimed_timed_out_pause_resume_discard_never_executes(self):
+        import job_queue
+        from resume_bridge import PauseResumeLocalBridge
+        class Owner:
+            def __init__(self):
+                self.callbacks = []
+                self.calls = []
+            def status(self):
+                return {"busy": False}
+            def after(self, _delay, callback):
+                self.callbacks.append(callback)
+        for action in ("pause", "resume", "discard"):
+            with self.subTest(action=action):
+                owner = Owner()
+                bridge = PauseResumeLocalBridge(
+                    status_provider=owner.status,
+                    submit_job=lambda _: (True, "OK"),
+                    cancel_job=lambda: None,
+                    open_folder=lambda: None,
+                )
+                callback = lambda: owner.calls.append(action) or True
+                with patch.object(job_queue, "HANDOFF_TIMEOUT_SECONDS", 0):
+                    result = bridge._invoke_owner(callback)
+                self.assertEqual(result[:3], (False, 504, "ENGINE_HANDOFF_TIMEOUT"))
+                self.assertEqual(owner.calls, [])
+                stale = owner.callbacks.pop()
+                owner.after = lambda _delay, fn: fn()
+                self.assertTrue(bridge._invoke_owner(callback)[0])
+                stale()
+                self.assertEqual(owner.calls, [action])
 
 
 class PauseResumeLifecycleTests(unittest.TestCase):
@@ -102,6 +136,8 @@ class PauseResumeLifecycleTests(unittest.TestCase):
             def start_job(self) -> None:
                 if self.job is None or self.running:
                     return
+                if getattr(self, "fail_start", False):
+                    raise RuntimeError("worker setup failed")
                 self.running = True
                 self.cancel_event.clear()
                 self.set_status("Starting", self.job.source_url)
@@ -169,6 +205,38 @@ class PauseResumeLifecycleTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp.cleanup()
+
+    def test_start_failure_does_not_leave_a_ghost_running_record(self) -> None:
+        window = self.engine.EngineWindow(FakeJob("https://media.example.com/video/1"))
+        window.fail_start = True
+        with self.assertRaises(RuntimeError):
+            window.start_job()
+        self.assertFalse(window.running)
+        self.assertEqual(window.get_resume_jobs(), [])
+        self.assertIsNone(window.bridge_status()["activeJobId"])
+
+    def test_failed_explicit_resume_retains_checkpoint_and_queue_hold(self) -> None:
+        window = self.engine.EngineWindow(FakeJob("https://media.example.com/video/2"))
+        window.start_job()
+        active_id = window.bridge_status()["activeJobId"]
+        window.update_progress = 42
+        window.percent_var.set(42)
+        window._update_bridge(progress=42)
+        self.assertTrue(window.pause_active_job())
+        window._run_job()
+        window.fail_start = True
+        self.assertFalse(window.resume_job(active_id))
+        self.assertTrue(window.queue_paused)
+        self.assertIsNone(window.bridge_status()["activeJobId"])
+        self.assertFalse(window.bridge_status()["busy"])
+        self.assertTrue(window.bridge_status()["canResume"])
+        self.assertEqual([r["id"] for r in window.get_resume_jobs()], [active_id])
+        self.assertEqual(window.get_resume_jobs()[0]["state"], "interrupted")
+        window.fail_start = False
+        self.assertTrue(window.resume_job(active_id))
+        self.assertEqual(window.bridge_status()["activeJobId"], active_id)
+        window._run_job()
+        self.assertEqual(window.get_resume_jobs(), [])
 
     def test_pause_persists_progress_and_resume_reuses_same_job_id(self) -> None:
         window = self.engine.EngineWindow(FakeJob("https://media.example.com/video/123", "1080"))

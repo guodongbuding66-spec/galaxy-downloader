@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from job_scheduler import media_worker_slot_busy
+
 
 def install_queue_controls(engine_module):
     """Add pause-after-current, reordering and bulk edits to the waiting queue.
@@ -18,12 +20,12 @@ def install_queue_controls(engine_module):
 
     def bridge_status(window) -> dict[str, Any]:
         payload = original_bridge_status(window)
-        payload["queuePaused"] = bool(getattr(window, "queue_paused", False))
+        payload.setdefault("queuePaused", bool(getattr(window, "queue_paused", False)))
         return payload
 
     def set_queue_paused(window, paused: bool) -> bool:
         window.queue_paused = bool(paused)
-        if not window.queue_paused and not bool(getattr(window, "running", False)):
+        if not window.queue_paused and not media_worker_slot_busy(window):
             original_start_next(window)
         return window.queue_paused
 
