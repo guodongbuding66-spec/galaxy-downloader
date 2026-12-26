@@ -43,11 +43,18 @@ const serwist = new Serwist({
   ],
 });
 
-// Let the browser handle Google Ads and Analytics scripts directly.
+// Let the browser load worker entry points directly. The static assets
+// must carry the current document's COEP policy; a precached response from
+// before the header repair cannot start a worker in an isolated page.
+// Leave Google Ads and Analytics scripts to the browser as well.
 const handleBypassFetch: EventListener = (event) => {
   const fetchEvent = event as ServiceWorkerFetchEvent;
   const url = new URL(fetchEvent.request.url);
-  if (SW_BYPASS_HOSTS.has(url.hostname)) {
+  const sameOriginWorker = url.origin === self.location.origin
+    && (fetchEvent.request.destination === "worker"
+      || fetchEvent.request.destination === "sharedworker"
+      || /^\/assets\/[^/]*worker[^/]*\.js$/.test(url.pathname));
+  if (sameOriginWorker || SW_BYPASS_HOSTS.has(url.hostname)) {
     fetchEvent.stopImmediatePropagation();
   }
 };

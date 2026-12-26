@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { terminateFFmpeg, type FFmpegStage, type ProgressInfo } from '@/lib/ffmpeg';
+import type { FFmpegStage, ProgressInfo } from '@/lib/ffmpeg';
 import { sanitizeFilename } from '@/lib/utils';
 
 export type FFmpegStatus =
@@ -103,7 +103,6 @@ export function useFFmpeg(): UseFFmpegReturn {
 
   const cancel = useCallback(() => {
     invalidateActiveTask();
-    terminateFFmpeg();
 
     clearViewState();
   }, [clearViewState, invalidateActiveTask]);
@@ -116,7 +115,6 @@ export function useFFmpeg(): UseFFmpegReturn {
   useEffect(() => () => {
     invalidateActiveTask();
     clearCompletionTimer();
-    terminateFFmpeg();
   }, [clearCompletionTimer, invalidateActiveTask]);
 
   const extractAudio = useCallback(async (videoUrl: string, title: string) => {

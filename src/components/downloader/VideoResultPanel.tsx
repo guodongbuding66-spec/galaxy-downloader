@@ -4,7 +4,7 @@ import type { AudioExtractTask } from '@/components/audio-tool/types';
 import { DeferredHlsDownloadDialog } from '@/components/deferred-hls-download-dialog';
 import type { HlsDownloadDialogRequest } from '@/components/hls-download-dialog';
 import { Button } from '@/components/ui/button';
-import { HlsVideoPlayer } from '@/components/hls-video-player';
+import { PreviewVideo } from '@/components/preview-video';
 import { useDictionary } from '@/i18n/client';
 import { toast } from '@/lib/deferred-toast';
 import { isHlsPlaylistUrl } from '@/lib/hls-playback';
@@ -291,26 +291,13 @@ export function VideoResultPanel({
                     preload="metadata"
                     className="w-full"
                 />
-            ) : hlsPlaybackUrl ? (
-                <HlsVideoPlayer
-                    key={playerUrl}
-                    src={playerUrl}
-                    autoPlay={playerPreview.autoplay}
-                    muted={playerPreview.origin === 'share' && playerPreview.autoplay}
-                    playsInline
-                    preload="metadata"
-                    poster={coverSrc || undefined}
-                    className="min-h-[220px] max-h-[72vh] w-full bg-black sm:min-h-[260px] lg:max-h-[calc(100vh-7rem)]"
-                />
             ) : (
-                <video
-                    key={playerUrl}
+                <PreviewVideo
+                    key={`${playerUrl}:${activePreview?.attempt ?? 0}`}
                     src={playerUrl}
-                    controls
+                    hls={Boolean(hlsPlaybackUrl)}
                     autoPlay={playerPreview.autoplay}
                     muted={playerPreview.origin === 'share' && playerPreview.autoplay}
-                    playsInline
-                    preload="metadata"
                     poster={coverSrc || undefined}
                     className="min-h-[220px] max-h-[72vh] w-full bg-black sm:min-h-[260px] lg:max-h-[calc(100vh-7rem)]"
                 />
@@ -375,8 +362,8 @@ export function VideoResultPanel({
             />
 
             <div className="space-y-2 p-2 sm:p-2.5">
-                <DocumentTextActions key={result.url} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} textScope={result.textScope} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
-                <SubtitleExportPanel key={effectiveResult.url + String(previewItem || "")} tracks={effectiveResult.subtitles} title={effectiveResult.title} />
+                <DocumentTextActions key={`text:${result.url}`} title={result.title} text={result.textContent || result.desc} markdown={result.markdownContent} textScope={result.textScope} author={result.author} publishedAt={result.publishedAt} sourceUrl={result.url} />
+                <SubtitleExportPanel key={`subtitles:${effectiveResult.url}:${previewItem ?? ''}`} tracks={effectiveResult.subtitles} title={effectiveResult.title} />
                 {isImageNote ? (
                     <ImageNoteGrid images={displayImages} downloadImages={downloadImages} title={displayTitle} />
                 ) : (

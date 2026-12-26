@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { Check, Loader2, PackageCheck, X } from 'lucide-react';
 
@@ -29,6 +29,7 @@ import {
     type FinalMediaStage,
 } from '@/lib/final-media-export';
 import type { SubtitleTrack, UnifiedParseResult, VideoQualityOption } from '@/lib/types';
+import { EngineStartupError } from '@/lib/ffmpeg';
 import { formatBytes, sanitizeFilename } from '@/lib/utils';
 
 import { LocalEngineDownloadCard } from './LocalEngineDownloadCard';
@@ -54,6 +55,7 @@ type Copy = {
     failed: string;
     fallback: string;
     finalOnly: string;
+    engineFailure: string;
     stages: Record<FinalMediaStage, string>;
 };
 
@@ -76,6 +78,7 @@ const COPY: Record<string, Copy> = {
         failed: '生成最终视频失败',
         fallback: '所选媒体流不可用，已自动切换到解析结果中的可用流。',
         finalOnly: '只保存最终成品。',
+        engineFailure: '浏览器合成引擎未能启动。请重试，或使用本机引擎。',
         stages: {
             resolving: '解析媒体流',
             'downloading-video': '获取视频轨',
@@ -90,22 +93,27 @@ const COPY: Record<string, Copy> = {
     },
     'zh-tw': {
         title: '下載設定', intro: '預設使用最佳畫質和最佳音訊。', videoQuality: '畫質', audioQuality: '音質', best: '最佳可用', includeAudio: '合併音訊', includeSubtitle: '內嵌字幕', subtitleTrack: '字幕軌道', noSubtitle: '無可用字幕', includeCover: '內嵌封面', coverUnavailable: '無可用封面', browserAction: '瀏覽器備用下載', cancel: '取消處理', completed: '最終影片已產生', failed: '產生最終影片失敗', fallback: '所選媒體流不可用，已切換到可用串流。', finalOnly: '只保存最終成品。',
+        engineFailure: '瀏覽器合成引擎未能啟動。請重試，或使用本機引擎。',
         stages: { resolving: '解析媒體', 'downloading-video': '取得影片', 'downloading-audio': '取得音訊', 'downloading-subtitle': '取得字幕', 'downloading-cover': '取得封面', 'loading-ffmpeg': '啟動引擎', assembling: '封裝影片', saving: '儲存檔案', completed: '完成' },
     },
     en: {
         title: 'Download settings', intro: 'Best video and best audio are selected by default.', videoQuality: 'Video quality', audioQuality: 'Audio quality', best: 'Best available', includeAudio: 'Merge audio', includeSubtitle: 'Embed subtitles', subtitleTrack: 'Subtitle track', noSubtitle: 'No subtitles', includeCover: 'Embed cover', coverUnavailable: 'No cover', browserAction: 'Browser fallback', cancel: 'Cancel', completed: 'Finished video created', failed: 'Failed to build video', fallback: 'The selected stream was unavailable; an available parsed stream was used instead.', finalOnly: 'Only the finished file is saved.',
+        engineFailure: 'The browser media engine could not start. Retry or use the local engine.',
         stages: { resolving: 'Resolving media', 'downloading-video': 'Fetching video', 'downloading-audio': 'Fetching audio', 'downloading-subtitle': 'Fetching subtitles', 'downloading-cover': 'Fetching cover', 'loading-ffmpeg': 'Starting engine', assembling: 'Muxing final video', saving: 'Saving file', completed: 'Completed' },
     },
     ja: {
         title: 'ダウンロード設定', intro: '既定では最高画質と最高音質を選択します。', videoQuality: '画質', audioQuality: '音質', best: '最高品質', includeAudio: '音声を結合', includeSubtitle: '字幕を埋め込む', subtitleTrack: '字幕', noSubtitle: '字幕なし', includeCover: 'カバーを埋め込む', coverUnavailable: 'カバーなし', browserAction: 'ブラウザー予備保存', cancel: 'キャンセル', completed: '完成動画を生成しました', failed: '動画生成に失敗しました', fallback: '選択したストリームが使えないため利用可能なストリームへ切り替えました。', finalOnly: '完成ファイルだけを保存します。',
+        engineFailure: 'ブラウザーの合成エンジンを起動できませんでした。再試行するか、ローカルエンジンを使用してください。',
         stages: { resolving: '解析中', 'downloading-video': '動画を取得', 'downloading-audio': '音声を取得', 'downloading-subtitle': '字幕を取得', 'downloading-cover': 'カバーを取得', 'loading-ffmpeg': 'エンジン起動', assembling: '動画を生成', saving: '保存中', completed: '完了' },
     },
     es: {
         title: 'Ajustes de descarga', intro: 'Se seleccionan el mejor vídeo y audio de forma predeterminada.', videoQuality: 'Calidad de vídeo', audioQuality: 'Calidad de audio', best: 'Mejor disponible', includeAudio: 'Combinar audio', includeSubtitle: 'Integrar subtítulos', subtitleTrack: 'Subtítulos', noSubtitle: 'Sin subtítulos', includeCover: 'Integrar portada', coverUnavailable: 'Sin portada', browserAction: 'Descarga alternativa', cancel: 'Cancelar', completed: 'Vídeo final creado', failed: 'No se pudo crear el vídeo', fallback: 'El flujo seleccionado no estaba disponible; se usó otro disponible.', finalOnly: 'Solo se guarda el archivo final.',
+        engineFailure: 'No se pudo iniciar el motor del navegador. Reintenta o usa el motor local.',
         stages: { resolving: 'Resolviendo', 'downloading-video': 'Obteniendo vídeo', 'downloading-audio': 'Obteniendo audio', 'downloading-subtitle': 'Obteniendo subtítulos', 'downloading-cover': 'Obteniendo portada', 'loading-ffmpeg': 'Iniciando motor', assembling: 'Creando vídeo', saving: 'Guardando', completed: 'Completado' },
     },
     ru: {
         title: 'Настройки загрузки', intro: 'По умолчанию выбираются лучшее видео и лучший звук.', videoQuality: 'Качество видео', audioQuality: 'Качество аудио', best: 'Лучшее доступное', includeAudio: 'Объединить аудио', includeSubtitle: 'Встроить субтитры', subtitleTrack: 'Субтитры', noSubtitle: 'Нет субтитров', includeCover: 'Встроить обложку', coverUnavailable: 'Нет обложки', browserAction: 'Резервная загрузка', cancel: 'Отмена', completed: 'Итоговое видео создано', failed: 'Не удалось создать видео', fallback: 'Выбранный поток недоступен; использован доступный поток.', finalOnly: 'Сохраняется только итоговый файл.',
+        engineFailure: 'Не удалось запустить обработку в браузере. Повторите попытку или используйте локальный движок.',
         stages: { resolving: 'Разбор', 'downloading-video': 'Загрузка видео', 'downloading-audio': 'Загрузка аудио', 'downloading-subtitle': 'Загрузка субтитров', 'downloading-cover': 'Загрузка обложки', 'loading-ffmpeg': 'Запуск движка', assembling: 'Сборка видео', saving: 'Сохранение', completed: 'Готово' },
     },
 };
@@ -220,8 +228,14 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
     const [subtitleId, setSubtitleId] = useState(firstSubtitleKey);
     const [includeCover, setIncludeCover] = useState(false);
     const [progress, setProgress] = useState<FinalMediaProgress | null>(null);
+    const [failure, setFailure] = useState('');
     const [running, setRunning] = useState(false);
     const abortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => () => {
+        abortRef.current?.abort();
+        abortRef.current = null;
+    }, []);
 
     const selectedQuality = qualityOptions.find((option) => option.quality === videoQuality) || qualityOptions[0];
     const effectiveVideoQuality = videoQuality === 'best' && parserBest ? parserBest : selectedQuality;
@@ -236,7 +250,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
 
     if (!sourceUrl || !canComposeVideo) return null;
 
-    const resolveVideoUrl = async (): Promise<{ url: string; usedFallback: boolean }> => {
+    const resolveVideoUrl = async (signal: AbortSignal): Promise<{ url: string; usedFallback: boolean }> => {
         if (effectiveVideoQuality?.downloadUrl) return { url: effectiveVideoQuality.downloadUrl, usedFallback: false };
         try {
             const requestUrl = buildSourceMediaDownloadUrl({
@@ -245,8 +259,9 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 quality: effectiveVideoQuality?.quality || 'best',
                 formatId: effectiveVideoQuality?.formatId,
             });
-            return { url: await resolveSourceMediaDownloadUrl(requestUrl), usedFallback: false };
+            return { url: await resolveSourceMediaDownloadUrl(requestUrl, signal), usedFallback: false };
         } catch (error) {
+            signal.throwIfAborted();
             if (capabilities.videoUrl) {
                 console.warn('Falling back to parsed video URL:', error);
                 return { url: capabilities.videoUrl, usedFallback: true };
@@ -255,12 +270,13 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
         }
     };
 
-    const resolveAudioUrl = async (): Promise<{ url: string | null; usedFallback: boolean }> => {
+    const resolveAudioUrl = async (signal: AbortSignal): Promise<{ url: string | null; usedFallback: boolean }> => {
         if (!includeAudio) return { url: null, usedFallback: false };
         try {
             const requestUrl = buildSourceMediaDownloadUrl({ sourceUrl, type: 'audio', quality: audioQuality });
-            return { url: await resolveSourceMediaDownloadUrl(requestUrl), usedFallback: false };
+            return { url: await resolveSourceMediaDownloadUrl(requestUrl, signal), usedFallback: false };
         } catch (error) {
+            signal.throwIfAborted();
             if (capabilities.audioUrl) {
                 console.warn('Falling back to parsed audio URL:', error);
                 return { url: capabilities.audioUrl, usedFallback: true };
@@ -271,14 +287,16 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
     };
 
     const startFinalExport = async () => {
-        if (running) return;
+        if (abortRef.current) return;
         const controller = new AbortController();
         abortRef.current = controller;
         setRunning(true);
+        setFailure('');
         setProgress({ stage: 'resolving', progress: 1 });
 
         try {
-            const [video, audio] = await Promise.all([resolveVideoUrl(), resolveAudioUrl()]);
+            const [video, audio] = await Promise.all([resolveVideoUrl(controller.signal), resolveAudioUrl(controller.signal)]);
+            controller.signal.throwIfAborted();
             if (video.usedFallback || audio.usedFallback) toast.message(copy.fallback);
             await createFinalMediaFile({
                 title: sanitizeFilename(result.title || 'media'),
@@ -290,16 +308,20 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 coverUrl: includeCover ? capabilities.cover || null : null,
                 sourceUrl,
                 signal: controller.signal,
-                onProgress: setProgress,
+                onProgress: (next) => { if (abortRef.current === controller) setProgress(next); },
             });
-            toast.success(copy.completed);
+            if (abortRef.current === controller) toast.success(copy.completed);
         } catch (error) {
-            if (error instanceof DOMException && error.name === 'AbortError') return;
+            if (abortRef.current !== controller || controller.signal.aborted) return;
+            setProgress(null);
+            setFailure(error instanceof EngineStartupError ? copy.engineFailure : copy.failed);
             console.error('Final media export failed:', error);
             toast.error(copy.failed, { description: error instanceof Error ? error.message : String(error) });
         } finally {
-            abortRef.current = null;
-            setRunning(false);
+            if (abortRef.current === controller) {
+                abortRef.current = null;
+                setRunning(false);
+            }
         }
     };
 
@@ -385,6 +407,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
 
             <LocalEngineDownloadCard result={result} plan={localEnginePlan} disabled={running} />
 
+            {failure ? <p role="alert" className="border-t pt-3 text-xs text-destructive">{failure}</p> : null}
             {progress ? (
                 <div className="space-y-2 border-t pt-3" role="status" aria-live="polite">
                     <div className="flex items-center justify-between gap-3 text-xs">
@@ -392,9 +415,9 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                             {running ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                             <span className="truncate">{copy.stages[progress.stage]}</span>
                         </span>
-                        <span className="tabular-nums text-muted-foreground">{Math.round(progress.progress)}%</span>
+                        <span className="tabular-nums text-muted-foreground">{progress.stage === 'loading-ffmpeg' ? (progress.loaded ? formatBytes(progress.loaded) : null) : Math.round(progress.progress) + '%'}</span>
                     </div>
-                    <Progress value={progress.progress} className="h-1" />
+                    {progress.stage !== 'loading-ffmpeg' ? <Progress value={progress.progress} className="h-1" /> : null}
                     {progress.loaded && progress.total ? <div className="text-[10px] tabular-nums text-muted-foreground">{formatBytes(progress.loaded)} / {formatBytes(progress.total)}</div> : null}
                 </div>
             ) : null}

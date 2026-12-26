@@ -213,14 +213,16 @@ function sourceAwareRequestCandidates(requestUrl: string): string[] {
     }
 }
 
-async function resolveSingleSourceMediaDownloadUrl(requestUrl: string): Promise<string> {
+async function resolveSingleSourceMediaDownloadUrl(requestUrl: string, signal?: AbortSignal): Promise<string> {
     let headResponse: Response | null = null;
     try {
         headResponse = await fetch(requestUrl, {
             method: 'HEAD',
             cache: 'no-store',
+            signal,
         });
     } catch {
+        signal?.throwIfAborted();
         // Legacy endpoints may not support HEAD. Fall through to GET.
     }
 
@@ -247,6 +249,7 @@ async function resolveSingleSourceMediaDownloadUrl(requestUrl: string): Promise<
     const response = await fetch(requestUrl, {
         method: 'GET',
         cache: 'no-store',
+            signal,
     });
 
     if (responseLooksJson(response)) {
@@ -277,12 +280,13 @@ async function resolveSingleSourceMediaDownloadUrl(requestUrl: string): Promise<
  * requests automatically retry the optional first-party Container backend with
  * the exact same source/quality parameters when the primary endpoint fails.
  */
-export async function resolveSourceMediaDownloadUrl(requestUrl: string): Promise<string> {
+export async function resolveSourceMediaDownloadUrl(requestUrl: string, signal?: AbortSignal): Promise<string> {
     let lastError: unknown = null;
     for (const candidate of sourceAwareRequestCandidates(requestUrl)) {
         try {
-            return await resolveSingleSourceMediaDownloadUrl(candidate);
+            return await resolveSingleSourceMediaDownloadUrl(candidate, signal);
         } catch (error) {
+            signal?.throwIfAborted();
             lastError = error;
         }
     }

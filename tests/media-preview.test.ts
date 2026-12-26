@@ -193,3 +193,29 @@ it('resolves an explicitly shared item and never falls back to another media typ
     })).toBeNull()
 })
 })
+describe('play a returned media stream instead of rebuilding a final download job', () => {
+    const source = 'https://post.example.org/watch/1'
+    const job = 'https://media.example.org/api/download?url=one&type=video'
+    const direct = 'https://cdn.example.org/preview.mp4?token=abc'
+    const result = {
+        url: source, platform: 'web', title: 'Synthetic clip', videoAudioMode: 'muxed' as const,
+        downloadVideoUrl: job, originDownloadVideoUrl: direct, downloadAudioUrl: null,
+        originDownloadAudioUrl: null,
+    }
+    it('keeps the exact parsed stream on both result and shared players', () => {
+        expect(buildMediaPreviewUrl(buildPrimaryResultPreview(result)!)).toBe(direct)
+        expect(buildMediaPreviewUrl(buildResultPreviewForSelection(result, { mediaType: 'video' })!)).toBe(direct)
+    })
+    it('keeps a first-party media route ahead of the origin', () => {
+        expect(buildMediaPreviewUrl(buildPrimaryResultPreview({ ...result, downloadVideoUrl: '/api/proxy-media?file=a' })!)).toBe('/api/proxy-media?file=a')
+    })
+    it.each([source, 'https://cdn.example.org/chunk.m4s', 'https://cdn.example.org/show.mpd',
+        'http://127.0.0.1/video.mp4', 'https://jane:pass@cdn.example.org/a.mp4', 'javascript:alert(1)'])(
+        'does not promote a non-playable or unsafe alternate: %s', (original) => {
+            expect(buildPrimaryResultPreview({ ...result, originDownloadVideoUrl: original })?.directUrl).toBe(job)
+        })
+    it('uses the selected embedded stream, never the outer result', () => {
+        const item = { id: 'two', title: 'Part two', downloadVideoUrl: job, originDownloadVideoUrl: direct+'2' }
+        expect(buildResultPreviewForSelection({ ...result, videos: [item] }, {item:'two', mediaType:'video'})?.directUrl).toBe(direct+'2')
+    })
+})

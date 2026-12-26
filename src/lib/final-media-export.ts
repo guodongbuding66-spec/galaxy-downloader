@@ -1,6 +1,6 @@
 import pRetry from 'p-retry';
 
-import { downloadBlob, getFFmpeg } from '@/lib/ffmpeg';
+import { downloadBlob, withFFmpeg, checkFFmpegExit } from '@/lib/ffmpeg';
 import {
   buildRangeHeader,
   decryptAes128Cbc,
@@ -585,55 +585,57 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
     : null;
 
   input.onProgress?.({ stage: 'loading-ffmpeg', progress: 64 });
-  const ffmpeg = await getFFmpeg();
-  if (input.signal?.aborted) throw new DOMException('Export aborted', 'AbortError');
-
-  const videoName = fsFilename('final-video', video.file, 'mp4');
-  const audioName = audio ? fsFilename('final-audio', audio.file, 'm4a') : null;
-  const subtitleName = subtitle ? fsFilename('final-subtitle', subtitle.file, input.subtitleFormat || 'vtt') : null;
-  const coverName = cover ? fsFilename('final-cover', cover.file, 'jpg') : null;
-  const outputName = 'final-output.mp4';
-  const tempFiles = [videoName, audioName, subtitleName, coverName, outputName].filter(Boolean) as string[];
-
-  await ffmpeg.writeFile(videoName, await toBytes(video.file), { signal: input.signal });
-  if (audio && audioName) await ffmpeg.writeFile(audioName, await toBytes(audio.file), { signal: input.signal });
-  if (subtitle && subtitleName) await ffmpeg.writeFile(subtitleName, await toBytes(subtitle.file), { signal: input.signal });
-  if (cover && coverName) await ffmpeg.writeFile(coverName, await toBytes(cover.file), { signal: input.signal });
-
-  const handleProgress = ({ progress }: { progress: number }) => {
-    input.onProgress?.({
-      stage: 'assembling',
-      progress: 66 + Math.round(Math.max(0, Math.min(1, progress)) * 30),
-    });
-  };
-  ffmpeg.on('progress', handleProgress);
-
-  try {
+  await withFFmpeg(input.signal, async (ffmpeg) => {
     input.onProgress?.({ stage: 'assembling', progress: 66 });
-    const selectedAudioFile = audio?.file || video.file;
-    const audioCodec: 'copy' | 'aac' = shouldStreamCopyAudio(selectedAudioFile) ? 'copy' : 'aac';
-    await ffmpeg.exec(buildFinalMediaFfmpegArgs({
-      videoInput: videoName,
-      audioInput: audioName,
-      subtitleInput: subtitleName,
-      coverInput: coverName,
-      subtitleLanguage: input.subtitleLanguage,
-      title: input.title,
-      sourceUrl: input.sourceUrl,
-      audioCodec,
-      audioBitrate: '320k',
-      output: outputName,
-    }), undefined, { signal: input.signal });
+    if (input.signal?.aborted) throw new DOMException('Export aborted', 'AbortError');
 
-    input.onProgress?.({ stage: 'saving', progress: 97 });
-    const outputData = await ffmpeg.readFile(outputName, undefined, { signal: input.signal });
-    if (typeof outputData === 'string') throw new Error('Unexpected FFmpeg output');
-    const buffer = new ArrayBuffer(outputData.byteLength);
-    new Uint8Array(buffer).set(outputData);
-    downloadBlob(new Blob([buffer], { type: 'video/mp4' }), `${safeTitle}.mp4`);
-    input.onProgress?.({ stage: 'completed', progress: 100 });
-  } finally {
-    ffmpeg.off('progress', handleProgress);
-    await Promise.all(tempFiles.map((name) => ffmpeg.deleteFile(name).catch(() => undefined)));
-  }
+    const videoName = fsFilename('final-video', video.file, 'mp4');
+    const audioName = audio ? fsFilename('final-audio', audio.file, 'm4a') : null;
+    const subtitleName = subtitle ? fsFilename('final-subtitle', subtitle.file, input.subtitleFormat || 'vtt') : null;
+    const coverName = cover ? fsFilename('final-cover', cover.file, 'jpg') : null;
+    const outputName = 'final-output.mp4';
+    const tempFiles = [videoName, audioName, subtitleName, coverName, outputName].filter(Boolean) as string[];
+
+    await ffmpeg.writeFile(videoName, await toBytes(video.file), { signal: input.signal });
+    if (audio && audioName) await ffmpeg.writeFile(audioName, await toBytes(audio.file), { signal: input.signal });
+    if (subtitle && subtitleName) await ffmpeg.writeFile(subtitleName, await toBytes(subtitle.file), { signal: input.signal });
+    if (cover && coverName) await ffmpeg.writeFile(coverName, await toBytes(cover.file), { signal: input.signal });
+
+    const handleProgress = ({ progress }: { progress: number }) => {
+      input.onProgress?.({
+        stage: 'assembling',
+        progress: 66 + Math.round(Math.max(0, Math.min(1, progress)) * 30),
+      });
+    };
+    ffmpeg.on('progress', handleProgress);
+
+    try {
+      const selectedAudioFile = audio?.file || video.file;
+      const audioCodec: 'copy' | 'aac' = shouldStreamCopyAudio(selectedAudioFile) ? 'copy' : 'aac';
+      checkFFmpegExit(await ffmpeg.exec(buildFinalMediaFfmpegArgs({
+        videoInput: videoName,
+        audioInput: audioName,
+        subtitleInput: subtitleName,
+        coverInput: coverName,
+        subtitleLanguage: input.subtitleLanguage,
+        title: input.title,
+        sourceUrl: input.sourceUrl,
+        audioCodec,
+        audioBitrate: '320k',
+        output: outputName,
+      }), undefined, { signal: input.signal }));
+
+      input.onProgress?.({ stage: 'saving', progress: 97 });
+      const outputData = await ffmpeg.readFile(outputName, undefined, { signal: input.signal });
+      if (typeof outputData === 'string' || !outputData.byteLength) throw new Error('Unexpected FFmpeg output');
+      const buffer = new ArrayBuffer(outputData.byteLength);
+      new Uint8Array(buffer).set(outputData);
+      input.signal?.throwIfAborted();
+      downloadBlob(new Blob([buffer], { type: 'video/mp4' }), `${safeTitle}.mp4`);
+      input.onProgress?.({ stage: 'completed', progress: 100 });
+    } finally {
+      ffmpeg.off('progress', handleProgress);
+      await Promise.all(tempFiles.map((name) => ffmpeg.deleteFile(name).catch(() => undefined)));
+    }
+  }, (loaded) => input.onProgress?.({stage:'loading-ffmpeg', progress:64, loaded}));
 }

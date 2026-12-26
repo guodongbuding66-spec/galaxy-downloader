@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Loader2, ExternalLink } from 'lucide-react'
-import { HlsVideoPlayer } from '@/components/hls-video-player'
+import { PreviewVideo } from '@/components/preview-video'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { PlatformBadge } from '@/components/platform-badge'
@@ -99,10 +99,12 @@ export function PlayPageClient() {
           })
         : null, [autoplay, requestedItem, requestedMediaType, visibleParseResult])
     const hlsPlaybackUrl = useMemo(() => {
-        if (selectedPreview?.mediaType !== 'video' || selectedPreview.item) {
+        if (selectedPreview?.mediaType !== 'video') {
             return null
         }
 
+        if (isHlsPlaylistUrl(selectedPreview.directUrl)) return selectedPreview.directUrl
+        if (selectedPreview.item) return null
         const originPlaylistUrl = visibleParseResult?.originDownloadVideoUrl?.trim()
         const workerPlaylistUrl = visibleParseResult?.downloadVideoUrl?.trim()
         const isHlsVideo = visibleParseResult?.mediaActions?.video === 'browser-hls-download'
@@ -148,22 +150,13 @@ export function PlayPageClient() {
                                 preload="metadata"
                                 className="block w-full"
                             />
-                        ) : hlsPlaybackUrl ? (
-                            <HlsVideoPlayer
-                                src={playbackUrl}
-                                controls
-                                autoPlay={autoplay}
-                                playsInline
-                                preload="metadata"
-                                className="block w-full min-h-[320px] max-h-[74dvh] md:max-h-[72vh] lg:max-h-[68vh] bg-black"
-                            />
                         ) : (
-                            <video
+                            <PreviewVideo
+                                key={playbackUrl}
                                 src={playbackUrl}
-                                controls
+                                hls={Boolean(hlsPlaybackUrl)}
                                 autoPlay={autoplay}
-                                playsInline
-                                preload="metadata"
+                                muted={autoplay}
                                 className="block w-full min-h-[320px] max-h-[74dvh] md:max-h-[72vh] lg:max-h-[68vh] bg-black"
                             />
                         )
