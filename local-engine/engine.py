@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
@@ -23,8 +23,10 @@ from external_ytdlp import (
     download_with_external_ytdlp,
     external_ytdlp_path,
 )
+from native_media_output import MediaOutputSession, current_session, use_session, MediaOutputError
 from wechat_channels import WeChatChannelsError, download_wechat_channels, is_wechat_channels_url
 
+_galaxy_native_media_output_guard = True
 APP_NAME = "Galaxy Local Engine"
 PROTOCOL = "galaxy-downloader"
 SUPPORTED_BROWSERS = {"none", "edge", "chrome", "firefox", "brave", "chromium", "opera", "vivaldi"}
@@ -367,6 +369,8 @@ class EngineWindow(tk.Tk):
         self._output_receipts: list[dict[str, Any]] = []
         self._expected_playlist_count: int | None = None
         self._archive_hit = False
+        self._media_recovery_dir: Path | None = None
+        self._media_recovery_identity: tuple[int, int] | None = None
         self.running = False
         self._galaxy_worker_in_flight = False
         self._galaxy_dispatch_reserved = bool(job)
@@ -783,6 +787,8 @@ class EngineWindow(tk.Tk):
         self._output_receipts.clear()
         self._expected_playlist_count = None
         self._archive_hit = False
+        self._media_recovery_dir = None
+        self._media_recovery_identity = None
         button = getattr(self, "_open_file_button", None)
         if button is not None:
             button.state(["disabled"])
@@ -894,9 +900,12 @@ class EngineWindow(tk.Tk):
     def _run_wechat_channels_job(self) -> bool:
         assert self.job is not None
         self.set_status("Preparing media", "Resolving WeChat Channels with your local browser login")
+        session = current_session()
+        if session is None:
+            raise MediaOutputError("没有本任务独立暂存目录。")
         final_path = download_wechat_channels(
             self.job.source_url,
-            default_download_dir(),
+            session.wechat_directory(),
             self.job.browser,
             cancelled=self.cancel_event.is_set,
             on_progress=self.wechat_progress_hook,
@@ -955,6 +964,8 @@ class EngineWindow(tk.Tk):
             "filepath": Path(value),
             "playlist_index": self._positive_index(receipt.get("playlist_index")),
             "playlist_count": self._positive_index(receipt.get("playlist_count")),
+            "id": receipt.get("id"),
+            "extractor_key": receipt.get("extractor_key"),
         })
 
     def _finish_job(self, detail: str | None = None) -> None:
@@ -963,16 +974,37 @@ class EngineWindow(tk.Tk):
         assert self.job is not None
         # Validate after all postprocessors and the backend have returned.
         # Never delete or alter a previously existing or partial output.
+        session = current_session()
+        if session is None:
+            raise MediaOutputError("没有本任务独立暂存目录，不能确认成品。")
         verified: dict[Path, set[int]] = {}
         declared_counts: set[int] = set()
-        download_root = default_download_dir().resolve()
-        for receipt in self._output_receipts:
+        # The extractor can only return paths in its private stage. The
+        # publisher validates identity and uses atomic no-replace operations.
+        # Never rescan the real download folder or recreate a replaced root.
+        download_root = session.root
+        published_receipts = session.publish_receipts(self._output_receipts)
+        with self._state_lock:
+            expected_sidecars = set(self._bridge_snapshot.get("bilibiliDanmakuSavedFormats") or [])
+        if expected_sidecars:
+            actual_sidecars = expected_sidecars & session.published_auxiliary_formats
+            if actual_sidecars != expected_sidecars or session.auxiliary_conflict:
+                self._update_bridge(
+                    bilibiliDanmakuStatus="partial" if actual_sidecars else "failed",
+                    bilibiliDanmakuWarning="部分弹幕辅助文件未安全发布；不会覆盖已有文件，暂存仍保留。",
+                    bilibiliDanmakuSavedFormats=sorted(actual_sidecars),
+                )
+        if self.cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user")
+        for receipt in published_receipts:
             try:
                 path = receipt["filepath"].resolve(strict=True)
                 path.relative_to(download_root)
+                session.verify_published(path)
                 if not path.is_file() or path.stat().st_size <= 0:
                     continue
-            except (OSError, RuntimeError, ValueError):
+            except (OSError, RuntimeError, ValueError) as exc:
+                session.conflicts.append("最终成品未通过再次身份核验：" + str(exc)[:160])
                 continue
             indexes = verified.setdefault(path, set())
             index = receipt["playlist_index"]
@@ -1031,45 +1063,71 @@ class EngineWindow(tk.Tk):
                 message += missing + "。已保留成品，未自动重新下载。"
                 if archive_enabled:
                     message += " 部分项目可能已按归档跳过。"
+        if session.conflicts:
+            # Even if every primary was published, a requested sidecar
+            # conflict cannot be silently marked fully complete.
+            outcome = "partial" if count else "no-output"
+            title = "Partial output" if count else "No output produced"
+            message = (f"已确认 {count} 个成品；" if count else "未确认任何最终文件；")
+            message += "输出冲突，未覆盖原文件。新成品/暂存已保留，可通过打开目录查看。"
+            message += " " + session.conflicts[0]
+        if session.reused_count:
+            message += f" 已核对并复用 {session.reused_count} 个本机以前的成品；未确认远端是否更新。"
+        if session.warnings:
+            message += " " + session.warnings[0]
         changes: dict[str, Any] = {"outputOutcome": outcome, "verifiedOutputCount": count,
-                                  "verifiedItemCount": verified_items, "expectedItemCount": expected}
+                                  "verifiedItemCount": verified_items, "expectedItemCount": expected,
+                                  "reusedOutputCount": session.reused_count}
         if outcome != "complete":
             # The last track's 99% is not a collection completion estimate.
             # Show only an explicitly verified fraction, or unknown/zero.
             progress = min(99.0, verified_items * 100 / expected) if expected else 0.0
             changes["progress"] = progress
             self.ui(self.percent_var.set, progress)
+        if self.cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user")
         self._update_bridge(**changes)
         self.set_status(title, message)
 
     def _run_job(self) -> None:
         assert self.job is not None
+        session = None
         try:
-            if is_wechat_channels_url(self.job.source_url):
-                self._run_wechat_channels_job()
-                self._finish_job("The finished WeChat Channels MP4 is saved in the portable downloads folder")
-                return
+            from runtime_storage import state_dir
+            # Include resolved profile fields/format choices from the final
+            # immutable native Job, not only the public profile ID.
+            payload = dict(job_to_payload(self.job))
+            payload.update(asdict(self.job))
+            session = MediaOutputSession(default_download_dir(),
+                                         state_dir(sys.modules[__name__]), payload,
+                                         VERSION, self.cancel_event.is_set)
+            with use_session(session):
+                if is_wechat_channels_url(self.job.source_url):
+                    self._run_wechat_channels_job()
+                    self._finish_job("The finished WeChat Channels MP4 is saved in the portable downloads folder")
+                    return
 
-            external = external_ytdlp_path(app_dir())
-            if external and self._run_external_job(external):
+                external = external_ytdlp_path(app_dir())
+                if external and self._run_external_job(external):
+                    self._finish_job()
+                    return
+
+                # The final options have already passed workspace/profile,
+                # media and metadata policies. Redirect here, not earlier,
+                # so none of those wrappers can reintroduce the final path.
+                with YoutubeDL(session.embedded_options(self.build_options())) as ydl:
+                    archive_check = getattr(ydl, "in_download_archive", None)
+                    if getattr(self.job, "skip_previously_downloaded", False) and callable(archive_check):
+                        def record_archive_hit(info):
+                            found = archive_check(info)
+                            if found:
+                                self._archive_hit = True
+                            return found
+                        ydl.in_download_archive = record_archive_hit
+                    result = ydl.extract_info(self.job.source_url, download=True)
+                    if isinstance(result, dict):
+                        self._expected_playlist_count = self._positive_index(result.get("playlist_count"))
                 self._finish_job()
-                return
-
-            with YoutubeDL(self.build_options()) as ydl:
-                # The embedded extractor exposes an actual archive-membership
-                # result. Do not infer a skip from an empty result alone.
-                archive_check = getattr(ydl, "in_download_archive", None)
-                if getattr(self.job, "skip_previously_downloaded", False) and callable(archive_check):
-                    def record_archive_hit(info):
-                        found = archive_check(info)
-                        if found:
-                            self._archive_hit = True
-                        return found
-                    ydl.in_download_archive = record_archive_hit
-                result = ydl.extract_info(self.job.source_url, download=True)
-                if isinstance(result, dict):
-                    self._expected_playlist_count = self._positive_index(result.get("playlist_count"))
-            self._finish_job()
         except DownloadCancelled:
             self.set_status("Cancelled", "The local download was cancelled")
         except WeChatChannelsError as exc:
@@ -1083,6 +1141,15 @@ class EngineWindow(tk.Tk):
             else:
                 self.set_status("Download failed", str(exc))
         finally:
+            if session is not None:
+                try:
+                    self._media_recovery_dir = session.finish()
+                    self._media_recovery_identity = session.stage_identity if self._media_recovery_dir else None
+                except Exception:
+                    # Never let a best-effort cleanup failure change the
+                    # actual terminal state or prevent queue advancement.
+                    self._media_recovery_dir = None
+                    self._media_recovery_identity = None
             self.running = False
             self._update_bridge(busy=False)
             self.ui(self.cancel_button.state, ["disabled"])
@@ -1094,7 +1161,17 @@ class EngineWindow(tk.Tk):
         self.set_status("Cancelling", "Stopping at the next safe download checkpoint")
 
     def open_folder(self) -> None:
-        target = self.last_path.parent if self.last_path and self.last_path.parent.exists() else default_download_dir()
+        target = self.last_path.parent if self.last_path and self.last_path.parent.exists() else None
+        recovery = self._media_recovery_dir
+        if recovery is not None:
+            try:
+                from native_media_output import _dir_identity
+                if _dir_identity(recovery) == self._media_recovery_identity:
+                    target = recovery
+            except (OSError, MediaOutputError):
+                pass
+        if target is None:
+            target = default_download_dir()
         try:
             if sys.platform == "win32":
                 os.startfile(str(target))  # type: ignore[attr-defined]

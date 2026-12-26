@@ -250,15 +250,25 @@ def _convert_danmaku_sidecars(
 ) -> tuple[str, ...]:
     selected = _validated_danmaku_formats(requested_formats)
     conversion_formats = tuple(value for value in selected if value != "xml")
-    if not conversion_formats:
-        return selected
+    from native_media_output import current_session
+    session = current_session()
     paths = tuple(Path(path) for path in xml_paths)
+    if not conversion_formats:
+        if session is not None:
+            for path in paths:
+                session.register_auxiliary(path)
+        return selected
     if not paths:
         raise BilibiliDanmakuConversionError(
             "yt-dlp completed but no newly written Bilibili danmaku XML could be identified for conversion"
         )
     for path in paths:
-        convert_danmaku_file(path, formats=conversion_formats)
+        converted = convert_danmaku_file(path, formats=conversion_formats)
+        if session is not None:
+            for target in converted.values():
+                session.register_auxiliary(target)
+            if "xml" in selected:
+                session.register_auxiliary(path)
     if "xml" not in selected:
         for path in paths:
             try:
@@ -561,12 +571,13 @@ def install_media_policy(engine_module):
                 bilibiliDanmakuSavedFormats=[],
             )
             try:
+                from native_media_output import auxiliary_output_template
                 xml_paths = download_danmaku_sidecar(
                     Path(executable),
                     str(job.source_url),
-                    output_template=str(
+                    output_template=auxiliary_output_template(str(
                         engine_module.default_download_dir() / "%(title).180B [%(id)s].%(ext)s"
-                    ),
+                    )),
                     browser=str(getattr(job, "browser", "none") or "none"),
                     playlist=bool(getattr(job, "playlist", False)),
                     collection_mode=getattr(job, "collection_mode", None),

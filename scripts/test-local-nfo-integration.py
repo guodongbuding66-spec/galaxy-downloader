@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -112,6 +114,104 @@ class NfoIntegrationUnitTests(unittest.TestCase):
             self.assertEqual(len(result.failures), 1)
             self.assertEqual(protected.read_text(encoding="utf-8"), "keep")
 
+    def test_same_name_regular_nfo_and_dangling_link_are_not_replaced(self) -> None:
+        for dangling in (False, True):
+            with self.subTest(dangling=dangling), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary) / "downloads"
+                root.mkdir()
+                workspace = policy._create_workspace(root, policy._directory_identity(root))
+                info = workspace.temp_dir / "Demo.info.json"
+                info.write_text(json.dumps({"title": "Generated", "id": "owned"}), encoding="utf-8")
+                target = root / "Demo.nfo"
+                if dangling:
+                    try:
+                        target.symlink_to(root / "never-create.nfo")
+                    except (OSError, NotImplementedError):
+                        self.skipTest("symlinks unavailable")
+                else:
+                    target.write_bytes(b"original user-authored NFO")
+                result = policy._promote_nfo_sidecars(workspace.temp_dir, root, workspace=workspace)
+                self.assertFalse(result.saved)
+                self.assertEqual(len(result.failures), 1)
+                if dangling:
+                    self.assertTrue(target.is_symlink())
+                    self.assertFalse((root / "never-create.nfo").exists())
+                else:
+                    self.assertEqual(target.read_bytes(), b"original user-authored NFO")
+                workspace.discard(remove_directory=True)
+
+    def test_replaced_root_and_temp_are_never_published_or_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root = base / "downloads"
+            root.mkdir()
+            workspace = policy._create_workspace(root, policy._directory_identity(root))
+            info = workspace.temp_dir / "Demo.info.json"
+            info.write_text(json.dumps({"title": "Generated", "id": "owned"}), encoding="utf-8")
+            policy._record_metadata(workspace)
+            moved = base / "original"
+            root.rename(moved)
+            root.mkdir()
+            moved_temp = base / "moved-temp"
+            workspace.temp_dir.rename(moved_temp)
+            replacement = workspace.temp_dir
+            replacement.mkdir()
+            guard = replacement / "Demo.info.json"
+            guard.write_text("unrelated user JSON", encoding="utf-8")
+            result = policy._promote_nfo_sidecars(workspace.temp_dir, root, workspace=workspace)
+            self.assertFalse(result.saved)
+            self.assertTrue(result.failures)
+            workspace.discard(remove_directory=True)
+            self.assertEqual(guard.read_text(encoding="utf-8"), "unrelated user JSON")
+            self.assertTrue((moved_temp / info.name).exists())
+            self.assertEqual(list(root.iterdir()), [])
+            self.assertFalse((root / "Demo.nfo").exists())
+
+    def test_attempt_template_identity_and_unknown_entries_are_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "downloads"
+            root.mkdir()
+            workspace = policy._create_workspace(root, policy._directory_identity(root))
+            try:
+                policy._NFO_CONTEXT.workspace = workspace
+                policy._NFO_CONTEXT.workspaces = [workspace]
+                policy._NFO_CONTEXT.attempt_started = False
+                policy._NFO_CONTEXT.info_template = policy._job_info_template(workspace.temp_dir)
+                first = policy._context_template()
+                self.assertEqual(first, policy.current_owned_info_template())
+                info = workspace.temp_dir / "stale.info.json"
+                info.write_text(json.dumps({"title": "stale metadata"}), encoding="utf-8")
+                guard = workspace.temp_dir / "unknown-user-note.txt"
+                guard.write_text("preserve", encoding="utf-8")
+                second = policy._context_template()
+                self.assertNotEqual(first, second)
+                self.assertEqual(second, policy.current_owned_info_template())
+                self.assertFalse(info.exists())
+                self.assertEqual(guard.read_text(encoding="utf-8"), "preserve")
+                current = policy._NFO_CONTEXT.workspace
+                current.temp_dir.rename(root.parent / "moved-temp")
+                current.temp_dir.mkdir()
+                with self.assertRaises(policy.NfoSidecarError):
+                    policy.current_owned_info_template()
+            finally:
+                policy._NFO_CONTEXT.workspace = None
+                policy._NFO_CONTEXT.workspaces = []
+                policy._NFO_CONTEXT.attempt_started = False
+                policy._NFO_CONTEXT.info_template = None
+
+    def test_cancelled_publication_does_not_write_nfo(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "downloads"
+            root.mkdir()
+            workspace = policy._create_workspace(root, policy._directory_identity(root))
+            info = workspace.temp_dir / "Demo.info.json"
+            info.write_text(json.dumps({"title": "Generated", "id": "owned"}), encoding="utf-8")
+            result = policy._promote_nfo_sidecars(workspace.temp_dir, root, workspace=workspace, cancelled=lambda: True)
+            self.assertFalse(result.saved)
+            self.assertTrue(result.failures)
+            self.assertFalse((root / "Demo.nfo").exists())
+            workspace.discard(remove_directory=True)
+
     def test_discovery_is_deterministic_bounded_and_ignores_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -145,7 +245,7 @@ class NfoIntegrationUnitTests(unittest.TestCase):
                 window = engine.EngineWindow(parsed)
                 window._run_job()
                 target = root / "Demo [BV1demo].nfo"
-                self.assertTrue(target.is_file())
+                self.assertTrue(target.is_file(), window._bridge.get("nfoSidecarWarning"))
                 self.assertEqual(window._bridge["state"], "completed")
                 self.assertEqual(window._bridge["nfoSidecarStatus"], "saved")
                 self.assertEqual(window._bridge["nfoSidecarSavedCount"], 1)
@@ -154,6 +254,72 @@ class NfoIntegrationUnitTests(unittest.TestCase):
                 self.assertFalse(window.bridge_status()["nfoSidecarDefault"])
             finally:
                 external_ytdlp.build_external_command = original_builder
+
+    def test_windows_nfo_metadata_views_and_close_delayed_write(self) -> None:
+        # Real owned filesystem fixture. Model Windows's own documented
+        # path/fd ctime discrepancy and deferred write timestamp, while the
+        # actual file identity, bytes and publication checks remain real.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "downloads"
+            root.mkdir()
+            workspace = policy._create_workspace(root, policy._directory_identity(root))
+            info = workspace.temp_dir / "Demo.info.json"
+            info.write_text(json.dumps({"title": "Owned NFO", "id": "owned"}), encoding="utf-8")
+            workspace.record(info)
+            actual_fstat = os.fstat
+            actual_stamp = policy._stamp
+            regular_calls = 0
+
+            def windows_like(fd):
+                nonlocal regular_calls
+                item = actual_fstat(fd)
+                if not stat.S_ISREG(item.st_mode):
+                    return item
+                regular_calls += 1
+                birth = getattr(item, "st_birthtime_ns", item.st_ctime_ns)
+                return SimpleNamespace(
+                    st_dev=item.st_dev, st_ino=item.st_ino, st_mode=item.st_mode,
+                    st_size=item.st_size,
+                    # Fourth ordinary descriptor sample is the writer
+                    # before close; its mtime may be stale until close.
+                    st_mtime_ns=item.st_mtime_ns - (100 if regular_calls == 4 else 0),
+                    st_birthtime_ns=birth, st_ctime_ns=item.st_ctime_ns + 100,
+                    st_nlink=item.st_nlink, st_file_attributes=getattr(item, "st_file_attributes", 0),
+                )
+
+            with patch.object(policy, "_stamp", side_effect=lambda item: actual_stamp(item, windows=True)), patch(
+                "nfo_integration_policy.os.fstat", side_effect=windows_like
+            ):
+                result = policy._convert_owned_metadata(workspace, info)
+            self.assertIn(result, workspace.recorded)
+            self.assertEqual(result.read_bytes(), policy.render_nfo(policy.parse_info_json(info.read_bytes())).encode("utf-8"))
+            self.assertGreaterEqual(regular_calls, 6)
+
+    def test_closed_nfo_bytes_are_verified_before_recording(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "downloads"
+            root.mkdir()
+            workspace = policy._create_workspace(root, policy._directory_identity(root))
+            info = workspace.temp_dir / "Demo.info.json"
+            info.write_text(json.dumps({"title": "Owned NFO", "id": "owned"}), encoding="utf-8")
+            workspace.record(info)
+            original = policy._read_owned_file
+
+            def change_owned_output(owner, path, expected, limit):
+                if path.suffix == ".nfo":
+                    body = path.read_bytes()
+                    stamp = path.stat()
+                    path.write_bytes(bytes([body[0] ^ 1]) + body[1:])
+                    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                return original(owner, path, expected, limit)
+
+            with patch.object(policy, "_read_owned_file", side_effect=change_owned_output):
+                with self.assertRaises(policy.NfoSidecarError):
+                    policy._convert_owned_metadata(workspace, info)
+            generated = workspace.temp_dir / "Demo.nfo"
+            self.assertTrue(generated.is_file())
+            self.assertNotIn(generated, workspace.recorded)
+            self.assertFalse((root / generated.name).exists())
 
     def test_nfo_failure_never_changes_completed_media_state(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

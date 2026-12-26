@@ -213,7 +213,12 @@ def install_workspace_policy(engine_module):
         options = original_build_options(window)
         preferences = load_workspace_preferences(engine_module)
         retry = retry_profile_settings(preferences["networkRetryProfile"])
-        options["outtmpl"] = output_template(engine_module, getattr(window, "job", None))
+        target_template = output_template(engine_module, getattr(window, "job", None))
+        current_template = options.get("outtmpl")
+        if isinstance(current_template, dict):
+            options["outtmpl"] = {**current_template, "default": target_template}
+        else:
+            options["outtmpl"] = target_template
         options["concurrent_fragment_downloads"] = int(preferences["concurrentFragments"])
         options["retries"] = retry["retries"]
         options["fragment_retries"] = retry["fragmentRetries"]

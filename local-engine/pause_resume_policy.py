@@ -208,6 +208,10 @@ def _resume_mode(engine_module, job: Any) -> str:
             return "restart"
     except Exception:
         pass
+    # The guarded native media backend deliberately starts a new isolated
+    # attempt rather than importing an unverified old partial file.
+    if getattr(engine_module, "_galaxy_native_media_output_guard", False):
+        return "restart"
     return "continue"
 
 
@@ -329,7 +333,11 @@ def install_pause_resume_policy(engine_module):
                 mapped_detail = detail or "Stopping at a resumable download checkpoint"
             elif title == "Cancelled":
                 mapped_title = "Paused"
-                mapped_detail = "下载已暂停；临时分片保留在本机，可稍后继续。"
+                mapped_detail = (
+                    "下载已暂停；独立暂存已保留。继续时安全重新下载，不自动拼接旧分片。"
+                    if getattr(engine_module, "_galaxy_native_media_output_guard", False)
+                    else "下载已暂停；临时分片保留在本机，可稍后继续。"
+                )
         original_set_status(window, mapped_title, mapped_detail)
         if mapped_title == "Pausing":
             original_update_bridge(window, state="pausing", busy=True)
