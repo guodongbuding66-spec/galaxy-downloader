@@ -108,5 +108,19 @@ describe('parsed media integrity and access boundaries', () => {
         await expect(resolveSourceMediaDownloadUrl('/api/download?url=x&type=video')).rejects.toBeInstanceOf(MediaAccessRestrictionError);
         expect(fetch).toHaveBeenCalledTimes(2);
     });
+    it.each([
+        {success:true,code:' captcha_required ',url:'https://cdn.example.invalid/test.mp4'},
+        {success:true,data:{code:' too_many_requests ',url:'https://cdn.example.invalid/test.mp4'}},
+        {success:true,status:403,details:{upstreamStatus:200},url:'https://cdn.example.invalid/test.mp4'},
+        {success:true,data:{status:429,details:{upstreamStatus:200},url:'https://cdn.example.invalid/test.mp4'}},
+    ])('stops at either explicit denial even if the envelope advertises a URL: %j', async payload => {
+        const job = '/api/download?url=https%3A%2F%2Fexample.invalid%2Fwatch&type=video';
+        const fetch = vi.fn().mockResolvedValueOnce(new Response(null,{status:405}))
+            .mockResolvedValueOnce(Response.json(payload));
+        vi.stubGlobal('fetch', fetch);
+        await expect(resolveSourceMediaDownloadUrl(job)).rejects.toBeInstanceOf(MediaAccessRestrictionError);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(fetch.mock.calls.map(call => call[0])).toEqual([job, job]);
+    });
 
 });

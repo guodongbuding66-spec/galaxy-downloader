@@ -209,11 +209,13 @@ function extractResolvedDownloadUrl(payload: DownloadResolutionPayload): string 
 }
 
 function assertResolutionAccess(response: Response, payload: DownloadResolutionPayload): void {
-    assertMediaAccess(response, payload.code, payload.details?.upstreamStatus ?? payload.status);
+    assertMediaAccess(response, payload.code, payload.status);
+    assertMediaAccess(response, undefined, payload.details?.upstreamStatus);
     for (const nested of [payload.data, payload.error]) {
         if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
             const record = nested as DownloadResolutionPayload;
-            assertMediaAccess(response, record.code, record.details?.upstreamStatus ?? record.status);
+            assertMediaAccess(response, record.code, record.status);
+            assertMediaAccess(response, undefined, record.details?.upstreamStatus);
         }
     }
 }

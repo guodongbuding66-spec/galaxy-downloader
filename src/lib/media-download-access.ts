@@ -11,7 +11,7 @@ export class MediaAccessRestrictionError extends Error {
  * or retry an HTTP access failure in an attempt to work around it. */
 export function assertMediaAccess(response: Response, code?: unknown, upstreamStatus?: unknown): void {
     const deniedStatus = [401, 403, 429].includes(response.status) || [401, 403, 429].includes(Number(upstreamStatus));
-    const deniedCode = typeof code === 'string' && ['RATE_LIMITED', 'TOO_MANY_REQUESTS', 'CAPTCHA_REQUIRED'].includes(code.toUpperCase());
+    const deniedCode = typeof code === 'string' && ['RATE_LIMITED', 'TOO_MANY_REQUESTS', 'CAPTCHA_REQUIRED'].includes(code.trim().toUpperCase());
     if (deniedStatus || deniedCode || isTerminalParseCode(code)) {
         void response.body?.cancel().catch(() => undefined);
         throw new MediaAccessRestrictionError(response.status, typeof code === 'string' ? code : undefined);
