@@ -31,10 +31,11 @@ async def run(args):
                     await page.locator("main h1").wait_for(state="visible")
                     contact=page.locator("main section").first
                     link=contact.locator("a")
-                    contact_text=await contact.inner_text()
-                    mail_card=await page.locator("main section").nth(1).inner_text()
+                    contact_text=(await contact.locator("[data-support-title]").inner_text())+"\n\n"+(await contact.locator("[data-support-description]").inner_text())
+                    mail_section=page.locator("main section").nth(1)
+                    mail_card=(await mail_section.locator("[data-support-title]").inner_text())+"\n\n"+(await mail_section.locator("[data-support-description]").inner_text())
                     contact_mail=await page.locator("main section").nth(1).locator("a").get_attribute("href")
-                    github_label=await page.locator("main section").nth(2).locator("a").inner_text()
+                    github_label=await page.locator("main section").nth(2).locator("[data-support-title]").inner_text()
                     github_href=await page.locator("main section").nth(2).locator("a").get_attribute("href")
                     contact_overflow=await page.evaluate("document.documentElement.scrollWidth>innerWidth")
                     await page.screenshot(path=str(args.evidence/f"{locale}-{width}-contact.png"))
@@ -45,7 +46,8 @@ async def run(args):
                     feedback_intro=await main.locator("div.max-w-2xl p").first.inner_text()
                     heading=await page.locator("main h1").inner_text()
                     title=await page.title()
-                    mailto=await main.locator("a[href^='mailto:']").last.get_attribute("href")
+                    mailto=await main.locator("a[data-feedback-template]").get_attribute("href")
+                    direct_mailto=await main.locator("a[data-feedback-direct]").get_attribute("href")
                     parsed=url.urlsplit(mailto)
                     params=url.parse_qs(parsed.query)
                     subject=params.get("subject",[""])[0]
@@ -56,7 +58,7 @@ async def run(args):
                     profile=await page.locator(f"header a[href='/{locale}/feedback']").first.get_attribute("aria-label") if await page.locator(f"header a[href='/{locale}/feedback']").count() else ""
                     overflow=await page.evaluate("document.documentElement.scrollWidth>innerWidth")
                     await page.screenshot(path=str(args.evidence/f"{locale}-{width}-feedback.png"))
-                    checks={"noPublicPromise":OLD_PUBLIC[locale] not in feedback_intro,"localizedHeading":heading==LOCALIZED[locale],"localizedMeta":LOCALIZED[locale] in title,"stableMailRoutingSubject":subject=="[Feedback] Galaxy Downloader","distinctContactHints":contact_text.splitlines()[-1]!=mail_card.splitlines()[-1],"githubIssuesLink":github_href=="https://github.com/guodongbuding66-spec/galaxy-downloader/issues" and bool(github_label),"sameSupportAddress":contact_mail=="mailto:"+parsed.path,"redactedTemplate":REDACTED[locale] in body,"distinctBadge":badge!=h2 and bool(badge.strip()) and bool(h2.strip()),"localizedMetaDescription":meta==feedback_intro,"noOverflow":not contact_overflow and not overflow,"noPageErrors":not errors}
+                    checks={"noPublicPromise":OLD_PUBLIC[locale] not in feedback_intro,"localizedHeading":heading==LOCALIZED[locale],"localizedMeta":LOCALIZED[locale] in title,"stableMailRoutingSubject":subject=="[Feedback] Galaxy Downloader","distinctContactHints":contact_text.splitlines()[-1]!=mail_card.splitlines()[-1],"githubIssuesLink":github_href=="https://github.com/guodongbuding66-spec/galaxy-downloader/issues" and bool(github_label),"sameSupportAddress":contact_mail==direct_mailto=="mailto:"+parsed.path,"redactedTemplate":REDACTED[locale] in body,"distinctBadge":badge!=h2 and bool(badge.strip()) and bool(h2.strip()),"localizedMetaDescription":meta==feedback_intro,"noOverflow":not contact_overflow and not overflow,"noPageErrors":not errors}
                     if locale=="ru":
                         await page.goto(args.origin+"/ru/terms",wait_until="domcontentloaded")
                         terms=await page.locator("main li").all_inner_texts()
