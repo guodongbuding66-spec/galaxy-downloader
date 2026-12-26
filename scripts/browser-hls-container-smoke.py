@@ -25,7 +25,8 @@ async def main(args):
         ts_file, mp4_file = folder/'source.ts', folder/'source.mp4'
         ff('-f','lavfi','-i','color=c=red:s=96x96:r=8','-f','lavfi','-i','anullsrc=r=16000:cl=mono','-t','3',
            '-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-b:a','32k','-f','mpegts',str(ts_file))
-        ff('-i',str(ts_file),'-c','copy','-movflags','+frag_keyframe+empty_moov','-f','mp4',str(mp4_file))
+        ff('-f','lavfi','-i','color=c=red:s=96x96:r=8','-f','lavfi','-i','anullsrc=r=16000:cl=mono','-t','3',
+           '-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-b:a','32k','-movflags','+frag_keyframe+empty_moov','-f','mp4',str(mp4_file))
         ts, mp4 = ts_file.read_bytes(), mp4_file.read_bytes()
         pos = mp4.index(b'moof')-4
         init, fragment = mp4[:pos], mp4[pos:]
