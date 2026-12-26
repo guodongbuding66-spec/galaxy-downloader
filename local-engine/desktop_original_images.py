@@ -10,7 +10,8 @@ import desktop_quick_download as quick
 import desktop_ui as ui
 from desktop_dpi import install_native_dpi_policy
 from desktop_hooks import register_after_build_ui_hook, show_desktop_presenter
-from image_download import start_image_download_job
+from image_download import _IMAGE_JOB_LOCK, start_image_download_job
+from parse_cancellation import ensure_active
 
 
 def _is_home_depot_source(value: object) -> bool:
@@ -48,28 +49,71 @@ def _image_urls(result: object) -> tuple[dict[str, Any], list[str]]:
 
 
 def _download_original_images(window, engine_module) -> None:
-    source_url = quick._text(getattr(window, "_quick_url_var", tk.StringVar()).get())
+    # The original-image action owns its explicit download intent, and must
+    # not race the preview parser or release admission belonging to it.
+    if quick._quick_actions_busy(window) or not quick._window_exists(window):
+        return
+    if _IMAGE_JOB_LOCK.locked():
+        window._quick_state_var.set("未重复提交：当次已有原图任务，完成或取消后可再次点击。")
+        return
+    intent = quick._quick_intent(window)
+    source_url, browser = intent
     if not source_url:
         window._quick_state_var.set("请先粘贴商品页或图片页面链接。")
         return
-    try:
-        source_url = engine_module._validated_source_url(source_url)
-    except ValueError as exc:
-        window._quick_state_var.set(str(exc))
-        return
 
-    browser = quick._browser_key(window._quick_browser_var.get())
-    button = window._original_images_button
-    button.state(["disabled"])
-    window._quick_parse_button.state(["disabled"])
+    preview = window._quick_preview
+    token = threading.Event()
+    window._quick_original_images_token = token
+    window._quick_original_images_busy = True
+    window._quick_download_button.state(["disabled"])
+    quick._sync_quick_parse_controls(window)
+    cancel = getattr(window, "_quick_parse_cancel_button", None)
+    if cancel is not None:
+        # Move focus from the disabled admission action to its visible cancel
+        # control; the existing scroll surface reveals focused controls.
+        cancel.focus_set()
     window._quick_state_var.set("正在解析网页图片，并探测最大公开分辨率…")
 
-    def worker() -> None:
+    def finish(payload, message, count):
+        # Admission occurs on the same Tk thread as close/cancel, not on the
+        # parser thread. An old result can neither start an image job after
+        # close nor release a newer original-image intent.
+        if (token.is_set() or not quick._window_exists(window)
+                or getattr(window, "_galaxy_close_pending", False)
+                or token is not window._quick_original_images_token):
+            return
         accepted = False
+        if payload is not None:
+            try:
+                accepted, message = start_image_download_job(payload)
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc)
+        window._quick_original_images_token = None
+        window._quick_original_images_busy = False
+        quick._sync_quick_parse_controls(window)
+        if quick._quick_intent(window) != intent:
+            prefix = "上一链接原图任务已提交" if accepted else "上一链接原图任务未启动"
+            window._quick_state_var.set(prefix + "；当前链接请重新解析。")
+            return
+        if window._quick_preview is preview and isinstance(preview, quick.QuickPreview) and preview.has_exact_formats:
+            window._quick_download_button.state(["!disabled"])
+        if accepted:
+            suffix = "；会优先尝试原尺寸/高分辨率 CDN 变体" if _is_home_depot_source(source_url) else ""
+            window._quick_state_var.set(f"已提交 {count} 张图片到本机原图下载{suffix}。")
+        else:
+            window._quick_state_var.set(f"原图下载未启动：{message or '未知错误'}"[:280])
+
+    def worker() -> None:
+        payload = None
         message = ""
         count = 0
         try:
-            result = bridge.parse_with_bundled_ytdlp(source_url, browser)
+            ensure_active(token)
+            validated_url = engine_module._validated_source_url(source_url)
+            ensure_active(token)
+            result = bridge.parse_with_bundled_ytdlp(validated_url, browser, cancel_event=token)
+            ensure_active(token)
             data, images = _image_urls(result)
             count = len(images)
             payload = {
@@ -78,35 +122,28 @@ def _download_original_images(window, engine_module) -> None:
                 "description": str(data.get("desc") or data.get("textContent") or "")[:4000],
                 "author": data.get("author"),
                 "publishedAt": data.get("publishedAt"),
-                "sourceUrl": source_url,
+                "sourceUrl": validated_url,
                 "platform": str(data.get("platform") or "web"),
                 "package": count > 1,
                 "archiveFormat": "zip",
             }
-            accepted, message = start_image_download_job(payload)
         except Exception as exc:  # noqa: BLE001
             message = str(exc)
-
-        def finish() -> None:
-            try:
-                button.state(["!disabled"])
-                window._quick_parse_button.state(["!disabled"])
-                if accepted:
-                    suffix = "；会优先尝试原尺寸/高分辨率 CDN 变体" if _is_home_depot_source(source_url) else ""
-                    window._quick_state_var.set(f"已提交 {count} 张图片到本机原图下载{suffix}。")
-                else:
-                    window._quick_state_var.set(f"原图下载未启动：{message or '未知错误'}"[:280])
-            except tk.TclError:
-                # The window may have been closed while the worker was finishing.
-                return
-
-        try:
-            window.after(0, finish)
-        except tk.TclError:
-            # The Tk interpreter can disappear between worker completion and dispatch.
+        if token.is_set():
             return
+        try:
+            window.after(0, lambda: finish(payload, message, count))
+        except (tk.TclError, RuntimeError):
+            pass
 
-    threading.Thread(target=worker, name="GalaxyOriginalImages", daemon=True).start()
+    parser = threading.Thread(target=worker, name="GalaxyOriginalImages", daemon=True)
+    window._quick_original_images_workers = [
+        item for item in getattr(window, "_quick_original_images_workers", ()) if item.is_alive()
+    ] + [parser]
+    try:
+        parser.start()
+    except RuntimeError as exc:
+        finish(None, str(exc), 0)
 
 
 def _build_original_images_strip(window, engine_module) -> None:
@@ -119,27 +156,44 @@ def _build_original_images_strip(window, engine_module) -> None:
 
     head = tk.Frame(strip, bg=ui.PANEL_2)
     head.pack(fill="x")
-    ui._label(head, "网页原图 / 商品图集", size="body_sm", weight="bold", bg=ui.PANEL_2).pack(side="left", anchor="w")
+    title = ui._label(head, "网页原图 / 商品图集", size="body", weight="bold", bg=ui.PANEL_2, anchor="w")
     actions = tk.Frame(head, bg=ui.PANEL_2)
-    actions.pack(side="right", anchor="e")
 
     window._original_images_button = ui.ActionButton(
-        actions,
-        text="下载页面原图",
-        command=lambda: _download_original_images(window, engine_module),
+        actions, text="下载页面原图", command=lambda: _download_original_images(window, engine_module),
         kind="secondary",
     )
     window._original_images_button.pack(side="right")
+    window._original_images_button.bind("<Escape>", lambda event: quick._cancel_quick_parse(window, event), add="+")
+    arranged = None
+    def fit(_event=None):
+        nonlocal arranged
+        width = head.winfo_width()
+        wide = width >= title.winfo_reqwidth() + actions.winfo_reqwidth() + 12
+        if wide == arranged:
+            return
+        arranged = wide
+        head.grid_columnconfigure(0, weight=1)
+        title.grid(row=0, column=0, sticky="w")
+        if wide:
+            actions.grid(row=0, column=1, sticky="e", padx=(12, 0), pady=0)
+        else:
+            actions.grid(row=1, column=0, sticky="w", padx=0, pady=(6, 0))
+    head.bind("<Configure>", fit, add="+")
+    actions.bind("<Configure>", fit, add="+")
+    fit()
 
-    ui._label(
-        strip,
-        "Home Depot 等商品页会自动去重缩略图，并按实际像素验证最大公开 CDN 尺寸后向下回退。",
-        size="caption",
-        color=ui.SUBTLE,
-        bg=ui.PANEL_2,
-        wraplength=720,
-        justify="left",
-    ).pack(anchor="w", pady=(4, 0))
+    description = ui._label(
+        strip, "Home Depot 等商品页会自动去重缩略图，并按实际像素验证最大公开 CDN 尺寸后向下回退。",
+        size="body_sm", color=ui.SUBTLE, bg=ui.PANEL_2, wraplength=620,
+        justify="left", anchor="w",
+    )
+    description.pack(fill="x", pady=(4, 0))
+    def wrap(event):
+        width = max(100, event.width-4)
+        if int(description.cget("wraplength")) != width:
+            description.configure(wraplength=width)
+    strip.bind("<Configure>", wrap, add="+")
 
     window._original_images_strip = strip
     window._original_images_actions = actions

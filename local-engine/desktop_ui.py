@@ -114,6 +114,26 @@ class ActionButton(_impl.ActionButton):
         self.bind("<KeyPress-space>", self._native_press, add="+")
         self.bind("<KeyRelease-space>", self._native_release, add="+")
 
+    def set_kind(self, kind: str) -> None:
+        """Change visual priority without recreating a command or focus target."""
+        if kind == self._kind:
+            return
+        palette = {
+            "primary": (COLOR["button_primary"], COLOR["button_primary_text"], COLOR["button_primary_hover"]),
+            "danger": (COLOR["button_danger"], COLOR["button_danger_text"], COLOR["button_danger_hover"]),
+            "secondary": (PANEL_3, TEXT, COLOR["secondary_hover"]),
+            "ghost": (PANEL, MUTED, PANEL_2),
+        }
+        self._base, foreground, self._hover = palette[kind]
+        self._kind = kind
+        self._outline = BORDER if kind in {"secondary", "danger"} else self._base
+        disabled = str(self["state"]) == "disabled"
+        fill = COLOR["button_disabled"] if disabled else self._base
+        outline = COLOR["button_disabled"] if disabled else (FOCUS if str(self.tk.call("focus")) == str(self) else self._outline)
+        self.configure(bg=fill, fg=foreground, activeforeground=foreground,
+                       activebackground=fill if disabled else self._hover,
+                       highlightbackground=outline)
+
     def _native_press(self, _event=None) -> None:
         if str(self["state"]) != "disabled":
             # A native pressed color/relief cue gives feedback without

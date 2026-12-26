@@ -328,6 +328,88 @@ class PauseResumeLifecycleTests(unittest.TestCase):
         self.assertEqual(window.status_var.get(), "Paused")
 
 
+    def test_public_recovery_uses_current_guard_without_changing_legacy_record(self) -> None:
+        store = pause_resume.ResumeStateStore(self.engine)
+        for ident, mode in (("legacy-continue", "continue"), ("legacy-restart", "restart")):
+            self.assertIsNotNone(store.upsert({
+                "id": ident, "state": "paused",
+                "payload": {"sourceUrl": "https://media.example.com/owned?token=fixture", "videoQuality": "720"},
+                "resumeMode": mode, "progress": 31,
+            }))
+        before = store.path.read_bytes()
+        old_modes = {r["id"]: r["resumeMode"] for r in store.public_records()}
+        self.assertEqual(old_modes, {"legacy-continue": "continue", "legacy-restart": "restart"})
+        self.engine._galaxy_native_media_output_guard = True
+        window = self.engine.EngineWindow(None)
+        self.assertEqual({r["id"]: r["resumeMode"] for r in window.bridge_status()["resumeJobs"]},
+                         {"legacy-continue": "restart", "legacy-restart": "restart"})
+        self.assertEqual({r["id"]: r["resumeMode"] for r in store.records()}, old_modes)
+        self.assertEqual(store.path.read_bytes(), before)
+        self.assertFalse(window.running)
+        self.assertNotIn("token=fixture", str(window.bridge_status()["resumeJobs"]))
+
+    def test_dormant_records_do_not_trigger_admission_or_discard_wrapper_fields(self) -> None:
+        store = pause_resume.ResumeStateStore(self.engine)
+        payload = {
+            "sourceUrl": "https://media.example.com/owned?token=private-fixture",
+            "videoQuality": "720", "downloadProfileId": "old/profile",
+            "videoFormatId": "owned-id", "selectedItems": [2, 4],
+            "futureOption": {"value": ["unchanged"]},
+        }
+        with patch.object(self.engine, "job_from_payload", side_effect=AssertionError("dormant read contacted admission")) as admission:
+            self.assertIsNotNone(store.upsert({"id": "dormant", "state": "running", "payload": payload}))
+            self.assertEqual(store.recover_after_restart()[0]["state"], "interrupted")
+            before = store.path.read_bytes()
+            self.assertEqual(store.get("dormant")["payload"], payload)
+            self.assertEqual(store.records()[0]["payload"], payload)
+            self.assertNotIn("private-fixture", str(store.public_records()))
+            self.assertEqual(store.path.read_bytes(), before)
+            admission.assert_not_called()
+        # A stored record cannot bypass actual admission on explicit resume.
+        window = self.engine.EngineWindow(None)
+        with patch.object(self.engine, "job_from_payload", side_effect=ValueError("full admission refused")) as admission:
+            self.assertFalse(window.resume_job("dormant"))
+            admission.assert_called_once_with(payload)
+            self.assertFalse(window.running)
+            self.assertEqual(store.path.read_bytes(), before)
+
+    def test_dormant_source_local_structure_never_resolves_dns(self) -> None:
+        store = pause_resume.ResumeStateStore(self.engine)
+        accepted = [
+            "https://media.example.com/asset?token=owned",
+            "https://例子.example/asset",
+            "https://media_edge.example.com/asset",
+            "https://1.1.1.1/asset",
+            "https://[2606:4700:4700::1111]/asset",
+        ]
+        rejected = [
+            "http://127.0.0.1/asset", "http://10.0.0.1/asset",
+            "http://[::1]/asset", "http://[fe80::1%25eth0]/asset",
+            "http://localhost./asset", "http://foo.local/asset",
+            "http://ｌｏｃａｌｈｏｓｔ/asset",
+            "http://127.1/asset", "http://0x7f000001/asset",
+            "https://name:secret@media.example.com/asset",
+            "https://media.example.com:99999/asset",
+            "https://bad host.example/asset",
+            "ftp://media.example.com/asset", None, {"url": "https://example.com"},
+        ]
+        def attempt(source, ident):
+            return store.upsert({"id": ident, "state": "paused", "payload": {"sourceUrl": source}})
+        with patch("socket.getaddrinfo", side_effect=AssertionError("local record must not resolve DNS")) as resolver:
+            for index, url in enumerate(accepted):
+                with self.subTest(accepted=url):
+                    self.assertIsNotNone(attempt(url, f"valid-{index}"))
+            for index, url in enumerate(rejected):
+                with self.subTest(rejected=url):
+                    self.assertIsNone(attempt(url, f"invalid-{index}"))
+            self.assertIsNone(store.upsert({
+                "id": "malformed-batch", "state": "paused",
+                "payload": {"sourceUrl": accepted[0], "batchId": "a"*32,
+                            "batchIndex": float("inf"), "batchSize": 2},
+            }))
+            self.assertEqual(len(store.records()), len(accepted))
+            resolver.assert_not_called()
+
     def test_discarding_paused_job_releases_temporary_queue_hold(self) -> None:
         window = self.engine.EngineWindow(FakeJob("https://media.example.com/video/discard"))
         window.start_job()

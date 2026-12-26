@@ -1,12 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
-import subprocess
 import threading
-import uuid
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,18 +10,18 @@ from typing import Iterable
 
 from media_cleanup import (
     CleanupRegion,
-    MediaCleanupCancelled,
     MediaCleanupError,
     MediaCleanupResult,
     MediaProbe,
     ProgressCallback,
-    _parse_progress_seconds,
+    _execute_cleanup_ffmpeg,
     _tool_path,
     _validate_input,
     _validate_output,
     probe_media,
 )
 from media_cleanup_suggestions import GrayFrame, extract_gray_frame
+from media_cleanup_output import CleanupPublication
 
 DEFAULT_TRACK_SAMPLE_COUNT = 9
 MIN_TRACK_SAMPLE_COUNT = 3
@@ -436,16 +432,14 @@ def _tracked_manifest_path(output: Path) -> Path:
     return output.with_suffix(output.suffix + ".cleanup.json")
 
 
-def _write_tracked_manifest(
+def _tracked_manifest_payload(
     source: Path,
     output: Path,
     track: OverlayTrack,
     source_sha256: str,
     output_sha256: str,
-) -> Path:
-    manifest = _tracked_manifest_path(output)
-    temporary = manifest.with_name(f".{manifest.name}.{uuid.uuid4().hex}.part")
-    payload = {
+) -> dict:
+    return {
         "schemaVersion": 1,
         "operation": "visible-overlay-cleanup",
         "method": "ffmpeg-delogo-temporal-track",
@@ -471,14 +465,6 @@ def _write_tracked_manifest(
             "This tool does not target invisible provenance or authenticity markers."
         ),
     }
-    try:
-        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(manifest)
-    except Exception:
-        with suppress(OSError):
-            temporary.unlink()
-        raise
-    return manifest
 
 
 def cleanup_tracked_visible_overlay(
@@ -495,92 +481,34 @@ def cleanup_tracked_visible_overlay(
         raise MediaCleanupError("Temporal tracked cleanup supports video inputs only")
     track = track.validate()
     output = _validate_output(source, output_path, "video")
-    ffmpeg_path = _tool_path(ffmpeg_directory, "ffmpeg")
-    ffprobe_path = _tool_path(ffmpeg_directory, "ffprobe")
-    probe = probe_media(ffprobe_path, source, "video")
-    if probe.width != track.frame_width or probe.height != track.frame_height:
-        raise MediaCleanupError("Tracked overlay frame size does not match the source video")
-    if track.keyframes[-1].time_seconds > probe.duration_seconds + 0.25:
-        raise MediaCleanupError("Tracked overlay extends beyond the source duration")
+    with CleanupPublication(output, paired=True, cancel_event=cancel_event) as publication:
+        ffmpeg_path = _tool_path(ffmpeg_directory, "ffmpeg")
+        ffprobe_path = _tool_path(ffmpeg_directory, "ffprobe")
+        probe = probe_media(ffprobe_path, source, "video")
+        if probe.width != track.frame_width or probe.height != track.frame_height:
+            raise MediaCleanupError("Tracked overlay frame size does not match the source video")
+        if track.keyframes[-1].time_seconds > probe.duration_seconds + 0.25:
+            raise MediaCleanupError("Tracked overlay extends beyond the source duration")
+        source_sha256 = _sha256(source)
+        publication.check_cancel()
+        if progress_callback:
+            progress_callback(0.0, "Preparing temporal visible-overlay cleanup")
 
-    source_sha256 = _sha256(source)
-    if cancel_event is not None and cancel_event.is_set():
-        raise MediaCleanupCancelled("Temporal visible-overlay cleanup was cancelled")
-    if progress_callback:
-        progress_callback(0.0, "Preparing temporal visible-overlay cleanup")
-
-    command = build_tracked_cleanup_command(ffmpeg_path, source, output, track)
-    try:
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError as exc:
-        raise MediaCleanupError(f"Could not start FFmpeg: {exc}") from exc
-
-    cancel_watch_stop = threading.Event()
-    cancel_watch: threading.Thread | None = None
-    if cancel_event is not None:
-        def watch_cancel() -> None:
-            while not cancel_watch_stop.wait(0.1):
-                if not cancel_event.is_set():
-                    continue
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                return
-
-        cancel_watch = threading.Thread(target=watch_cancel, name="GalaxyMediaCleanupTrackCancel", daemon=True)
-        cancel_watch.start()
-
-    stderr = ""
-    try:
-        if process.stdout is not None:
-            for raw_line in process.stdout:
-                seconds = _parse_progress_seconds(raw_line.strip())
-                if seconds is not None and probe.duration_seconds > 0 and progress_callback:
-                    percent = max(0.0, min(99.0, seconds / probe.duration_seconds * 100.0))
-                    progress_callback(percent, "Cleaning tracked video frames")
-        return_code = process.wait()
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        if cancel_event is not None and cancel_event.is_set():
-            raise MediaCleanupCancelled("Temporal visible-overlay cleanup was cancelled")
-    except BaseException:
-        if process.poll() is None:
-            process.kill()
-        output.unlink(missing_ok=True)
-        raise
-    finally:
-        cancel_watch_stop.set()
-        if cancel_watch is not None:
-            cancel_watch.join(timeout=0.5)
-
-    if return_code != 0:
-        output.unlink(missing_ok=True)
-        detail = (stderr or "FFmpeg tracked cleanup failed").strip()[-800:]
-        raise MediaCleanupError(detail)
-    if not output.is_file() or output.stat().st_size <= 0:
-        raise MediaCleanupError("Tracked cleanup finished without producing an output file")
-
-    output_sha256 = _sha256(output)
-    manifest = _write_tracked_manifest(source, output, track, source_sha256, output_sha256)
+        staged = publication.prepare_media()
+        command = build_tracked_cleanup_command(ffmpeg_path, source, staged, track)
+        _execute_cleanup_ffmpeg(command, publication, probe, cancel_event, progress_callback,
+                                progress_message="Cleaning tracked video frames")
+        rendered = probe_media(ffprobe_path, staged, "video")
+        if (rendered.width, rendered.height) != (probe.width, probe.height) or rendered.duration_seconds <= 0:
+            raise MediaCleanupError("FFmpeg output does not match the expected tracked frame")
+        output_sha256 = publication.commit(lambda digest: _tracked_manifest_payload(
+            source, output, track, source_sha256, digest))
     if progress_callback:
         progress_callback(100.0, "Temporal visible-overlay cleanup complete")
     return MediaCleanupResult(
-        input_path=source,
-        output_path=output,
-        manifest_path=manifest,
-        regions=(track.keyframes[0].region,),
-        media_kind="video",
-        source_sha256=source_sha256,
-        output_sha256=output_sha256,
+        input_path=source, output_path=output, manifest_path=_tracked_manifest_path(output),
+        regions=(track.keyframes[0].region,), media_kind="video",
+        source_sha256=source_sha256, output_sha256=output_sha256,
     )
 
 

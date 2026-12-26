@@ -19,6 +19,7 @@ on:
       - 'local-engine/requirements.txt'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-native-transfer-presentation.py'
       - 'scripts/test-native-media-output-receipts.py'
       - 'scripts/test-local-media-playback-integrity.py'
       - 'scripts/test-local-external-merge-progress.py'
@@ -42,6 +43,7 @@ on:
       - 'local-engine/requirements.txt'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-native-transfer-presentation.py'
       - 'scripts/test-native-media-output-receipts.py'
       - 'scripts/test-local-media-playback-integrity.py'
       - 'scripts/test-local-external-merge-progress.py'
@@ -92,6 +94,12 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --fail --screens "${{ runner.temp }}/media-qa"
           export GALAXY_LOCAL_BRIDGE_PORT=18199
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-output-receipts.py --screens "${{ runner.temp }}/media-qa/output-receipts"
+          export GALAXY_LOCAL_BRIDGE_PORT=18202
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --reduce-motion --screens "${{ runner.temp }}/media-qa"
+          export GALAXY_LOCAL_BRIDGE_PORT=18203
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-transfer-presentation.py --screens "${{ runner.temp }}/media-qa/transfer-1366"
+          export GALAXY_LOCAL_BRIDGE_PORT=18204
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-transfer-presentation.py --geometry 1020x720 --tk-scale 2.67 --screens "${{ runner.temp }}/media-qa/transfer-1020-200"
       - name: Upload original fixture reports and screenshots
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

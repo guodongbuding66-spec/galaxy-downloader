@@ -171,8 +171,8 @@ def _show_profile_workspace(window, engine_module) -> None:
     )
     style.map(
         "Galaxy.DownloadProfiles.Treeview",
-        background=[("selected", ui.PANEL_3)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["selection_fill"])],
+        foreground=[("selected", ui.COLOR["selection_text"])],
     )
 
     columns = ("name", "patterns", "settings")
@@ -257,8 +257,8 @@ def _show_profile_workspace(window, engine_module) -> None:
         bg=ui.PANEL_2,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
-        selectbackground=ui.PANEL_3,
-        selectforeground=ui.TEXT,
+        selectbackground=ui.COLOR["selection_fill"],
+        selectforeground=ui.COLOR["selection_text"],
         relief="flat",
         borderwidth=0,
         highlightthickness=ui.FOCUS_RING_WIDTH,

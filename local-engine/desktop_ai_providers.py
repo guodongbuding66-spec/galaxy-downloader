@@ -102,8 +102,8 @@ def _show_provider_workspace(window, engine_module) -> None:
     )
     style.map(
         "Galaxy.AIProviders.Treeview",
-        background=[("selected", ui.PANEL_3)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["selection_fill"])],
+        foreground=[("selected", ui.COLOR["selection_text"])],
     )
 
     columns = ("name", "protocol", "model", "ready", "test")

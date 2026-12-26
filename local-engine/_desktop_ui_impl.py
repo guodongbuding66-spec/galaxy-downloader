@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import messagebox, ttk, font as tkfont
 from typing import Any, Callable
 
 from desktop_design_tokens import COLOR
@@ -12,22 +12,24 @@ from desktop_hooks import run_after_build_ui_hooks, run_queue_row_hooks, run_que
 from media_policy import aria2c_available, load_preferences, save_preferences
 from update_check import check_latest_stable
 
-BG = "#080C14"
-PANEL = "#0F1624"
-PANEL_2 = "#141E30"
-PANEL_3 = "#1A2740"
-BORDER = "#25324B"
-BORDER_SOFT = "#1C2940"
-TEXT = "#F6F8FC"
-MUTED = "#9AA6BB"
-SUBTLE = "#6F7D95"
-ACCENT = "#7C6CFF"
-ACCENT_HOVER = "#9185FF"
-CYAN = "#36D7C4"
-SUCCESS = "#45D18A"
-DANGER = "#FF6278"
-DANGER_HOVER = "#FF788B"
-WARNING = "#F2B84B"
+# Populate defaults at import, including callers entering through this legacy
+# implementation rather than the facade. Both use the same startup palette.
+BG = COLOR["bg"]
+PANEL = COLOR["surface"]
+PANEL_2 = COLOR["surface_raised"]
+PANEL_3 = COLOR["surface_elevated"]
+BORDER = COLOR["border"]
+BORDER_SOFT = COLOR["border_subtle"]
+TEXT = COLOR["text_primary"]
+MUTED = COLOR["text_secondary"]
+SUBTLE = COLOR["text_subtle"]
+ACCENT = COLOR["accent"]
+ACCENT_HOVER = COLOR["accent_hover"]
+CYAN = COLOR["info"]
+SUCCESS = COLOR["success"]
+DANGER = COLOR["danger"]
+DANGER_HOVER = COLOR["danger_hover"]
+WARNING = COLOR["warning"]
 WEBSITE_URL = "https://galaxy-downloader.guodongbuding66.workers.dev/zh"
 
 SPONSOR_LABELS: tuple[tuple[str, str], ...] = (
@@ -56,7 +58,7 @@ class ActionButton(tk.Button):
         compact: bool = False,
     ) -> None:
         palette = {
-            "primary": (COLOR["button_primary"], TEXT, COLOR["button_primary_hover"]),
+            "primary": (COLOR["button_primary"], COLOR["button_primary_text"], COLOR["button_primary_hover"]),
             "danger": (COLOR["button_danger"], COLOR["button_danger_text"], COLOR["button_danger_hover"]),
             "secondary": (PANEL_3, TEXT, COLOR["secondary_hover"]),
             "ghost": (PANEL, MUTED, PANEL_2),
@@ -486,7 +488,7 @@ def install_desktop_ui(engine_module):
             title = str(status.get("status") or "")
             detail = str(status.get("detail") or "")
             display_title = {
-                "ready": "就绪", "starting": "正在准备", "downloading": "正在下载",
+                "ready": "就绪", "starting": "正在准备", "resuming": "正在继续", "downloading": "正在下载",
                 "processing": "正在处理", "completed": "下载完成", "pausing": "正在暂停",
                 "paused": "已暂停", "cancelling": "正在取消", "cancelled": "已取消",
                 "failed": "下载失败",
@@ -530,16 +532,23 @@ def install_desktop_ui(engine_module):
                 label = "0%"
             else:
                 label = "正在准备"
-            window._percent_text_var.set(label)
+            presenter = getattr(window, "_galaxy_transfer_presentation", None)
+            window._percent_text_var.set("" if state == "ready" and presenter is not None else label)
             bar = getattr(window, "_galaxy_progress_bar", None)
-            indeterminate = bool(status.get("busy")) and not determinate and state not in {"failed", "cancelled", "paused"}
+            # The current native workbench owns a state-aware compact
+            # presentation. Legacy native layouts retain their original bar.
+            if presenter is None:
+                indeterminate = bool(status.get("busy")) and not determinate and state not in {"failed", "cancelled", "paused"}
+            else:
+                indeterminate = presenter.update(status)
             if bar is not None and indeterminate != getattr(window, "_galaxy_progress_indeterminate", False):
                 if indeterminate:
                     bar.configure(variable="", mode="indeterminate")
                     bar.start(80)
                 else:
                     bar.stop()
-                    bar.configure(mode="determinate", variable=window.percent_var)
+                    variable = presenter.progress_value if presenter is not None else window.percent_var
+                    bar.configure(mode="determinate", variable=variable)
                 window._galaxy_progress_indeterminate = indeterminate
         except Exception:
             pass
@@ -580,10 +589,189 @@ def install_desktop_ui(engine_module):
     return window_cls
 
 
+def _queue_row_action(master, *, text: str, command, disabled: bool = False):
+    """The actual waiting-row command, with a measured native hit target."""
+    button = ActionButton(master, text=text, command=command, kind="ghost", compact=True)
+    # The shared native ActionButton normally supplies this already; retain
+    # a 44x44 target even for an older facade/font with very narrow glyphs.
+    for padding, requested in (("padx", button.winfo_reqwidth()), ("pady", button.winfo_reqheight())):
+        extra = max(0, (44 - requested + 1) // 2)
+        if extra:
+            button.configure(**{padding: int(button.cget(padding)) + extra})
+    if disabled:
+        button.state(["disabled"])
+        # The shared native ActionButton opts into focus explicitly. At a
+        # queue boundary that would leave an inert control in Tab order.
+        button.configure(takefocus=False)
+    return button
+
+
+def _capture_queue_row_focus(window, panel):
+    focus = str(window.tk.call("focus"))
+    for index, row in enumerate(panel.winfo_children()):
+        for action, button in getattr(row, "_galaxy_queue_action_buttons", {}).items():
+            if focus == str(button) and button.winfo_viewable():
+                return (getattr(row, "_galaxy_queue_job_id", ""), action, index, focus)
+    return None
+
+
+def _restore_queue_row_focus(window, panel, saved):
+    if saved is None:
+        return
+    job_id, action, index, old_path = saved
+    rows = [row for row in panel.winfo_children() if getattr(row, "_galaxy_queue_job_id", "")]
+    row = next((item for item in rows if item._galaxy_queue_job_id == job_id), None)
+    if row is None and rows:
+        # Removal: next waiting row at that position, otherwise previous.
+        row = rows[min(index, len(rows)-1)]
+    target = None
+    if row is not None:
+        buttons = row._galaxy_queue_action_buttons
+        # Moving to an endpoint can make the original direction disabled.
+        # Prefer its enabled opposite on the same logical item, not a
+        # different job or a dead widget.
+        opposite = {"up": "down", "down": "up", "remove": "remove"}[action]
+        for name in (action, opposite, "remove", "up", "down"):
+            candidate = buttons.get(name)
+            if candidate is not None and str(candidate.cget("state")) != "disabled":
+                target = candidate
+                break
+    if target is None:
+        target = getattr(window, "_queue_pause_button", None)
+    if target is None:
+        return
+
+    # New widgets map at idle. Cancel the prior one-shot on destruction or a
+    # newer render and do not override a different current user focus.
+    old_timer = getattr(window, "_galaxy_queue_focus_timer", None)
+    if old_timer is not None:
+        try:
+            window.after_cancel(old_timer)
+        except tk.TclError:
+            pass
+    if not getattr(panel, "_galaxy_queue_focus_cleanup_bound", False):
+        panel._galaxy_queue_focus_cleanup_bound = True
+        def dispose(event):
+            if event.widget is panel:
+                pending = getattr(window, "_galaxy_queue_focus_timer", None)
+                window._galaxy_queue_focus_timer = None
+                if pending is not None:
+                    try:
+                        window.after_cancel(pending)
+                    except tk.TclError:
+                        pass
+        panel.bind("<Destroy>", dispose, add="+")
+
+    def restore(attempt=0):
+        window._galaxy_queue_focus_timer = None
+        try:
+            focus = str(window.tk.call("focus"))
+            if (not target.winfo_exists() or str(target.cget("state")) == "disabled"
+                    or focus not in {"", str(window), old_path, str(target)}
+                    or not panel.winfo_viewable()):
+                return
+            if target.winfo_viewable():
+                target.focus_set()
+            elif attempt < 8:
+                # The wrapped row can need a second native geometry/map
+                # pass after idle. Retry only this owned focus target with
+                # a short finite budget, never after a different user focus.
+                window._galaxy_queue_focus_timer = window.after(16, lambda: restore(attempt+1))
+        except tk.TclError:
+            pass
+    # Do not restore in a nested idle flush while Tk's original Button
+    # key/mouse class binding is still unwinding on the destroyed widget.
+    # The next native frame is bounded and the same focus guards apply.
+    window._galaxy_queue_focus_timer = window.after(16, restore)
+
+
+def _arrange_queue_row(row, badge, text, labels, actions):
+    """Measure the real title and controls, wrapping only when needed."""
+    row.grid_columnconfigure(1, weight=1)
+    gap = int(LAYOUT["inline"])
+    none = LAYOUT["none"]
+    badge.grid(row=0, column=0, sticky="nw", padx=(none, gap))
+    text.grid(row=0, column=1, sticky="ew")
+    ordered = [row._galaxy_queue_action_buttons[key]
+               for key in ("up", "down", "remove") if key in row._galaxy_queue_action_buttons]
+    natural_text = max((tkfont.Font(master=w, font=w.cget("font")).measure(w.cget("text")) + 4
+                        for w in labels), default=1)
+    layout = None
+
+    def fit_text(event):
+        width = max(1, event.width-2)
+        for label in labels:
+            if int(label.cget("wraplength")) != width:
+                label.configure(wraplength=width)
+    text.bind("<Configure>", fit_text, add="+")
+
+    def fit(event=None):
+        nonlocal layout
+        width = max(1, (event.width if event is not None else row.winfo_width())
+                    - 2 * (int(row.cget("padx")) + int(row.cget("bd")) + int(row.cget("highlightthickness"))))
+        if not ordered:
+            text.grid_configure(columnspan=2)
+            return
+        total = sum(w.winfo_reqwidth() for w in ordered) + gap*(len(ordered)-1)
+        inline = width >= badge.winfo_reqwidth() + gap + natural_text + gap + total
+        columns = len(ordered)
+        if not inline:
+            # Normally the three actions fit below even in the wide rail's
+            # narrow column. Very narrow widths get extra rows, never tiny
+            # targets or clipped titles.
+            for count in range(len(ordered), 0, -1):
+                required = sum(max(w.winfo_reqwidth() for w in ordered[i::count])
+                               for i in range(count)) + gap*(count-1)
+                if required <= width or count == 1:
+                    columns = count
+                    break
+        key = (inline, columns)
+        if key == layout:
+            return
+        layout = key
+        if inline:
+            text.grid_configure(columnspan=1)
+            actions.grid(row=0, column=2, sticky="e", padx=(gap, none), pady=none)
+        else:
+            text.grid_configure(columnspan=2)
+            actions.grid(row=1, column=0, columnspan=3, sticky="e", padx=none, pady=(gap, none))
+        # Reconfigure already-managed controls in place. Unmapping every
+        # button during a width change loses native keyboard focus on some
+        # Tk/font/window-manager combinations even when the identity survives.
+        for idx, button in enumerate(ordered):
+            col = idx % columns
+            button.grid(row=idx//columns, column=col, sticky="e",
+                        padx=(none, gap if col < columns-1 else none), pady=(gap if idx >= columns else none, none))
+    row.bind("<Configure>", fit, add="+")
+    fit()
+
+
 def _render_queue(window, pending: list[Any]) -> None:
     panel = window._queue_panel
+    compact = getattr(window, "_galaxy_transfer_presentation", None) is not None
+    if compact and not pending:
+        existing = getattr(window, "_galaxy_queue_empty_label", None)
+        if existing is not None and existing.winfo_exists() and existing.master is panel:
+            # An unchanged empty queue should not rebuild every timer tick.
+            return
+    # An unchanged waiting list must not destroy focused cancel/reorder
+    # widgets on every 650 ms timer (including while the other compact pane
+    # is shown). A new identity/order or visible label still rebuilds it.
+    key = tuple((id(item), str(getattr(item, "job_id", "")),
+                 str(getattr(item, "label", "")), str(getattr(item, "source_host", "")))
+                for item in pending)
+    if compact and pending and getattr(window, "_galaxy_queue_render_key", None) == key and panel.winfo_children():
+        return
+    window._galaxy_queue_render_key = key
+    saved_focus = _capture_queue_row_focus(window, panel)
     for child in panel.winfo_children():
         child.destroy()
+    if compact:
+        # Grid keeps the complete vertical list while a canvas reports
+        # its old height during width-dependent row wrapping. Pack can
+        # temporarily unmap the focused last row when earlier rows grow.
+        panel.grid_columnconfigure(0, weight=1)
+    window._galaxy_queue_empty_label = None
     if not pending:
         empty = tk.Frame(
             panel,
@@ -591,17 +779,34 @@ def _render_queue(window, pending: list[Any]) -> None:
             padx=LAYOUT["micro"],
             pady=LAYOUT["inline"],
         )
-        empty.pack(fill="x")
-        _label(empty, "暂无等待任务", size=9, weight="bold", bg=PANEL).pack(anchor="w")
-        _label(
-            empty,
-            "提交新任务后自动排队。",
-            size=8,
-            color=MUTED,
-            bg=PANEL,
-            wraplength=245,
-            justify="left",
-        ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        if compact:
+            empty.grid(row=0, column=0, sticky="ew")
+        else:
+            empty.pack(fill="x")
+        if compact:
+            label = _label(empty, "暂无等待任务。提交新任务后会自动排队。", size="body",
+                           color=MUTED, bg=PANEL, wraplength=245, justify="left", anchor="w")
+            label.pack(fill="x", anchor="w")
+
+            def fit_empty(event):
+                width = max(1, event.width)
+                if int(label.cget("wraplength")) != width:
+                    label.configure(wraplength=width)
+
+            label.bind("<Configure>", fit_empty, add="+")
+            window._galaxy_queue_empty_label = empty
+        else:
+            _label(empty, "暂无等待任务", size=9, weight="bold", bg=PANEL).pack(anchor="w")
+            _label(
+                empty,
+                "提交新任务后自动排队。",
+                size=8,
+                color=MUTED,
+                bg=PANEL,
+                wraplength=245,
+                justify="left",
+            ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        _restore_queue_row_focus(window, panel, saved_focus)
         return
 
     for index, queued in enumerate(pending[:8], start=1):
@@ -613,43 +818,41 @@ def _render_queue(window, pending: list[Any]) -> None:
             highlightthickness=1,
             highlightbackground=BORDER_SOFT,
         )
-        row.pack(fill="x", pady=(LAYOUT["none"], LAYOUT["inline"]))
+        if compact:
+            row.grid(row=index-1, column=0, sticky="ew", pady=(LAYOUT["none"], LAYOUT["inline"]))
+        else:
+            row.pack(fill="x", pady=(LAYOUT["none"], LAYOUT["inline"]))
         number = tk.Frame(row, bg=PANEL_3, padx=LAYOUT["inline"], pady=LAYOUT["micro"])
-        number.pack(side="left", padx=(LAYOUT["none"], LAYOUT["inline"]))
         _label(number, f"{index:02d}", size=7, weight="bold", color=ACCENT_HOVER, bg=PANEL_3).pack()
         text = tk.Frame(row, bg=PANEL_2)
-        text.pack(side="left", fill="x", expand=True)
         label = str(getattr(queued, "label", "Queued download") or "Queued download")
         host = str(getattr(queued, "source_host", "") or "")
-        _label(text, label[:34], size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
+        title = _label(text, label[:34], size=8, weight="bold", bg=PANEL_2,
+                       wraplength=220, justify="left", anchor="w")
+        title.pack(fill="x")
+        labels = [title]
         if host:
-            _label(text, host[:32], size=7, color=SUBTLE, bg=PANEL_2).pack(
-                anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"])
-            )
+            host_label = _label(text, host[:32], size=7, color=SUBTLE, bg=PANEL_2,
+                                wraplength=220, justify="left", anchor="w")
+            host_label.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+            labels.append(host_label)
         job_id = str(getattr(queued, "job_id", "") or "")
-        if job_id:
-            cancel = tk.Button(
-                row,
-                text="×",
-                command=lambda value=job_id: _cancel_queued_from_ui(window, value),
-                font=("Segoe UI", 10, "bold"),
-                bg=PANEL_2,
-                fg=SUBTLE,
-                activebackground=PANEL_3,
-                activeforeground=DANGER,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-                padx=LAYOUT["micro"],
-                pady=LAYOUT["micro"],
-            )
-            cancel.pack(side="right", padx=(LAYOUT["micro"], LAYOUT["none"]))
+        row._galaxy_queue_job_id = job_id
+        row._galaxy_queue_action_buttons = {}
+        actions = tk.Frame(row, bg=PANEL_2)
+        row._galaxy_queue_action_area = actions
         run_queue_row_hooks(window, row, queued, index - 1, pending)
+        if job_id:
+            row._galaxy_queue_action_buttons["remove"] = _queue_row_action(
+                actions, text="移除", command=lambda value=job_id: _cancel_queued_from_ui(window, value))
+        _arrange_queue_row(row, number, text, labels, actions)
     if len(pending) > 8:
-        _label(panel, f"另有 {len(pending) - 8} 项等待", size=8, color=MUTED).pack(
-            anchor="w", padx=LAYOUT["micro"], pady=(LAYOUT["micro"], LAYOUT["none"])
-        )
+        more = _label(panel, f"另有 {len(pending) - 8} 项等待", size=8, color=MUTED)
+        if compact:
+            more.grid(row=8, column=0, sticky="w", padx=LAYOUT["micro"], pady=(LAYOUT["micro"], LAYOUT["none"]))
+        else:
+            more.pack(anchor="w", padx=LAYOUT["micro"], pady=(LAYOUT["micro"], LAYOUT["none"]))
+    _restore_queue_row_focus(window, panel, saved_focus)
 
 
 def _cancel_queued_from_ui(window, job_id: str) -> None:

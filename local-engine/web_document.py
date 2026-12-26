@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from http.client import HTTPException
 import html as html_lib
 import ipaddress
 import json
 import re
 import socket
+import threading
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser
@@ -12,6 +14,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from yt_dlp import YoutubeDL
+from parse_cancellation import ParseCancelled, access_failure, cancelled_result, ensure_active, open_parse_response, transport_failure
 
 MAX_HTML_BYTES = 8 * 1024 * 1024
 MAX_IMAGES = 120
@@ -122,17 +125,51 @@ def _safe_hostname(hostname: str) -> bool:
 def _safe_http_url(value: str) -> bool:
     try:
         parsed = urlparse(value)
+        _ = parsed.port
+        return (parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+                and parsed.username is None and parsed.password is None
+                and _safe_hostname(parsed.hostname))
     except ValueError:
         return False
-    return parsed.scheme in {"http", "https"} and bool(parsed.hostname) and _safe_hostname(parsed.hostname)
+
+
+class DocumentAccessError(ValueError):
+    pass
+
+
+def _origin(value: str) -> tuple[str, str, int]:
+    parsed = urlparse(value)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("redirect must be credential-free HTTP(S)")
+    port = parsed.port
+    return scheme, parsed.hostname.lower(), port if port is not None else (443 if scheme == "https" else 80)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        target = urljoin(req.full_url, newurl)
+        try:
+            target = urljoin(req.full_url, newurl)
+            previous, following = _origin(req.full_url), _origin(target)
+        except ValueError as exc:
+            if fp is not None:
+                fp.close()
+            raise DocumentAccessError("重定向地址无效或包含凭据。") from exc
         if not _safe_http_url(target):
-            raise urllib.error.HTTPError(target, 403, "Unsafe redirect target", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, target)
+            if fp is not None:
+                fp.close()
+            raise DocumentAccessError("重定向目标不是已验证的公网 HTTP(S) 地址。")
+        if previous[0] == "https" and following[0] != "https":
+            if fp is not None:
+                fp.close()
+            raise DocumentAccessError("已阻止 HTTPS 降级重定向。")
+        redirect = super().redirect_request(req, fp, code, msg, headers, target)
+        if redirect is not None and previous != following:
+            # Cookie was manually derived for the selected source origin.
+            # urllib otherwise copies it to a different public host.
+            for header in ("Cookie", "Authorization", "Proxy-authorization", "Referer", "Origin", "X-current-url"):
+                redirect.remove_header(header)
+        return redirect
 
 
 def _browser_cookie_header(source_url: str, browser: str) -> str:
@@ -151,9 +188,10 @@ def _browser_cookie_header(source_url: str, browser: str) -> str:
         return request.get_header("Cookie") or ""
 
 
-def _fetch_html(source_url: str, browser: str) -> tuple[str, str]:
+def _fetch_html(source_url: str, browser: str, *, cancel_event: threading.Event | None = None) -> tuple[str, str]:
+    ensure_active(cancel_event)
     if not _safe_http_url(source_url):
-        raise ValueError("URL is not allowed")
+        raise DocumentAccessError("URL is not allowed")
 
     headers = {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
@@ -161,16 +199,25 @@ def _fetch_html(source_url: str, browser: str) -> tuple[str, str]:
         "Accept-Encoding": "identity",
         "User-Agent": USER_AGENT,
     }
+    ensure_active(cancel_event)
     cookie = _browser_cookie_header(source_url, browser)
+    ensure_active(cancel_event)
     if cookie:
         headers["Cookie"] = cookie
 
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    redirect = _SafeRedirectHandler()
     request = urllib.request.Request(source_url, headers=headers, method="GET")
-    with opener.open(request, timeout=25) as response:
+    ensure_active(cancel_event)
+    response_context = (
+        urllib.request.build_opener(redirect).open(request, timeout=25)
+        if cancel_event is None else
+        open_parse_response(request, redirect, timeout=25, cancel_event=cancel_event)
+    )
+    with response_context as response:
+        ensure_active(cancel_event)
         final_url = response.geturl()
         if not _safe_http_url(final_url):
-            raise ValueError("URL redirect is not allowed")
+            raise DocumentAccessError("URL redirect is not allowed")
         content_type = str(response.headers.get("Content-Type") or "")
         if content_type and not re.search(r"(?:text/html|application/xhtml\+xml|text/plain)", content_type, re.I):
             raise ValueError(f"Unsupported document content type: {content_type}")
@@ -178,6 +225,7 @@ def _fetch_html(source_url: str, browser: str) -> tuple[str, str]:
         if declared.isdigit() and int(declared) > MAX_HTML_BYTES:
             raise ValueError("Document is too large")
         payload = response.read(MAX_HTML_BYTES + 1)
+        ensure_active(cancel_event)
         if len(payload) > MAX_HTML_BYTES:
             raise ValueError("Document is too large")
         charset = response.headers.get_content_charset() or "utf-8"
@@ -497,25 +545,39 @@ def _document_payload(source_url: str, raw_html: str, final_url: str, browser: s
     }
 
 
-def parse_web_document(source_url: str, browser: str = "none") -> dict[str, Any]:
+def parse_web_document(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     if not should_try_web_document(source_url):
         return {"success": False, "code": "UNSUPPORTED_PLATFORM", "status": 422, "error": "Prefer media parser"}
     try:
-        raw_html, final_url = _fetch_html(source_url, browser)
+        ensure_active(cancel_event)
+        raw_html, final_url = (_fetch_html(source_url, browser) if cancel_event is None
+                               else _fetch_html(source_url, browser, cancel_event=cancel_event))
+        ensure_active(cancel_event)
         payload = _document_payload(source_url, raw_html, final_url, browser)
+        ensure_active(cancel_event)
         if payload is not None:
             return payload
         return {"success": False, "code": "UNSUPPORTED_PLATFORM", "status": 422, "error": "No document media found"}
+    except ParseCancelled:
+        return cancelled_result()
+    except DocumentAccessError as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled_result()
+        return {"success": False, "code": "ACCESS_DENIED", "status": 403, "error": str(exc)}
     except urllib.error.HTTPError as exc:
-        if exc.code in {401, 403}:
-            return {
-                "success": False,
-                "code": "AUTH_REQUIRED",
-                "status": 401,
-                "error": "该网页拒绝匿名访问。请使用已登录目标平台的浏览器重试。",
-            }
+        exc.close()
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled_result()
+        if exc.code in {408, 429} or 500 <= exc.code <= 599:
+            return transport_failure(exc.code)
+        if exc.code in {401, 403, 404, 410, 451}:
+            return access_failure(exc.code)
         return {"success": False, "code": "PARSE_FAILED", "status": 502, "error": f"Document request failed (HTTP {exc.code})"}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, HTTPException) as exc:
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled_result()
+        return transport_failure(timed_out=isinstance(getattr(exc, "reason", exc), TimeoutError))
+    except ValueError as exc:
         return {"success": False, "code": "PARSE_FAILED", "status": 502, "error": str(exc)}
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "code": "PARSE_FAILED", "status": 502, "error": f"Document parser failed: {exc}"}

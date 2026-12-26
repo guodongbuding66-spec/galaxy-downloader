@@ -186,8 +186,8 @@ def _show_history_manager(window, engine_module) -> None:
     )
     style.map(
         "Galaxy.History.Treeview",
-        background=[("selected", ui.PANEL_3)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["selection_fill"])],
+        foreground=[("selected", ui.COLOR["selection_text"])],
     )
 
     columns = ("time", "state", "source", "quality", "duration", "file")
@@ -488,19 +488,37 @@ def _show_queue_manager(window, engine_module) -> None:
     pause_button = ui.ActionButton(footer, text="暂停/继续", command=toggle_pause, kind="secondary", compact=True)
     pause_button.pack(side="right", padx=(0, 7))
 
+    pending_tick = None
+    disposed = False
+
     def tick() -> None:
-        if not _window_exists(dialog):
+        nonlocal pending_tick
+        pending_tick = None
+        if disposed or not _window_exists(dialog):
             return
         refresh()
-        dialog.after(700, tick)
+        if not disposed and _window_exists(dialog):
+            pending_tick = dialog.after(700, tick)
+
+    def dispose(event=None) -> None:
+        nonlocal pending_tick, disposed
+        if disposed or (event is not None and event.widget is not dialog):
+            return
+        disposed = True
+        callback, pending_tick = pending_tick, None
+        if callback is not None:
+            dialog.after_cancel(callback)
+        if getattr(window, "_queue_manager_window", None) is dialog:
+            window._queue_manager_window = None
 
     def close() -> None:
-        window._queue_manager_window = None
+        dispose()
         dialog.destroy()
 
+    dialog.bind("<Destroy>", dispose, add="+")
     dialog.protocol("WM_DELETE_WINDOW", close)
     refresh(force=True)
-    dialog.after(700, tick)
+    pending_tick = dialog.after(700, tick)
 
 
 def _show_settings(window, engine_module) -> None:

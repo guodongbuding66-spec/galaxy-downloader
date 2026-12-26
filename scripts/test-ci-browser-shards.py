@@ -27,6 +27,7 @@ import alert_dialog_motion_evidence as alert_motion_ui
 import support_layout_evidence as support_ui
 import document_actions_evidence as document_ui
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -73,13 +74,86 @@ def audit_env_blocks(text):
         keys=[]
         for child in block:
             match=re.match(rf"^ {{{indent+2}}}(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1:",child)
-            if match:keys.append(match[2].casefold())
+            if match:
+                key=match[2].casefold()
+                keys.append(key)
+                # A deliberately dead proxy is a useful per-test network
+                # guard. At workflow/job scope it also blocks checkout, pip,
+                # apt and uploads before any actual acceptance can run.
+                value=child[match.end():].split("#",1)[0].strip().strip("'\"")
+                if indent in {0,4} and key in {"http_proxy","https_proxy","all_proxy"} and re.fullmatch(
+                    r"https?://(?:127\.0\.0\.1|localhost|\[::1\]):9/?",value,re.I
+                ):
+                    problems.append(f"line {i+1}: loopback-only test proxy must be step-scoped")
         if len(keys)!=len(set(keys)):problems.append(f"line {i+1}: case-insensitive environment key collision")
         for expression in re.findall(r"\$\{\{(.*?)\}\}","\n".join(block),re.S):
             expression=re.sub(r"'(?:[^']|'')*'","",expression)
             contexts=set(re.findall(r"(?<![\w.-])([A-Za-z_][\w-]*)\s*\.",expression))
             unexpected=contexts-available[indent]
             if unexpected:problems.append(f"line {i+1}: unavailable context(s) {sorted(unexpected)} in env")
+    return problems
+
+
+# PowerShell's default ErrorActionPreference does not stop on a nonzero
+# external process. This lightweight lint catches the conventional Windows
+# runner blocks used here; not a general YAML parser or PowerShell evaluator.
+def audit_windows_native_steps(text):
+    problems=[]
+    lines=text.splitlines()
+    jobs_index=next((i for i,l in enumerate(lines) if re.fullmatch(r"jobs:\s*",l)),None)
+    if jobs_index is None:return problems
+    starts=[i for i in range(jobs_index+1,len(lines)) if re.fullmatch(r"  [\w-]+:\s*(?:#.*)?",lines[i])]
+    for first,last in zip(starts,starts[1:]+[len(lines)]):
+        job=lines[first:last]
+        runs_on=next((l for l in job if re.match(r"^    runs-on:",l)), "")
+        if "windows" not in runs_on.lower() and not ("matrix." in runs_on and any("windows" in l.lower() for l in job[:next((i for i,l in enumerate(job) if re.match(r"^    steps:",l)),len(job))])):continue
+        steps=[i for i,l in enumerate(job) if re.match(r"^      - ",l)]
+        for a,b in zip(steps,steps[1:]+[len(job)]):
+            step=job[a:b]
+            if any(re.match(r"^        shell:\s*(?:bash|sh)\b",l) for l in step):continue
+            run=next((i for i,l in enumerate(step) if re.match(r"^ {6,8}(?:- )?run:\s*\|[-+]?\s*$",l)),None)
+            if run is None:continue
+            # Collapse conventional PowerShell backtick continuations into a
+            # single logical command, so the immediately following guard can
+            # still be recognized for a multiline py_compile or native check.
+            body=[]
+            pending=""
+            for line in step[run+1:]:
+                line=line.strip()
+                if not line or line.startswith("#"):continue
+                pending+=line
+                if pending.endswith("`"):
+                    pending=pending[:-1].rstrip()+" "
+                else:
+                    body.append(pending);pending=""
+            if pending:body.append(pending)
+            native=[i for i,l in enumerate(body) if re.match(r"(?:&\s*)?(?:python(?:3|\.exe)?|py|pytest|node|pnpm|npm)\s+",l,re.I)]
+            if len(native)<2:continue
+            # Accept the documented hosted-runner preference idiom only as
+            # unconditional leading assignments. A search anywhere in the
+            # prefix (for example, in `if ($false) { ... }`) is not a guard.
+            expected={"ErrorActionPreference":r"['\"]Stop['\"]",
+                      "PSNativeCommandUseErrorActionPreference":r"\$true"}
+            prefix=body[:native[0]]
+            leading=set()
+            for line in prefix:
+                name=next((k for k,v in expected.items() if re.fullmatch(rf"\${k}\s*=\s*{v}",line,re.I)),None)
+                if name is None:break
+                leading.add(name)
+            # A later direct rewrite of either setting invalidates this
+            # narrow proof; require explicit guards instead in such a block.
+            rewrites=[l for l in body[len(leading):] if re.search(r"\$(?:ErrorActionPreference|PSNativeCommandUseErrorActionPreference)\s*=",l,re.I)]
+            if leading==set(expected) and not rewrites:continue
+            guard=r"if\s*\(\$LASTEXITCODE\s*-ne\s*0\)\s*\{\s*(?:exit|throw)\b"
+            for i in native[:-1]:
+                # Check the first statement after the native command, not an
+                # arbitrary later guard: another executable could overwrite
+                # LASTEXITCODE before the check. Inline and two-line guard
+                # forms are both supported, including multiline commands.
+                inline=re.match(rf"^[^;]+;\s*{guard}",body[i],re.I)
+                next_lines="\n".join(body[i+1:i+3])
+                if not inline and not re.match(guard,next_lines,re.I):
+                    problems.append(f"line {first+a+1}: unguarded Windows native command before another check: {body[i]}")
     return problems
 
 
@@ -439,6 +513,83 @@ class Shards(unittest.TestCase):
                 if fault!="missing":
                     with self.assertRaises((ValueError,OSError)):motion_ui.verify(folder,create=True)
 
+    def test_workflows_cannot_mask_windows_native_test_failures(self):
+        workflows=sorted((Path(__file__).resolve().parents[1]/".github/workflows").glob("*.y*ml"))
+        self.assertGreater(len(workflows),100)
+        errors=[f"{p.name}:{error}" for p in workflows for error in audit_windows_native_steps(p.read_text())]
+        self.assertEqual(errors,[])
+
+    def test_release_tag_verification_with_real_local_git(self):
+        # Real local bare Git repository; no protected remote operations.
+        script=Path(__file__).resolve().parent/"verify-release-tag.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            home=Path(tmp);repo=home/"source";remote=home/"origin.git";repo.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git",*args],cwd=repo,text=True,stderr=subprocess.STDOUT).strip()
+            git("init","-q");git("config","user.name","Fixture")
+            git("config","user.email","fixture@example.invalid")
+            (repo/"fixture.txt").write_text("first");git("add","fixture.txt");git("commit","-qm","first");old=git("rev-parse","HEAD")
+            (repo/"fixture.txt").write_text("second");git("commit","-qam","second");head=git("rev-parse","HEAD")
+            subprocess.run(["git","init","-q","--bare",str(remote)],check=True)
+            git("remote","add","origin",str(remote))
+            def verify(tag,sha=head,*extra):
+                return subprocess.run([sys.executable,str(script),tag,sha,*extra],cwd=repo,text=True,capture_output=True)
+            self.assertEqual(verify("local-engine-v1.0.0",head,"--allow-missing").stdout.strip(),"missing")
+            self.assertNotEqual(verify("local-engine-v1.0.0").returncode,0)
+            for tag,args in (("local-engine-v1.0.1",("local-engine-v1.0.1",head)),
+                             ("local-engine-v1.0.2",("-a","local-engine-v1.0.2",head,"-m","fixture")),
+                             ("local-engine-v1.0.3",("local-engine-v1.0.3",old))):
+                git("tag",*args);git("push","origin",f"refs/tags/{tag}:refs/tags/{tag}")
+            for tag in ("local-engine-v1.0.1","local-engine-v1.0.2"):
+                result=verify(tag);self.assertEqual((result.returncode,result.stdout.strip()),(0,"verified"),result.stderr)
+            self.assertNotEqual(verify("local-engine-v1.0.3").returncode,0)
+            self.assertNotEqual(verify("local-engine-v1.0.3",old).returncode,0)
+            self.assertNotEqual(verify("invalid/release").returncode,0)
+            git("remote","set-url","origin",str(home/"missing.git"))
+            self.assertNotEqual(verify("local-engine-v1.0.1").returncode,0)
+
+    def test_windows_native_guard_contract(self):
+        bad="""jobs:
+  qa:
+    runs-on: windows-latest
+    steps:
+      - name: Test
+        run: |
+          python first.py
+          python second.py
+"""
+        self.assertEqual(len(audit_windows_native_steps(bad)),1)
+        self.assertEqual(audit_windows_native_steps(bad.replace("          python first.py","          python first.py\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }")),[])
+        self.assertEqual(audit_windows_native_steps(bad.replace("        run: |","        shell: bash\n        run: |")),[])
+        self.assertEqual(audit_windows_native_steps(bad.replace("          python first.py","          $ErrorActionPreference = 'Stop'\n          $PSNativeCommandUseErrorActionPreference = $true\n          python first.py")),[])
+        self.assertEqual(len(audit_windows_native_steps(bad.replace("          python first.py","          $ErrorActionPreference = 'Stop'\n          python first.py"))),1)
+
+    def test_windows_native_guard_is_immediate_and_unconditional(self):
+        prefix="""jobs:
+  qa:
+    runs-on: windows-latest
+    steps:
+      - name: Test
+        run: |
+"""
+        def audit(*lines):
+            return audit_windows_native_steps(prefix+"\n".join("          "+line for line in lines))
+        guard="if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+        self.assertTrue(audit("python first.py","git status",guard,"python second.py"))
+        self.assertTrue(audit("if ($false) {", "  $ErrorActionPreference = 'Stop'",
+                              "  $PSNativeCommandUseErrorActionPreference = $true", "}",
+                              "python first.py", "python second.py"))
+        self.assertTrue(audit("$ErrorActionPreference = 'Stop'", "$PSNativeCommandUseErrorActionPreference = $true",
+                              "python first.py", "$PSNativeCommandUseErrorActionPreference = $false",
+                              "python second.py", "python third.py"))
+        self.assertEqual(audit("python first.py",guard,"python second.py"),[])
+        self.assertEqual(audit("python first.py; "+guard,"python second.py"),[])
+        self.assertEqual(audit("python -m py_compile `", "  first.py `", "  second.py",
+                               "if ($LASTEXITCODE -ne 0) {", "  throw 'compile failed'", "}",
+                               "python second.py"),[])
+        self.assertEqual(audit("$ErrorActionPreference = 'Stop'", "$PSNativeCommandUseErrorActionPreference = $true",
+                               "python -m py_compile `", "  first.py `", "  second.py", "python second.py"),[])
+
     def test_workflow_env_context_without_runner_and_no_case_collisions(self):
         root=Path(__file__).resolve().parents[1]/".github/workflows"
         workflows=sorted([*root.glob("*.yml"),*root.glob("*.yaml")])
@@ -466,6 +617,17 @@ class Shards(unittest.TestCase):
         run: echo ok
 """
         self.assertEqual(audit_env_blocks(step),[])
+
+    def test_dead_proxy_cannot_block_checkout_or_dependency_setup(self):
+        root="env:\n  HTTPS_PROXY: 'http://127.0.0.1:9'\njobs:\n  demo:\n    steps:\n      - uses: actions/checkout@v4\n"
+        job="jobs:\n  demo:\n    env:\n      all_proxy: http://localhost:9 # isolate test only\n    steps:\n      - uses: actions/checkout@v4\n"
+        step="jobs:\n  demo:\n    steps:\n      - uses: actions/checkout@v4\n      - env:\n          HTTP_PROXY: http://127.0.0.1:9\n        run: python owned_fixture.py\n"
+        for bad in (root,job):
+            errors=audit_env_blocks(bad)
+            self.assertEqual(len(errors),1)
+            self.assertIn("step-scoped",errors[0])
+        self.assertEqual(audit_env_blocks(step),[])
+        self.assertEqual(audit_env_blocks(job.replace(":9 #",":9000 #")),[])
 
     def test_named_required_gate_and_exact_matrix_status_contract(self):
         # Check the conventional CI workflow skeleton and execute the actual

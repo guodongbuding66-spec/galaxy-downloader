@@ -53,25 +53,31 @@ def _show_tools(window, engine_module) -> None:
     dialog = tk.Toplevel(window)
     window._tools_window = dialog
     dialog.title("工具管理 · Galaxy Local Engine")
-    dialog.geometry("840x760")
-    dialog.minsize(760, 650)
+    dialog.geometry(f"{min(900, dialog.winfo_screenwidth() - 40)}x{min(760, dialog.winfo_screenheight() - 90)}")
+    dialog.minsize(680, 460)
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
 
     shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
     shell.pack(fill="both", expand=True)
     ui._label(shell, "工具管理", size=16, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(
-        shell,
+    # The explanations scroll with the tools; at high DPI the heading and
+    # three footer actions must not consume the entire compact viewport.
+    from desktop_native_v17 import _scroll_surface
+    viewport, content = _scroll_surface(shell, bg=ui.BG, padding=0)
+    viewport.pack(fill="both", expand=True)
+    intro = ui._label(
+        content,
         "普通启动、刷新和下载不会联网检查工具。只有你主动点击检查或安装/更新时，Galaxy 才访问经过审核的工具源。yt-dlp / FFmpeg 可恢复发行包基线；gallery-dl 是可选托管工具，可随时移除回未安装状态。",
         size=8,
         color=ui.MUTED,
         bg=ui.BG,
-        wraplength=790,
+        wraplength=680,
         justify="left",
-    ).pack(anchor="w", pady=(4, 12))
-
-    card = tk.Frame(shell, bg=ui.PANEL, padx=16, pady=14, highlightthickness=1, highlightbackground=ui.BORDER)
+        anchor="w",
+    )
+    intro.pack(fill="x", anchor="w", pady=(4, 12))
+    card = tk.Frame(content, bg=ui.PANEL, padx=16, pady=14, highlightthickness=1, highlightbackground=ui.BORDER)
     card.pack(fill="both", expand=True)
 
     ytdlp_source_var = tk.StringVar(value="—")
@@ -90,14 +96,22 @@ def _show_tools(window, engine_module) -> None:
         left = tk.Frame(row, bg=ui.PANEL)
         left.pack(side="left", fill="x", expand=True)
         ui._label(left, title, size=10, weight="bold").pack(anchor="w")
-        ui._label(
+        version_label = ui._label(
             left,
             variable=version_var,
             size=8,
             color=ui.SUBTLE,
             wraplength=560,
             justify="left",
-        ).pack(anchor="w", pady=(3, 0))
+            anchor="w",
+        )
+        version_label.pack(fill="x", anchor="w", pady=(3, 0))
+
+        def wrap_version(event):
+            width = max(1, event.width - 4)
+            if int(version_label.cget("wraplength")) != width:
+                version_label.configure(wraplength=width)
+        left.bind("<Configure>", wrap_version, add="+")
         badge = tk.Label(
             row,
             textvariable=source_var,
@@ -108,7 +122,7 @@ def _show_tools(window, engine_module) -> None:
             pady=5,
             bd=0,
         )
-        badge.pack(side="right", padx=(12, 0))
+        badge.pack(before=left, side="right", padx=(12, 0))
 
     tool_row("yt-dlp", ytdlp_source_var, ytdlp_version_var)
     ui._divider(card).pack(fill="x", pady=(2, 10))
@@ -116,14 +130,29 @@ def _show_tools(window, engine_module) -> None:
 
     ffmpeg_actions = tk.Frame(card, bg=ui.PANEL)
     ffmpeg_actions.pack(fill="x", pady=(0, 7))
-    ffmpeg_check_button = ui.ActionButton(ffmpeg_actions, text="检查 FFmpeg 更新", kind="secondary", compact=True)
-    ffmpeg_online_button = ui.ActionButton(ffmpeg_actions, text="在线安装 / 更新 FFmpeg", kind="primary", compact=True)
-    ffmpeg_seed_button = ui.ActionButton(ffmpeg_actions, text="从随包创建托管副本", kind="secondary", compact=True)
-    ffmpeg_reset_button = ui.ActionButton(ffmpeg_actions, text="恢复随包 FFmpeg", kind="ghost", compact=True)
-    ffmpeg_check_button.pack(side="left")
-    ffmpeg_online_button.pack(side="left", padx=(7, 0))
-    ffmpeg_seed_button.pack(side="left", padx=(7, 0))
-    ffmpeg_reset_button.pack(side="left", padx=(7, 0))
+    ffmpeg_check_button = ui.ActionButton(ffmpeg_actions, text="检查 FFmpeg 更新", command=lambda: check_ffmpeg(), kind="secondary", compact=True)
+    ffmpeg_online_button = ui.ActionButton(ffmpeg_actions, text="在线安装 / 更新 FFmpeg", command=lambda: install_ffmpeg_online(), kind="primary", compact=True)
+    ffmpeg_seed_button = ui.ActionButton(ffmpeg_actions, text="从随包创建托管副本", command=lambda: seed_ffmpeg(), kind="secondary", compact=True)
+    ffmpeg_reset_button = ui.ActionButton(ffmpeg_actions, text="恢复随包 FFmpeg", command=lambda: reset_ffmpeg(), kind="ghost", compact=True)
+    def layout_actions(frame, buttons):
+        columns = 0
+
+        def reflow(event=None):
+            nonlocal columns
+            width = event.width if event is not None else frame.winfo_width()
+            desired = 2 if width >= 2 * (max(button.winfo_reqwidth() for button in buttons) + 7) else 1
+            if desired == columns:
+                return
+            columns = desired
+            for col in (0, 1):
+                frame.grid_columnconfigure(col, weight=1 if col < columns else 0, uniform="tool-action" if col < columns else "")
+            for index, button in enumerate(buttons):
+                button.grid(row=index // columns, column=index % columns, sticky="ew", padx=(0, 7), pady=(0, 4))
+
+        frame.bind("<Configure>", reflow, add="+")
+        reflow()
+
+    layout_actions(ffmpeg_actions, (ffmpeg_check_button, ffmpeg_online_button, ffmpeg_seed_button, ffmpeg_reset_button))
 
     ui._label(
         card,
@@ -133,7 +162,8 @@ def _show_tools(window, engine_module) -> None:
         color=ui.CYAN,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w", pady=(2, 7))
+        anchor="w",
+    ).pack(fill="x", anchor="w", pady=(2, 7))
     ui._label(
         card,
         "检查更新只读取可信 provider 的发布元数据，不下载 FFmpeg。在线安装才下载构建，并在 staging 内校验来源、SHA-256、归档布局、资源上限、ffmpeg/ffprobe 可执行性与本地来源元数据，全部通过后才原子替换。",
@@ -141,7 +171,8 @@ def _show_tools(window, engine_module) -> None:
         color=ui.SUBTLE,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w", pady=(0, 3))
+        anchor="w",
+    ).pack(fill="x", anchor="w", pady=(0, 3))
     ui._label(
         card,
         "离线兜底：不联网，只把发行包内已验证的 FFmpeg 复制到 runtime/tools。随包种子没有在线 release identity，因此检查更新时会明确显示“无法精确比较”，不会猜测版本顺序。",
@@ -149,18 +180,17 @@ def _show_tools(window, engine_module) -> None:
         color=ui.SUBTLE,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w", pady=(0, 9))
+        anchor="w",
+    ).pack(fill="x", anchor="w", pady=(0, 9))
 
     ui._divider(card).pack(fill="x", pady=(2, 10))
     tool_row("gallery-dl", gallery_source_var, gallery_version_var)
     gallery_actions = tk.Frame(card, bg=ui.PANEL)
     gallery_actions.pack(fill="x", pady=(0, 7))
-    gallery_check_button = ui.ActionButton(gallery_actions, text="检查 gallery-dl 更新", kind="secondary", compact=True)
-    gallery_online_button = ui.ActionButton(gallery_actions, text="安装 gallery-dl", kind="primary", compact=True)
-    gallery_remove_button = ui.ActionButton(gallery_actions, text="移除 gallery-dl", kind="ghost", compact=True)
-    gallery_check_button.pack(side="left")
-    gallery_online_button.pack(side="left", padx=(7, 0))
-    gallery_remove_button.pack(side="left", padx=(7, 0))
+    gallery_check_button = ui.ActionButton(gallery_actions, text="检查 gallery-dl 更新", command=lambda: check_gallery_dl(), kind="secondary", compact=True)
+    gallery_online_button = ui.ActionButton(gallery_actions, text="安装 gallery-dl", command=lambda: install_or_update_gallery_dl(), kind="primary", compact=True)
+    gallery_remove_button = ui.ActionButton(gallery_actions, text="移除 gallery-dl", command=lambda: remove_gallery_dl(), kind="ghost", compact=True)
+    layout_actions(gallery_actions, (gallery_check_button, gallery_online_button, gallery_remove_button))
     ui._label(
         card,
         variable=gallery_update_var,
@@ -169,7 +199,8 @@ def _show_tools(window, engine_module) -> None:
         color=ui.CYAN,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w", pady=(2, 7))
+        anchor="w",
+    ).pack(fill="x", anchor="w", pady=(2, 7))
     ui._label(
         card,
         "gallery-dl 只从固定 PyPI 项目元数据解析稳定版通用 wheel。安装/更新会校验 PyPI SHA-256、包元数据、解压预算与 Galaxy provenance 后再原子替换；移除只删除 runtime/tools 下的托管副本。",
@@ -177,7 +208,8 @@ def _show_tools(window, engine_module) -> None:
         color=ui.SUBTLE,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w", pady=(0, 9))
+        anchor="w",
+    ).pack(fill="x", anchor="w", pady=(0, 9))
 
     ui._divider(card).pack(fill="x", pady=(2, 10))
     ui._label(
@@ -187,7 +219,8 @@ def _show_tools(window, engine_module) -> None:
         color=ui.SUBTLE,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w")
+        anchor="w",
+    ).pack(fill="x", anchor="w")
     ui._label(
         card,
         variable=operation_var,
@@ -196,13 +229,14 @@ def _show_tools(window, engine_module) -> None:
         color=ui.CYAN,
         wraplength=780,
         justify="left",
-    ).pack(anchor="w", pady=(10, 0))
+        anchor="w",
+    ).pack(fill="x", anchor="w", pady=(10, 0))
 
     footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(12, 0))
-    update_button = ui.ActionButton(footer, text="更新 yt-dlp", kind="primary", compact=True)
-    reset_button = ui.ActionButton(footer, text="恢复随包 yt-dlp", kind="ghost", compact=True)
-    refresh_button = ui.ActionButton(footer, text="刷新本地状态", kind="secondary", compact=True)
+    footer.pack(before=viewport, side="bottom", fill="x", pady=(12, 0))
+    update_button = ui.ActionButton(footer, text="更新 yt-dlp", command=lambda: update_ytdlp(), kind="primary", compact=True)
+    reset_button = ui.ActionButton(footer, text="恢复随包 yt-dlp", command=lambda: reset_ytdlp(), kind="ghost", compact=True)
+    refresh_button = ui.ActionButton(footer, text="刷新本地状态", command=lambda: refresh(), kind="secondary", compact=True)
     reset_button.pack(side="left")
     refresh_button.pack(side="right")
     update_button.pack(side="right", padx=(0, 7))
@@ -448,16 +482,22 @@ def _show_tools(window, engine_module) -> None:
             "正在移除托管 gallery-dl…",
         )
 
-    update_button.configure(command=update_ytdlp)
-    reset_button.configure(command=reset_ytdlp)
-    ffmpeg_check_button.configure(command=check_ffmpeg)
-    ffmpeg_online_button.configure(command=install_ffmpeg_online)
-    ffmpeg_seed_button.configure(command=seed_ffmpeg)
-    ffmpeg_reset_button.configure(command=reset_ffmpeg)
-    gallery_check_button.configure(command=check_gallery_dl)
-    gallery_online_button.configure(command=install_or_update_gallery_dl)
-    gallery_remove_button.configure(command=remove_gallery_dl)
-    refresh_button.configure(command=lambda: refresh(force=True))
+    # Wrap long explanations to the actual viewport rather than the old
+    # fixed 780px width (which clipped at narrow windows).
+    def resize_intro(event):
+        width = max(1, event.width - 4)
+        if int(intro.cget("wraplength")) != width:
+            intro.configure(wraplength=width)
+
+    def resize_card(event):
+        width = max(1, event.width - 38)
+        for label in card.winfo_children():
+            if isinstance(label, tk.Label) and int(label.cget("wraplength") or 0) > 0:
+                if int(label.cget("wraplength")) != width:
+                    label.configure(wraplength=width)
+
+    content.bind("<Configure>", resize_intro, add="+")
+    card.bind("<Configure>", resize_card, add="+")
 
     def close() -> None:
         window._tools_window = None

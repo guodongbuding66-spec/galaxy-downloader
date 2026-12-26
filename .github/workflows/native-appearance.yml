@@ -1,0 +1,176 @@
+name: Native Appearance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/desktop_*.py'
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/media_cleanup_workbench*.py'
+      - 'local-engine/platform_paths.py'
+      - 'scripts/test-native-appearance.py'
+      - 'scripts/test-native-visual-quality.py'
+      - 'scripts/test-native-workbench-viewport.py'
+      - 'scripts/test-native-transfer-presentation.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/test-native-diagnostic-log-layout.py'
+      - 'scripts/test-native-current-actions.py'
+      - 'scripts/test-native-main-workbench-polish.py'
+      - 'scripts/test-native-workspace-settings-layout.py'
+      - 'local-engine/runtime_health.py'
+      - 'local-engine/workspace_policy.py'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/native_workbench_test_views.py'
+      - '.github/workflows/native-appearance.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/desktop_*.py'
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/media_cleanup_workbench*.py'
+      - 'local-engine/platform_paths.py'
+      - 'scripts/test-native-appearance.py'
+      - 'scripts/test-native-visual-quality.py'
+      - 'scripts/test-native-workbench-viewport.py'
+      - 'scripts/test-native-transfer-presentation.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/test-native-diagnostic-log-layout.py'
+      - 'scripts/test-native-current-actions.py'
+      - 'scripts/test-native-main-workbench-polish.py'
+      - 'scripts/test-native-workspace-settings-layout.py'
+      - 'local-engine/runtime_health.py'
+      - 'local-engine/workspace_policy.py'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/native_workbench_test_views.py'
+      - '.github/workflows/native-appearance.yml'
+permissions:
+  contents: read
+jobs:
+  actual-native-appearance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: 100
+            geometry: 1366x900
+            scale: '1.333'
+          - profile: 200
+            geometry: 1020x720
+            scale: '2.6667'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6 ffmpeg
+      - name: Actual dark-light-dark user preference and dialog contrast
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18210
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-appearance.py --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/persistence"
+          export GALAXY_LOCAL_BRIDGE_PORT=18211
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-visual-quality.py --appearance light --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/visual"
+          export GALAXY_LOCAL_BRIDGE_PORT=18212
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-workbench-viewport.py --appearance light --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/viewport"
+          export GALAXY_LOCAL_BRIDGE_PORT=18213
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-transfer-presentation.py --appearance light --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/transfer"
+      - name: Actual diagnostic log controls at normal and compact sizes
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18214
+          for theme in dark light; do
+            for layout in normal compact; do
+              extra=()
+              if [ "$layout" = compact ]; then extra+=(--compact); fi
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-diagnostic-log-layout.py --theme "$theme" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/diagnostic-$theme-$layout" "${extra[@]}"
+              port=$((port+1))
+            done
+          done
+      - name: Actual current task actions, receipts and component status
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18218
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-current-actions.py --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --theme "$theme" --screens "${{ runner.temp }}/appearance/current-actions-$theme"
+            port=$((port+1))
+            if [ "${{ matrix.profile }}" = '200' ]; then
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-current-actions.py --geometry 920x560 --tk-scale "${{ matrix.scale }}" --theme "$theme" --screens "${{ runner.temp }}/appearance/current-actions-compact-$theme"
+              port=$((port+1))
+            fi
+          done
+      - name: Actual workspace settings layout, persisted options and safe defaults
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18222
+          for theme in dark light; do
+            for layout in normal compact; do
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-workspace-settings-layout.py --theme "$theme" --tk-scale "${{ matrix.scale }}" --layout "$layout" --screens "${{ runner.temp }}/appearance/settings-$theme-$layout"
+              port=$((port+1))
+            done
+          done
+      - name: Actual main workbench hierarchy, preview disclosure and phase feedback
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18226
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-main-workbench-polish.py --theme "$theme" --tk-scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --screens "${{ runner.temp }}/appearance/main-polish-$theme"
+            port=$((port+1))
+            if [ "${{ matrix.profile }}" = '200' ]; then
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-main-workbench-polish.py --theme "$theme" --tk-scale "${{ matrix.scale }}" --geometry 960x680 --reduce --screens "${{ runner.temp }}/appearance/main-polish-compact-$theme"
+              port=$((port+1))
+            fi
+          done
+      - name: Upload original screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-appearance-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/appearance/**/*.png
+            ${{ runner.temp }}/appearance/**/report.json
+            ${{ runner.temp }}/appearance/**/audit.json
+          if-no-files-found: warn
+          retention-days: 7

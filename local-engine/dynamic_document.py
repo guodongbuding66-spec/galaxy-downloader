@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -17,6 +18,7 @@ import websocket
 from yt_dlp import YoutubeDL
 
 import web_document as base
+from parse_cancellation import ParseCancelled, cancelled_result, ensure_active, wait_active
 
 MAX_DYNAMIC_HTML_BYTES = 10 * 1024 * 1024
 CDP_START_TIMEOUT_SECONDS = 12.0
@@ -84,14 +86,16 @@ def _read_json(url: str, timeout: float = 1.5) -> Any:
         return json.loads(response.read().decode("utf-8"))
 
 
-def _wait_page_ws(port: int, process: subprocess.Popen[Any]) -> str:
+def _wait_page_ws(port: int, process: subprocess.Popen[Any], *, cancel_event: threading.Event | None = None) -> str:
     deadline = time.monotonic() + CDP_START_TIMEOUT_SECONDS
     last_error: Exception | None = None
     while time.monotonic() < deadline:
+        ensure_active(cancel_event)
         if process.poll() is not None:
             raise DynamicDocumentError("Dynamic browser exited before CDP became ready")
         try:
             targets = _read_json(f"http://127.0.0.1:{port}/json/list")
+            ensure_active(cancel_event)
             if isinstance(targets, list):
                 for target in targets:
                     if not isinstance(target, dict) or target.get("type") != "page":
@@ -99,14 +103,18 @@ def _wait_page_ws(port: int, process: subprocess.Popen[Any]) -> str:
                     ws_url = str(target.get("webSocketDebuggerUrl") or "").strip()
                     if ws_url:
                         return ws_url
+        except ParseCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001
             last_error = exc
-        time.sleep(0.2)
+        wait_active(0.2, cancel_event)
     raise DynamicDocumentError(f"Could not connect to dynamic browser CDP: {last_error or 'timeout'}")
 
 
 class _CdpClient:
-    def __init__(self, ws_url: str):
+    def __init__(self, ws_url: str, *, cancel_event: threading.Event | None = None):
+        self.cancel_event = cancel_event
+        ensure_active(cancel_event)
         self._socket = websocket.create_connection(
             ws_url,
             timeout=2.5,
@@ -122,11 +130,13 @@ class _CdpClient:
             pass
 
     def _send_command_without_waiting(self, method: str, params: dict[str, Any]) -> None:
+        ensure_active(self.cancel_event)
         message_id = self._next_id
         self._next_id += 1
         self._socket.send(json.dumps({"id": message_id, "method": method, "params": params}))
 
     def _handle_event(self, payload: dict[str, Any]) -> None:
+        ensure_active(self.cancel_event)
         if payload.get("method") != "Fetch.requestPaused":
             return
         params = payload.get("params")
@@ -150,16 +160,20 @@ class _CdpClient:
         self._send_command_without_waiting("Fetch.continueRequest", {"requestId": request_id})
 
     def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 6.0) -> dict[str, Any]:
+        ensure_active(self.cancel_event)
         message_id = self._next_id
         self._next_id += 1
         self._socket.send(json.dumps({"id": message_id, "method": method, "params": params or {}}))
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            self._socket.settimeout(max(0.1, deadline - time.monotonic()))
+            ensure_active(self.cancel_event)
+            remaining = max(0.1, deadline - time.monotonic())
+            self._socket.settimeout(min(0.2, remaining) if self.cancel_event is not None else remaining)
             try:
                 payload = json.loads(self._socket.recv())
             except websocket.WebSocketTimeoutException:
                 continue
+            ensure_active(self.cancel_event)
             if not isinstance(payload, dict):
                 continue
             if payload.get("method"):
@@ -175,6 +189,7 @@ class _CdpClient:
 
 
 def _install_browser_cookies(client: _CdpClient, source_url: str, browser: str) -> None:
+    ensure_active(getattr(client, "cancel_event", None))
     requested = (browser or "none").strip().lower()
     if requested == "none":
         return
@@ -192,6 +207,7 @@ def _install_browser_cookies(client: _CdpClient, source_url: str, browser: str) 
         "cookiesfrombrowser": (requested, None, None, None),
     }) as ydl:
         for cookie in ydl.cookiejar:
+            ensure_active(getattr(client, "cancel_event", None))
             domain = str(getattr(cookie, "domain", "") or "").lstrip(".").lower().rstrip(".")
             if not domain or not (source_host == domain or source_host.endswith(f".{domain}")):
                 continue
@@ -233,7 +249,8 @@ def _evaluate_value(client: _CdpClient, expression: str, *, await_promise: bool 
     return None
 
 
-def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
+def _render_html(source_url: str, browser: str, *, cancel_event: threading.Event | None = None) -> tuple[str, str, str]:
+    ensure_active(cancel_event)
     if not base._safe_http_url(source_url):
         raise DynamicDocumentError("URL is not allowed")
 
@@ -243,6 +260,7 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
 
     last_error: Exception | None = None
     for browser_name, executable in candidates:
+        ensure_active(cancel_event)
         profile_dir = tempfile.mkdtemp(prefix="galaxy-dynamic-document-")
         port = _free_port()
         args = [
@@ -264,6 +282,7 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
         process: subprocess.Popen[Any] | None = None
         client: _CdpClient | None = None
         try:
+            ensure_active(cancel_event)
             process = subprocess.Popen(
                 args,
                 stdout=subprocess.DEVNULL,
@@ -271,8 +290,9 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
                 stdin=subprocess.DEVNULL,
                 creationflags=_creation_flags(),
             )
-            ws_url = _wait_page_ws(port, process)
-            client = _CdpClient(ws_url)
+            ws_url = (_wait_page_ws(port, process) if cancel_event is None
+                      else _wait_page_ws(port, process, cancel_event=cancel_event))
+            client = _CdpClient(ws_url) if cancel_event is None else _CdpClient(ws_url, cancel_event=cancel_event)
             client.call("Network.enable")
             client.call("Page.enable")
             client.call("Runtime.enable")
@@ -295,6 +315,7 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
 
             deadline = time.monotonic() + CDP_NAVIGATION_TIMEOUT_SECONDS
             while time.monotonic() < deadline:
+                ensure_active(cancel_event)
                 if client.blocked_document_url:
                     raise DynamicDocumentError(
                         f"Dynamic page attempted to navigate to a blocked private/local URL: {client.blocked_document_url}"
@@ -305,7 +326,7 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
                     ready = None
                 if ready in {"interactive", "complete"}:
                     break
-                time.sleep(0.25)
+                wait_active(0.25, cancel_event)
 
             # Trigger common lazy-loaded gallery blocks without spending several
             # seconds scrolling a long social feed.
@@ -318,7 +339,7 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
                 )
             except DynamicDocumentError:
                 pass
-            time.sleep(0.5)
+            wait_active(0.5, cancel_event)
 
             if client.blocked_document_url:
                 raise DynamicDocumentError(
@@ -332,7 +353,10 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
                 raise DynamicDocumentError("Dynamic browser returned an empty document")
             if len(html.encode("utf-8", errors="ignore")) > MAX_DYNAMIC_HTML_BYTES:
                 raise DynamicDocumentError("Dynamic document is too large to parse safely")
+            ensure_active(cancel_event)
             return html, final_url, browser_name
+        except ParseCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001
             last_error = exc
         finally:
@@ -349,13 +373,18 @@ def _render_html(source_url: str, browser: str) -> tuple[str, str, str]:
                         pass
             shutil.rmtree(profile_dir, ignore_errors=True)
 
+    ensure_active(cancel_event)
     raise DynamicDocumentError(str(last_error or "Dynamic browser rendering failed"))
 
 
-def parse_dynamic_web_document(source_url: str, browser: str = "none") -> dict[str, Any]:
+def parse_dynamic_web_document(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     try:
-        raw_html, final_url, browser_used = _render_html(source_url, browser)
+        ensure_active(cancel_event)
+        raw_html, final_url, browser_used = (_render_html(source_url, browser) if cancel_event is None
+                                              else _render_html(source_url, browser, cancel_event=cancel_event))
+        ensure_active(cancel_event)
         payload = base._document_payload(source_url, raw_html, final_url, browser)
+        ensure_active(cancel_event)
         if payload is None:
             return {
                 "success": False,
@@ -368,6 +397,8 @@ def parse_dynamic_web_document(source_url: str, browser: str = "none") -> dict[s
         if isinstance(details, dict):
             details.update({"renderer": "cdp", "browser": browser_used})
         return payload
+    except ParseCancelled:
+        return cancelled_result()
     except DynamicDocumentError as exc:
         return {
             "success": False,

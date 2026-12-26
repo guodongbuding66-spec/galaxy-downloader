@@ -234,27 +234,216 @@ def _browser_key(label: str) -> str:
 
 def _clear_quick_preview(window) -> None:
     window._quick_preview = None
+    for attribute in ("_quick_title_var", "_quick_meta_var"):
+        variable = getattr(window, attribute, None)
+        if variable is not None:
+            variable.set("")
     window._quick_preview_panel.pack_forget()
     window._quick_download_button.state(["disabled"])
     if hasattr(window, "_quick_caption_button"):
         window._quick_caption_button.state(["disabled"])
 
 
-def _on_quick_url_changed(window) -> None:
-    # Invalidate in-flight parse callbacks as well as already displayed results.
+def _quick_intent(window) -> tuple[str, str]:
+    browser_var = getattr(window, "_quick_browser_var", None)
+    return (_text(window._quick_url_var.get()),
+            _browser_key(browser_var.get()) if browser_var is not None else "none")
+
+
+def _quick_actions_busy(window) -> bool:
+    return (getattr(window, "_galaxy_close_pending", False)
+            or getattr(window, "_quick_parsing", False) or getattr(window, "_quick_submitting", False)
+            or getattr(window, "_quick_original_images_busy", False))
+
+
+def _sync_quick_parse_controls(window) -> None:
+    busy = _quick_actions_busy(window)
+    window._quick_parse_button.state(["disabled"] if busy else ["!disabled"])
+    original_images = getattr(window, "_original_images_button", None)
+    if original_images is not None:
+        original_images.state(["disabled"] if busy else ["!disabled"])
+    cancel = getattr(window, "_quick_parse_cancel_button", None)
+    if cancel is not None:
+        if (not getattr(window, "_galaxy_close_pending", False)
+                and (window._quick_parsing or getattr(window, "_quick_original_images_busy", False))):
+            cancel.state(["!disabled"])
+            cancel.grid()
+        else:
+            # A focused action must not leave keyboard focus on an
+            # invisible widget when the request finishes or is cancelled.
+            # ttk's native list popup is a Tcl-only widget: focus_get()
+            # can raise KeyError while the browser selection trace fires.
+            if str(window.tk.call("focus")) == str(cancel):
+                window._quick_url_entry.focus_set()
+            cancel.state(["disabled"])
+            cancel.grid_remove()
+
+
+def _invalidate_quick_parse(window) -> None:
+    token = getattr(window, "_quick_parse_token", None)
+    if token is not None:
+        token.set()
+    window._quick_parse_token = None
     window._quick_parse_generation += 1
     window._quick_parsing = False
+
+
+def _invalidate_original_image_parse(window) -> None:
+    token = getattr(window, "_quick_original_images_token", None)
+    if token is not None:
+        token.set()
+    window._quick_original_images_token = None
+    window._quick_original_images_busy = False
+
+
+def _on_quick_url_changed(window) -> None:
+    # Variable writes are not necessarily new intent: pasting the same link
+    # (or changing only outer whitespace) must not re-admit a pending parse.
+    # Explicitly changing the login environment *is* a new parse intent.
+    intent = _quick_intent(window)
+    previous = window._quick_intent_key
+    if intent == previous:
+        return
+    window._quick_intent_key = intent
+    _invalidate_quick_parse(window)
     _clear_quick_preview(window)
-    if not window._quick_submitting:
-        window._quick_parse_button.state(["!disabled"])
-        window._quick_state_var.set("链接已修改，请重新解析。")
+    _sync_quick_parse_controls(window)
+    if not _quick_actions_busy(window):
+        window._quick_state_var.set(
+            "登录环境已修改，请重新解析。" if intent[0] == previous[0] else "链接已修改，请重新解析。"
+        )
+
+
+def _cancel_quick_parse(window, event=None):
+    if getattr(window, "_galaxy_close_pending", False):
+        return None
+    original_images = bool(getattr(window, "_quick_original_images_busy", False))
+    if not window._quick_parsing and not original_images:
+        return None
+    if event is not None:
+        # A modal/native popup may own the keyboard even if an underlying
+        # widget retains stale focus. Honor its Escape, and modified shortcuts.
+        state = int(getattr(event, "state", 0) or 0)
+        modifiers = 0xED
+        system = window.tk.call("tk", "windowingsystem")
+        if system == "aqua":
+            modifiers |= 0x10
+        elif system == "win32":
+            modifiers |= 0x20000
+        if state & modifiers:
+            return None
+        grabbed = str(window.tk.call("grab", "current", str(window)))
+        target = str(event.widget)
+        if grabbed and not (target == grabbed or target.startswith(grabbed + ".")):
+            return None
+    if original_images:
+        _invalidate_original_image_parse(window)
+        # An original-image parse is independent of an already valid media
+        # preview. Preserve it if the user's URL/login intent did not change.
+        preview = getattr(window, "_quick_preview", None)
+        if isinstance(preview, QuickPreview) and preview.has_exact_formats:
+            window._quick_download_button.state(["!disabled"])
+        _sync_quick_parse_controls(window)
+        window._quick_state_var.set("已取消本次原图解析，可重新开始。")
+    else:
+        _invalidate_quick_parse(window)
+        _clear_quick_preview(window)
+        _sync_quick_parse_controls(window)
+        window._quick_state_var.set("已取消本次解析，可重新解析。")
+    if event is not None and event.widget in (window._quick_parse_button, getattr(window, "_original_images_button", None)):
+        window._quick_url_entry.focus_set()
+    return "break"
 
 
 def _bind_quick_url_state(window) -> None:
     window._quick_parse_generation = 0
     window._quick_parsing = False
     window._quick_submitting = False
+    window._quick_original_images_busy = False
+    window._quick_original_images_token = None
+    window._quick_original_images_workers = []
+    window._quick_parse_token = None
+    window._quick_intent_key = _quick_intent(window)
     window._quick_url_var.trace_add("write", lambda *_args: _on_quick_url_changed(window))
+    browser_var = getattr(window, "_quick_browser_var", None)
+    if browser_var is not None:
+        browser_var.trace_add("write", lambda *_args: _on_quick_url_changed(window))
+    # Widget-local Escape intentionally leaves dialogs and native combobox
+    # popups' own Escape behaviors untouched.
+    for widget in (getattr(window, "_quick_url_entry", None),
+                   getattr(window, "_quick_parse_button", None),
+                   getattr(window, "_quick_parse_cancel_button", None)):
+        if widget is not None:
+            widget.bind("<Escape>", lambda event: _cancel_quick_parse(window, event), add="+")
+    if isinstance(window, tk.Misc):
+        def dispose(event):
+            if event.widget is window:
+                # No Tk writes while the root is being destroyed.
+                _invalidate_quick_parse(window)
+                _invalidate_original_image_parse(window)
+        window.bind("<Destroy>", dispose, add="+")
+    _sync_quick_parse_controls(window)
+
+
+def _start_quick_parse(window, engine_module, show_result, *, thread_name="GalaxyQuickParse") -> None:
+    # Admission is shared by every entry point (mouse, Return, clipboard and
+    # protocol handoff); the button's visual disabled state is not a lock.
+    if (getattr(window, "_galaxy_close_pending", False)
+            or not _window_exists(window) or _quick_actions_busy(window)):
+        return
+    intent = _quick_intent(window)
+    source_url, browser = intent
+    if not source_url:
+        _show_parse_error(window, "请粘贴一个 HTTP(S) 媒体链接。")
+        return
+
+    window._quick_parse_generation += 1
+    generation = window._quick_parse_generation
+    token = threading.Event()
+    window._quick_parse_token = token
+    window._quick_parsing = True
+    _clear_quick_preview(window)
+    _sync_quick_parse_controls(window)
+    window._quick_state_var.set("正在后台校验公网链接…")
+
+    def finish(preview, error):
+        if (token.is_set() or not _window_exists(window)
+                or getattr(window, "_galaxy_close_pending", False)
+                or generation != window._quick_parse_generation
+                or token is not window._quick_parse_token or intent != _quick_intent(window)):
+            return
+        # Only this generation can publish a preview or release admission.
+        window._quick_parse_token = None
+        window._quick_parsing = False
+        _sync_quick_parse_controls(window)
+        show_result(preview, error)
+
+    def worker():
+        try:
+            if token.is_set():
+                return
+            # DNS policy validation must never freeze Tk's input thread.
+            validated_url = engine_module._validated_source_url(source_url)
+            if token.is_set():
+                return
+            result = bridge.parse_with_bundled_ytdlp(validated_url, browser, cancel_event=token)
+            if token.is_set():
+                return
+            preview = preview_from_parse_result(validated_url, result)
+            error = "" if preview.has_exact_formats else "已识别页面，但没有可精确选择的视频/音频格式。"
+        except Exception as exc:  # noqa: BLE001
+            preview, error = None, str(exc)
+        if token.is_set():
+            return
+        try:
+            window.after(0, lambda: finish(preview, error))
+        except (tk.TclError, RuntimeError):
+            pass
+
+    try:
+        threading.Thread(target=worker, name=thread_name, daemon=True).start()
+    except RuntimeError as exc:
+        finish(None, str(exc))
 
 
 def _show_parse_error(window, message: str) -> None:
@@ -287,7 +476,7 @@ def _sync_format_controls(window, preview: QuickPreview) -> None:
 
 
 def _submit_quick_download(window, engine_module) -> None:
-    if window._quick_submitting or window._quick_parsing:
+    if _quick_actions_busy(window):
         return
     preview = getattr(window, "_quick_preview", None)
     if not isinstance(preview, QuickPreview):
@@ -311,7 +500,7 @@ def _submit_quick_download(window, engine_module) -> None:
 
     window._quick_submitting = True
     window._quick_download_button.state(["disabled"])
-    window._quick_parse_button.state(["disabled"])
+    _sync_quick_parse_controls(window)
     window._quick_state_var.set("正在提交到本机下载队列…")
 
     def worker() -> None:
@@ -325,7 +514,7 @@ def _submit_quick_download(window, engine_module) -> None:
             if not _window_exists(window):
                 return
             window._quick_submitting = False
-            window._quick_parse_button.state(["!disabled"])
+            _sync_quick_parse_controls(window)
             if window._quick_preview is preview:
                 window._quick_download_button.state(["!disabled"])
             else:
@@ -389,68 +578,30 @@ def _show_quick_caption(window) -> None:
 
 
 def _parse_quick_url(window, engine_module) -> None:
-    if window._quick_submitting or window._quick_parsing:
-        return
-    source_url = _text(window._quick_url_var.get())
-    if not source_url:
-        _show_parse_error(window, "请粘贴一个 HTTP(S) 媒体链接。")
-        return
-    try:
-        source_url = engine_module._validated_source_url(source_url)
-    except ValueError as exc:
-        _show_parse_error(window, str(exc))
-        return
+    def show_result(preview, error):
+        if preview is None:
+            _show_parse_error(window, error or "解析失败。")
+            return
+        window._quick_preview = preview
+        if hasattr(window, "_quick_caption_button"):
+            window._quick_caption_button.state(["!disabled"] if preview.caption else ["disabled"])
+        window._quick_title_var.set(preview.title[:140])
+        meta = f"{preview.platform} · {_human_duration(preview.duration_seconds)}"
+        if preview.collection_count > 1:
+            meta += f" · {preview.collection_count} 个项目（当前先下载第 1 项）"
+        window._quick_meta_var.set(meta)
+        _sync_format_controls(window, preview)
+        window._quick_preview_panel.pack(fill="x", pady=(10, 0))
+        if preview.has_exact_formats:
+            window._quick_download_button.state(["!disabled"])
+            window._quick_state_var.set(
+                f"解析完成 · 视频 {len(preview.video_options)} 个格式 · 音频 {len(preview.audio_options)} 个格式"
+            )
+        else:
+            window._quick_download_button.state(["disabled"])
+            window._quick_state_var.set(error)
 
-    generation = int(getattr(window, "_quick_parse_generation", 0)) + 1
-    window._quick_parse_generation = generation
-    window._quick_parsing = True
-    _clear_quick_preview(window)
-    window._quick_parse_button.state(["disabled"])
-    window._quick_state_var.set("正在本机解析媒体信息和真实格式…")
-    browser = _browser_key(window._quick_browser_var.get())
-
-    def worker() -> None:
-        try:
-            result = bridge.parse_with_bundled_ytdlp(source_url, browser)
-            preview = preview_from_parse_result(source_url, result)
-            error = "" if preview.has_exact_formats else "已识别页面，但没有可精确选择的视频/音频格式。"
-        except Exception as exc:  # noqa: BLE001
-            preview = None
-            error = str(exc)
-
-        def finish() -> None:
-            if not _window_exists(window) or generation != int(getattr(window, "_quick_parse_generation", 0)):
-                return
-            window._quick_parsing = False
-            window._quick_parse_button.state(["!disabled"])
-            if preview is None:
-                _show_parse_error(window, error or "解析失败。")
-                return
-            window._quick_preview = preview
-            if hasattr(window, "_quick_caption_button"):
-                window._quick_caption_button.state(["!disabled"] if preview.caption else ["disabled"])
-            window._quick_title_var.set(preview.title[:140])
-            meta = f"{preview.platform} · {_human_duration(preview.duration_seconds)}"
-            if preview.collection_count > 1:
-                meta += f" · {preview.collection_count} 个项目（当前先下载第 1 项）"
-            window._quick_meta_var.set(meta)
-            _sync_format_controls(window, preview)
-            window._quick_preview_panel.pack(fill="x", pady=(10, 0))
-            if preview.has_exact_formats:
-                window._quick_download_button.state(["!disabled"])
-                window._quick_state_var.set(
-                    f"解析完成 · 视频 {len(preview.video_options)} 个格式 · 音频 {len(preview.audio_options)} 个格式"
-                )
-            else:
-                window._quick_download_button.state(["disabled"])
-                window._quick_state_var.set(error)
-
-        try:
-            window.after(0, finish)
-        except tk.TclError:
-            pass
-
-    threading.Thread(target=worker, name="GalaxyQuickParse", daemon=True).start()
+    _start_quick_parse(window, engine_module, show_result)
 
 
 def _refresh_quick_profiles(window, engine_module) -> None:
@@ -485,7 +636,8 @@ def _paste_quick_url(window) -> None:
         value = ""
     if value:
         window._quick_url_var.set(value)
-        window._quick_state_var.set("链接已粘贴。点击“解析预览”后才会联网解析。")
+        if not _quick_actions_busy(window) and window._quick_preview is None:
+            window._quick_state_var.set("链接已粘贴。点击“解析预览”后才会联网解析。")
 
 
 def _build_quick_panel(window, engine_module) -> None:

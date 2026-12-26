@@ -477,6 +477,17 @@ def list_books(engine_module, *, limit: int = 500, offset: int = 0) -> list[dict
     return [_book_from_row(row).public_payload() for row in rows]
 
 
+def get_book(engine_module, book_id: object) -> dict[str, Any] | None:
+    """Read exactly one public book receipt; never return internal file paths."""
+    clean = _clean_book_id(book_id)
+    with closing(_connect(engine_module)) as connection:
+        row = connection.execute(
+            "SELECT id,title,format,source_name,size_bytes,progress_percent,locator,settings_json "
+            "FROM books WHERE id=?", (clean,),
+        ).fetchone()
+    return _book_from_row(row).public_payload() if row is not None else None
+
+
 def book_file_path(engine_module, book_id: object) -> Path:
     clean = _clean_book_id(book_id)
     with closing(_connect(engine_module)) as connection:

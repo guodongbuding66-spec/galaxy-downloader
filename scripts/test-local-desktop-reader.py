@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import sys
 from pathlib import Path
 
@@ -93,9 +94,32 @@ def test_annotation_helpers_and_wiring() -> None:
         "add_annotation(",
         "list_annotations(engine_module, book[\"id\"], limit=2000)",
         "delete_annotation(engine_module, item[\"id\"])",
-        "show_pdf_reader(engine_module, book, parent=dialog, on_change=refresh_detail)",
     ):
         assert call in source
+    # The former contract required PDF on_change=refresh_detail (which
+    # captured no book identity and could update the wrong selected form).
+    # Keep the viewer wiring gate, strengthen it for all three visual readers:
+    # each actual call must default-bind book["id"] and forward that ID to
+    # the single persisted-receipt synchronizer.
+    parsed = ast.parse(source)
+    for viewer in ("show_pdf_reader", "show_epub_reader", "show_cbz_reader"):
+        calls = [n for n in ast.walk(parsed) if isinstance(n, ast.Call) and
+                 isinstance(n.func, ast.Name) and n.func.id == viewer]
+        assert len(calls) == 1, viewer
+        callback = next(k.value for k in calls[0].keywords if k.arg == "on_change")
+        assert isinstance(callback, ast.Lambda), viewer
+        assert len(callback.args.args) == len(callback.args.defaults) == 1, viewer
+        identity = callback.args.args[0].arg
+        captured = callback.args.defaults[0]
+        assert isinstance(captured, ast.Subscript) and isinstance(captured.value, ast.Name) and captured.value.id == "book", viewer
+        assert isinstance(captured.slice, ast.Constant) and captured.slice.value == "id", viewer
+        call = callback.body
+        assert isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "sync_book", viewer
+        assert len(call.args) == 1 and isinstance(call.args[0], ast.Name) and call.args[0].id == identity, viewer
+    for action in ("save_progress", "bookmark", "save_settings", "add_reader_annotation", "remove_reader_annotation"):
+        function = next(n for n in ast.walk(parsed) if isinstance(n, ast.FunctionDef) and n.name == action)
+        first = function.body[0]
+        assert isinstance(first, ast.Assign) and isinstance(first.value, ast.Call) and isinstance(first.value.func, ast.Name) and first.value.func.id == "active_book_for_write", action
     for label in (
         "阅读设置",
         "标注与笔记",

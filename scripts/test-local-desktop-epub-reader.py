@@ -206,7 +206,7 @@ def run_test() -> None:
 
         reader_source = (LOCAL_ENGINE / "desktop_reader.py").read_text(encoding="utf-8")
         assert "打开 EPUB 阅读器" in reader_source
-        assert "show_epub_reader(engine_module, book, parent=dialog, on_change=refresh_detail)" in reader_source
+        assert 'show_epub_reader(engine_module, book, parent=dialog, on_change=lambda identity=book["id"]: sync_book(identity))' in reader_source
         assert 'format_id == "epub"' in reader_source
 
 
