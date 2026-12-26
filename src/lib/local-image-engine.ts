@@ -1,3 +1,4 @@
+import { loopbackAddressSpaceHint, type LoopbackRequestInit } from '@/lib/loopback-address-space'
 import { LOCAL_ENGINE_REQUIRED_VERSION } from '@/lib/local-engine'
 
 const IMAGE_ENGINE_BASE_URLS = [
@@ -6,10 +7,6 @@ const IMAGE_ENGINE_BASE_URLS = [
 ] as const
 
 const REQUEST_TIMEOUT_MS = 1600
-
-type LoopbackRequestInit = RequestInit & {
-  targetAddressSpace?: 'loopback'
-}
 
 export type LocalImageArchiveFormat = 'zip' | 'cbz'
 
@@ -112,7 +109,7 @@ async function loopbackRequest(baseUrl: string, path: string, init?: RequestInit
       ...init,
       redirect: 'error',
       signal: controller.signal,
-      targetAddressSpace: 'loopback',
+      ...loopbackAddressSpaceHint(),
     }
     const response = await fetch(`${baseUrl}${path}`, requestInit)
     // Keep the same deadline active until the acknowledgement body is read.

@@ -1,12 +1,9 @@
+import { loopbackAddressSpaceHint, type LoopbackRequestInit } from '@/lib/loopback-address-space'
 const LOOPBACK_STATUS_URLS = [
   'http://localhost:17836/status',
   'http://127.0.0.1:17836/status',
 ] as const
 const CAPABILITY_TIMEOUT_MS = 1200
-
-interface LoopbackRequestInit extends RequestInit {
-  targetAddressSpace?: 'loopback'
-}
 
 export function normalizeNfoSidecarCapability(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false
@@ -24,7 +21,7 @@ export async function getNfoSidecarCapability(
       const init: LoopbackRequestInit = {
         cache: 'no-store',
         signal: controller.signal,
-        targetAddressSpace: 'loopback',
+        ...loopbackAddressSpaceHint(),
       }
       const response = await fetcher(url, init)
       if (!response.ok) continue

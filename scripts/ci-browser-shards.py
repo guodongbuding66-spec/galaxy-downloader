@@ -25,8 +25,9 @@ ORIGINAL_REQUIRED=(
     "collection-offline-reader", "collection-integrity", "collection-cancel",
     "collection-archive-denial", "collection-zip-packing", "collection-snapshot",
 )
-ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state")
-AUDIO_VERIFIERS={"audio-completeness":"audio_completeness_evidence", "audio-dialog-state":"audio_dialog_state_evidence"}
+ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status")
+EVIDENCE_VERIFIERS={"audio-completeness":"audio_completeness_evidence", "audio-dialog-state":"audio_dialog_state_evidence",
+                    "local-engine-terminal-status":"local_engine_terminal_evidence"}
 REQUIRED=ORIGINAL_REQUIRED+ADDITIONAL_REQUIRED
 SHARDS={
     "navigation": ("navigation-accessibility","locale-navigation","platform-grid-layout",
@@ -36,10 +37,10 @@ SHARDS={
     "image-conversion": ("local-image-converter","local-image-layout","local-image-size-target"),
     # Video preview takes ~96 seconds on the measured cloud host. Running
     # it in the lighter queue shard balances the two independent runners.
-    "queue": ("batch-receipt","local-image-queue","image-cross-admission","collection-snapshot","video-preview"),
+    "queue": ("batch-receipt","local-image-queue","image-cross-admission","collection-snapshot","video-preview","local-engine-terminal-status"),
     "collection": ("collection-offline-reader","collection-integrity","collection-cancel",
                    "collection-archive-denial","collection-zip-packing"),
-    "audio": ADDITIONAL_REQUIRED,
+    "audio": ("audio-completeness","audio-dialog-state"),
 }
 
 MAX_BUNDLE_BYTES=512*1024*1024
@@ -51,7 +52,7 @@ def validate_plan(shards=SHARDS):
     require(all(isinstance(group,tuple) and group for group in shards.values()), "Empty or malformed shard")
     members=[item for group in shards.values() for item in group]
     require(len(ORIGINAL_REQUIRED)==24 and len(set(ORIGINAL_REQUIRED))==24, "Original browser test inventory changed")
-    require(len(REQUIRED)==26 and len(set(REQUIRED))==26, "Original or added browser test inventory changed")
+    require(len(REQUIRED)==27 and len(set(REQUIRED))==27, "Original or added browser test inventory changed")
     require(Counter(members)==Counter(REQUIRED),"Browser CI plan contains missing, duplicate or unexpected tests")
 
 def git(repo,*args):
@@ -126,18 +127,18 @@ def perform_shard(repo,shard,origin,identity,bundle_sha,executor=subprocess.run,
                 # Optional local real-browser binary; CI uses the pinned
                 # Playwright installation and passes no override.
                 command.extend(["--executable-path" if item=="video-preview" else "--chromium",chromium])
-            if item in AUDIO_VERIFIERS:
-                require(evidence_root is not None,"Audio regression must retain its raw evidence")
-                audio_root=evidence_root/item
-                command.extend(["--evidence",str(audio_root)])
+            if item in EVIDENCE_VERIFIERS:
+                require(evidence_root is not None,"Browser regression must retain its raw evidence")
+                item_root=evidence_root/item
+                command.extend(["--evidence",str(item_root)])
             result=executor(command,cwd=repo,timeout=300,check=False)
             code=result.returncode
-            if item in AUDIO_VERIFIERS and code==0:
+            if item in EVIDENCE_VERIFIERS and code==0:
                 try:
-                    evidence_sha=import_module(AUDIO_VERIFIERS[item]).verify(audio_root,create=True)
+                    evidence_sha=import_module(EVIDENCE_VERIFIERS[item]).verify(item_root,create=True)
                 except Exception as exc:
                     code=1
-                    print(f"Audio evidence verification failed: {exc}",flush=True)
+                    print(f"Browser evidence verification failed: {exc}",flush=True)
         except subprocess.TimeoutExpired:
             code=124
             print(f"{item}: exceeded 300 seconds; marked failed",flush=True)
@@ -162,10 +163,10 @@ def validate_receipts(root,identity,bundle_sha):
         require(isinstance(rows,list) and [r.get("script") for r in rows]==list(group),f"Incomplete or duplicate tests in shard {shard}")
         require(all(type(r.get("exitCode")) is int and r["exitCode"]==0 for r in rows),f"A test in shard {shard} failed")
         require(all(type(r.get("seconds")) in (float,int) and 0<=r["seconds"]<86400 for r in rows),f"Invalid timing record for shard {shard}")
-        for audio_row in (r for r in rows if r["script"] in AUDIO_VERIFIERS):
-            item=audio_row["script"]
-            verify_digest(audio_row.get("evidenceSha256"))
-            require(import_module(AUDIO_VERIFIERS[item]).verify(path.parent/item)==audio_row["evidenceSha256"],f"Audio evidence does not match the shard receipt: {item}")
+        for evidence_row in (r for r in rows if r["script"] in EVIDENCE_VERIFIERS):
+            item=evidence_row["script"]
+            verify_digest(evidence_row.get("evidenceSha256"))
+            require(import_module(EVIDENCE_VERIFIERS[item]).verify(path.parent/item)==evidence_row["evidenceSha256"],f"Browser evidence does not match the shard receipt: {item}")
         measured.extend(rows)
     require(Counter(r["script"] for r in measured)==Counter(REQUIRED),"Regression coverage mismatch")
     return measured
