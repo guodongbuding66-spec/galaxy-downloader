@@ -1,8 +1,5 @@
 """Strict inventory and hashes of the real R38 browser screenshots/report."""
-import hashlib
-import json
-from pathlib import Path
-import struct
+from visual_evidence_integrity import (digest_file, evidence_root, png_dimensions, read_json, require, verify_manifest)
 
 LOCALES={'en':1366,'zh':320,'zh-tw':320,'ja':390,'es':390,'ru':320}
 MANIFEST='manifest.json'
@@ -13,9 +10,6 @@ PRIMARY={'cancelIndependent','reloadReview','acceptedClearsFence','definiteRejec
 SHOTS=('parse-next-control','parse-keyboard-focus','ack-unknown-immediate','ack-unknown-after-4s','explicit-review-unlocked')
 PRIMARY_SHOTS=('same-tab-reloaded-warning','explicit-later-accept','definite-rejection-unlocked')
 
-def require(ok,message):
-    if not ok:raise ValueError(message)
-
 def expected_checks(locale):
     return COMMON | (PRIMARY if locale in ('en','zh') else set())
 
@@ -23,8 +17,8 @@ def expected_shots(locale):
     return {locale+'-'+name+'.png' for name in SHOTS+(PRIMARY_SHOTS if locale in ('en','zh') else ())}
 
 def inspect(root):
-    root=Path(root)
-    rows=json.loads((root/'report.json').read_text(encoding='utf-8'))
+    root=evidence_root(root)
+    rows=read_json(root/'report.json')
     require(isinstance(rows,list) and len(rows)==len(LOCALES),'Incorrect toast-interruption locale count')
     seen=set();files={'report.json'}
     for row in rows:
@@ -37,16 +31,11 @@ def inspect(root):
         shots=row.get('screens');expected=expected_shots(locale)
         require(isinstance(shots,list) and len(shots)==len(expected) and set(shots)==expected,'Unexpected toast screenshot inventory')
         for name in expected:
-            path=root/name;require(path.is_file() and not path.is_symlink(),'Unsafe or missing screenshot')
-            header=path.read_bytes()[:24]
-            require(len(header)==24 and header[:8]==b'\x89PNG\r\n\x1a\n' and header[12:16]==b'IHDR' and struct.unpack('>II',header[16:24])==(LOCALES[locale],844),'Incorrect raw viewport capture')
+            require(png_dimensions(root/name)==(LOCALES[locale],844),'Incorrect raw viewport capture')
         files.update(expected)
     require(seen==set(LOCALES),'Toast coverage mismatch')
     require({p.name for p in root.iterdir()}-{MANIFEST}==files,'Missing or unexpected toast evidence file')
-    return {name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in sorted(files)}
+    return {name:digest_file(root/name) for name in sorted(files)}
 
 def verify(root,create=False):
-    root=Path(root);actual=inspect(root);manifest=root/MANIFEST
-    if create:manifest.write_text(json.dumps(actual,sort_keys=True),encoding='utf-8')
-    require(json.loads(manifest.read_text(encoding='utf-8'))==actual,'Toast-interruption raw evidence changed')
-    return hashlib.sha256(manifest.read_bytes()).hexdigest()
+    return verify_manifest(root,inspect(root),create,'Toast-interruption raw evidence changed')

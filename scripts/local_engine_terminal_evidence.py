@@ -3,10 +3,7 @@
 This is a receipt integrity check, not an independent substitute for the real
 browser assertions or proof of actual native media transfers.
 """
-import hashlib
-import json
-from pathlib import Path
-import struct
+from visual_evidence_integrity import (digest_file, evidence_root, png_dimensions, read_json, require, verify_manifest)
 
 LOCALES = ('en','zh','zh-tw','ja','es','ru')
 CASES = ('track','job-progress','processing','partial','archive','empty',
@@ -25,18 +22,9 @@ def required_checks(case):
     return checks
 
 
-def require(condition,message):
-    if not condition:raise ValueError(message)
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def inspect(root):
-    root=Path(root)
-    report=root/'report.json'
-    rows=json.loads(report.read_text(encoding='utf-8'))
+    root=evidence_root(root)
+    rows=read_json(root/'report.json')
     require(isinstance(rows,list) and len(rows)==len(EXPECTED),'Missing or duplicate terminal UI cases')
     seen=set()
     names={'report.json'}
@@ -49,19 +37,12 @@ def inspect(root):
         require(isinstance(checks,dict) and set(checks)==required_checks(key[1]) and all(value is True for value in checks.values()),'Missing or failed terminal UI check')
         shot=f'{key[0]}-{key[1]}.png'
         require(row.get('screenshot')==shot,'Unexpected screenshot filename')
-        header=(root/shot).read_bytes()[:24]
-        require(len(header)==24 and header[:8]==b'\x89PNG\r\n\x1a\n' and header[12:16]==b'IHDR' and all(0<n<16000 for n in struct.unpack('>II',header[16:24])),'Invalid original PNG')
+        png_dimensions(root/shot)
         names.add(shot)
     require(seen==EXPECTED,'Terminal UI coverage mismatch')
     require({p.name for p in root.iterdir()}-{MANIFEST}==names,'Missing/unexpected terminal UI report files')
-    return {name:digest(root/name) for name in sorted(names)}
+    return {name:digest_file(root/name) for name in sorted(names)}
 
 
 def verify(root,create=False):
-    root=Path(root)
-    manifest=root/MANIFEST
-    actual=inspect(root)
-    if create:
-        manifest.write_text(json.dumps(actual,sort_keys=True),encoding='utf-8')
-    require(json.loads(manifest.read_text(encoding='utf-8'))==actual,'Terminal UI original evidence changed')
-    return digest(manifest)
+    return verify_manifest(root,inspect(root),create,'Terminal UI original evidence changed')

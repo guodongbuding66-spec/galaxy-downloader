@@ -15,12 +15,17 @@ import audio_completeness_evidence as audio
 import audio_dialog_state_evidence as audio_state
 import local_engine_terminal_evidence as terminal_ui
 import toast_interruption_evidence as toast_ui
+import advanced_controls_evidence as advanced_ui
+import local_engine_presentation_evidence as presentation_ui
+import back_to_top_evidence as backtop_ui
 import subprocess
 import tarfile
 import tempfile
 import unittest
 
 ci=import_module("ci-browser-shards")
+presentation_fixture=import_module("test-local-engine-presentation-evidence").make_fixture
+backtop_fixture=import_module("test-back-to-top-evidence").make_backtop_fixture
 SHA="3"*64
 IDENTITY={"version":"2.0.0","commit":"1"*40,"tree":"2"*40,"trackedChanges":False}
 
@@ -59,11 +64,11 @@ def audit_env_blocks(text):
     return problems
 
 
-def fixture_png(width):
+def fixture_png(width,height=844):
     def chunk(kind, value):
         return struct.pack(">I",len(value))+kind+value+struct.pack(">I",zlib.crc32(kind+value))
-    return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,844,8,0,0,0,0))+
-            chunk(b"IDAT",zlib.compress((b"\0"*(width+1))*844))+chunk(b"IEND",b""))
+    return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,0,0,0,0))+
+            chunk(b"IDAT",zlib.compress((b"\0"*(width+1))*height))+chunk(b"IEND",b""))
 
 def make_audio_fixture(root, *, manifest=True):
     """Synthetic structural test fixture, never a browser or codec acceptance."""
@@ -146,6 +151,33 @@ def make_toast_fixture(root):
 
 
 
+def make_advanced_fixture(root):
+    """Synthetic structural receipt for verifier tests, not browser acceptance."""
+    root.mkdir(parents=True)
+    rows=[]
+    payload={"subtitleLanguages":["en","zh-Hans"],"audioLanguages":["en","ja"],
+             "segmentStart":"01:20","segmentEnd":"03:45","splitChapters":True,
+             "includeDanmaku":True,"danmakuFormats":["ass","json"],"keepCoverSidecar":True,
+             "includeNfo":True,"useAria2c":False}
+    visual={"fontMin":12,"ratioMin":4.5,"clipped":[],"headingCount":4,
+            "rows":[{"font":12,"ratio":4.5,"clipped":False,"disabledAction":False}]*16,
+            "targets":[{"w":44,"h":44}]*16}
+    for locale,(width,theme) in advanced_ui.LOCALES.items():
+        shots=sorted(advanced_ui.expected_shots(locale))
+        for shot in shots:
+            (root/shot).write_bytes(fixture_png(width,1000 if shot.endswith('panel-full.png') else 844))
+        primary=locale in ('en','zh')
+        rows.append({"locale":locale,"width":width,"theme":theme,"result":"PASS","errors":[],
+                     "checks":{name:True for name in advanced_ui.expected_checks(locale)},"visual":visual,
+                     "hitRows":[{"hit":True}],"focused":{"inside":True,"visible":True},
+                     "motion":{"scale":0.96},"reduced":{"scale":1},
+                     "typed":{**advanced_ui.TYPED,"afterChip":"en,zh-Hans,fr"},"singlePayload":[payload],
+                     "batchTyped":{**advanced_ui.TYPED,"afterChip":None} if primary else None,
+                     "batchVisual":visual if primary else None,"batchPayload":[{"options":payload}] if primary else [],"screens":shots})
+    (root/'report.json').write_text(json.dumps(rows))
+    return advanced_ui.verify(root,create=True)
+
+
 class Shards(unittest.TestCase):
     def make_repo(self,folder):
         repo=folder/"source";repo.mkdir()
@@ -168,12 +200,17 @@ class Shards(unittest.TestCase):
                 if test["script"]=="audio-dialog-state":test["evidenceSha256"]=make_audio_state_fixture(d/"audio-dialog-state")
                 if test["script"]=="local-engine-terminal-status":test["evidenceSha256"]=make_terminal_fixture(d/"local-engine-terminal-status")
                 if test["script"]=="toast-interruption":test["evidenceSha256"]=make_toast_fixture(d/"toast-interruption")
+                if test["script"]=="advanced-controls":test["evidenceSha256"]=make_advanced_fixture(d/"advanced-controls")
+                if test["script"]=="local-engine-presentation":
+                    folder=d/"local-engine-presentation";presentation_fixture(folder)
+                    test["evidenceSha256"]=presentation_ui.verify(folder,create=True)
+                if test["script"]=="back-to-top":test["evidenceSha256"]=backtop_fixture(d/"back-to-top")
             (d/"receipt.json").write_text(json.dumps(row))
 
     def test_no_test_lost_or_duplicated(self):
         ci.validate_plan()
         self.assertEqual(len(ci.ORIGINAL_REQUIRED),24)
-        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),28)
+        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),31)
         for group in ((),ci.SHARDS["navigation"][:-1],ci.SHARDS["navigation"]+("browser-finished-file",),("unknown",)):
             with self.assertRaises(ValueError):
                 ci.validate_plan({**ci.SHARDS,"navigation":group})
@@ -208,6 +245,129 @@ class Shards(unittest.TestCase):
                     else:rows[0]["checks"].pop("retryFence")
                     path.write_text(json.dumps(rows))
                 with self.assertRaises((ValueError,OSError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_advanced_evidence_rejects_raw_payload_font_and_screenshot_tampering(self):
+        for fault in ('missing','data','small-font','no-payload','failure'):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                folder=root/'ci-browser-receipt-image-conversion'/'advanced-controls'
+                shot=folder/'zh-language-entry.png'
+                if fault=='missing':shot.unlink()
+                elif fault=='data':shot.write_bytes(shot.read_bytes()+b'changed')
+                else:
+                    path=folder/'report.json';rows=json.loads(path.read_text())
+                    if fault=='small-font':rows[0]['visual']['rows'][0]['font']=9
+                    elif fault=='no-payload':rows[0]['singlePayload']=[]
+                    else:rows[0]['checks']['commaEditing']=False
+                    path.write_text(json.dumps(rows))
+                with self.assertRaises((ValueError,OSError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_visual_receipts_never_recreate_manifest_or_accept_corrupt_files(self):
+        # These are real on-disk structural mutations, not browser evidence.
+        # The legacy four verifiers accepted all trailing PNG, repeated JSON
+        # key, or symlink mutations with create=True and often rehashed them.
+        def make_presentation(folder):
+            presentation_fixture(folder)
+            return presentation_ui.verify(folder,create=True)
+        suites=((terminal_ui,make_terminal_fixture),(toast_ui,make_toast_fixture),
+                (advanced_ui,make_advanced_fixture),(backtop_ui,backtop_fixture),
+                (presentation_ui,make_presentation))
+        faults=('valid-png-change','valid-report-change','png-crc','png-trailing',
+                'png-missing-iend','duplicate-report-key','nonfinite-report',
+                'report-symlink','png-symlink','manifest-symlink','duplicate-manifest-key')
+        with tempfile.TemporaryDirectory() as temp:
+            base=Path(temp)
+            for verifier,make in suites:
+                fixture=base/verifier.__name__;good=make(fixture)
+                original=(fixture/'manifest.json').read_bytes()
+                # Idempotent initial-creation calls must read and match, not
+                # overwrite even a valid pre-existing manifest.
+                original_mtime=(fixture/'manifest.json').stat().st_mtime_ns
+                self.assertEqual(verifier.verify(fixture,create=True),good)
+                self.assertEqual((fixture/'manifest.json').read_bytes(),original)
+                self.assertEqual((fixture/'manifest.json').stat().st_mtime_ns,original_mtime)
+                for fault in faults:
+                    with self.subTest(verifier=verifier.__name__,fault=fault):
+                        root=base/'modified';shutil.copytree(fixture,root)
+                        shot=min(root.glob('*.png'));report=root/'report.json';manifest=root/'manifest.json'
+                        external=base/'external';watched=manifest
+                        try:
+                            if fault=='valid-png-change':
+                                # Valid ancillary chunk plus correct CRC and
+                                # original dimensions; old create=True could
+                                # conceal altered but well-formed raw evidence.
+                                data=shot.read_bytes();chunk=b'tEXt'+b'QA\0modified'
+                                extra=struct.pack('>I',len(chunk)-4)+chunk+struct.pack('>I',zlib.crc32(chunk)&0xffffffff)
+                                shot.write_bytes(data[:-12]+extra+data[-12:])
+                                self.assertNotEqual(verifier.inspect(root),json.loads(original))
+                            elif fault=='valid-report-change':
+                                report.write_bytes(report.read_bytes()+b'\n')
+                                self.assertNotEqual(verifier.inspect(root),json.loads(original))
+                            elif fault=='png-crc':
+                                data=shot.read_bytes();shot.write_bytes(data[:-1]+bytes([data[-1]^1]))
+                            elif fault=='png-trailing':shot.write_bytes(shot.read_bytes()+b'extra')
+                            elif fault=='png-missing-iend':shot.write_bytes(shot.read_bytes()[:-12])
+                            elif fault=='duplicate-report-key':
+                                report.write_text(report.read_text().replace('{','{"result":"PASS",',1))
+                            elif fault=='nonfinite-report':
+                                report.write_text(report.read_text().replace('{','{"invalidNumber":1e999,',1))
+                            elif fault.endswith('-symlink'):
+                                target={'report-symlink':report,'png-symlink':shot,'manifest-symlink':manifest}[fault]
+                                target.rename(external);target.symlink_to(external)
+                                if target==manifest:watched=external
+                            else:
+                                value=json.loads(manifest.read_text());key=next(iter(value))
+                                manifest.write_text('{'+json.dumps(key)+':'+json.dumps(value[key])+','+manifest.read_text()[1:])
+                            before=watched.read_bytes();stamp=watched.stat().st_mtime_ns
+                            with self.assertRaises((ValueError,OSError)):
+                                verifier.verify(root,create=True)
+                            self.assertEqual(watched.read_bytes(),before)
+                            self.assertEqual(watched.stat().st_mtime_ns,stamp)
+                            # Invalid raw evidence is rejected before a fresh
+                            # initial manifest can be created, too.
+                            if fault in ('png-crc','png-trailing','png-missing-iend','duplicate-report-key','nonfinite-report','report-symlink','png-symlink'):
+                                manifest.unlink()
+                                with self.assertRaises((ValueError,OSError)):
+                                    verifier.verify(root,create=True)
+                                self.assertFalse(manifest.exists())
+                        finally:
+                            shutil.rmtree(root);external.unlink(missing_ok=True)
+                alias=base/'root-symlink';alias.symlink_to(fixture,target_is_directory=True)
+                with self.assertRaises((ValueError,OSError)):verifier.verify(alias,create=True)
+                alias.unlink()
+
+    def test_presentation_evidence_rejects_missing_case_and_tampered_screenshot(self):
+        for fault in ("missing-row", "image", "manifest", "false-check"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                folder=root/"ci-browser-receipt-collection"/"local-engine-presentation"
+                if fault=="manifest":(folder/presentation_ui.MANIFEST).unlink()
+                elif fault=="image":
+                    shot=next(folder.glob("*.png"));shot.write_bytes(shot.read_bytes()+b"modified")
+                else:
+                    path=folder/"report.json";rows=json.loads(path.read_text())
+                    if fault=="missing-row":rows.pop()
+                    else:rows[0]["checks"][next(iter(rows[0]["checks"]))]=False
+                    path.write_text(json.dumps(rows))
+                with self.assertRaises((ValueError,OSError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_backtop_evidence_requires_exact_case_edge_and_manifest(self):
+        for fault in ("missing-row", "edge", "manifest", "image"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                folder=root/"ci-browser-receipt-navigation"/"back-to-top"
+                if fault=="manifest":(folder/"manifest.json").unlink()
+                elif fault=="image":
+                    shot=next(folder.glob("*.png"));shot.write_bytes(shot.read_bytes()+b"modified")
+                else:
+                    path=folder/"report.json";rows=json.loads(path.read_text())
+                    if fault=="missing-row":rows.pop()
+                    else:rows[0]["edge"]["points"][-1]["hit"]=False
+                    path.write_text(json.dumps(rows))
+                with self.assertRaises((ValueError,OSError,AssertionError)):
                     ci.validate_receipts(root,IDENTITY,SHA)
 
     def test_workflow_env_context_without_runner_and_no_case_collisions(self):
@@ -273,10 +433,11 @@ class Shards(unittest.TestCase):
             def run(args,**kw):
                 called.append(args[1])
                 if len(called)==2:raise subprocess.TimeoutExpired(args,300)
+                if "--evidence" in args:make_advanced_fixture(Path(args[args.index("--evidence")+1]))
                 return subprocess.CompletedProcess(args,5 if len(called)==1 else 0)
-            r=ci.perform_shard(root,"image-conversion","http://127.0.0.1:8787",IDENTITY,SHA,executor=run)
-            self.assertEqual([row["exitCode"] for row in r["tests"]],[5,124,0])
-            self.assertEqual(len(called),3)
+            r=ci.perform_shard(root,"image-conversion","http://127.0.0.1:8787",IDENTITY,SHA,executor=run,evidence_root=root/"out")
+            self.assertEqual([row["exitCode"] for row in r["tests"]],[5,124,0,0])
+            self.assertEqual(len(called),4)
 
     def test_receipts_strictly_require_every_shard_and_each_test_success(self):
         for case in ("ok","missing","unexpected","failed","cancelled","skip","wrong-sha","wrong-tree","dirty","zero-trackedChanges","duplicate","short"):
@@ -296,7 +457,7 @@ class Shards(unittest.TestCase):
                     elif case=="duplicate":r["tests"][0]=r["tests"][1]
                     elif case=="short":r["tests"].pop()
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),28)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),31)
                 else:
                     with self.assertRaises((ValueError,FileNotFoundError)):ci.validate_receipts(root,IDENTITY,SHA)
 
@@ -324,7 +485,7 @@ class Shards(unittest.TestCase):
                     elif case=="unexpected-engine":denied["core_requests"]=1
                     elif case=="wrong-duration":next(x for x in r["cases"] if x["case"]=="full")["downloads"][0]["duration_seconds"]=1.9
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),28)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),31)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)
@@ -372,7 +533,7 @@ class Shards(unittest.TestCase):
                     elif case=="wrong-error":r["cases"][1]["generic_error"]="Wrong"
                     elif case=="wrong-repeat":en["downloads"][1]["sha256"]="9"*64
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),28)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),31)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)

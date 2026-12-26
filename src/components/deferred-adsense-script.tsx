@@ -16,6 +16,12 @@ function ensureAdSenseScript() {
     script.crossOrigin = 'anonymous'
     script.src = ADSENSE_SRC
     script.setAttribute('data-adsense-loader', 'deferred')
+    script.setAttribute('data-adsense-load-state', 'loading')
+    // The slot reserves its dimensions unless the provider explicitly
+    // reports unfilled or this actual script request fails. Never infer
+    // no-fill merely from a timeout or an internal processing marker.
+    script.addEventListener('load', () => script.setAttribute('data-adsense-load-state', 'loaded'), { once: true })
+    script.addEventListener('error', () => script.setAttribute('data-adsense-load-state', 'error'), { once: true })
     document.head.appendChild(script)
 }
 

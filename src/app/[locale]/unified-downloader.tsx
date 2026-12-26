@@ -172,6 +172,7 @@ export function UnifiedDownloader({
     const [activePreview, setActivePreview] = useState<ActivePreview | null>(null);
     const [showBackToTop, setShowBackToTop] = useState(false);
     const historyRef = useRef<HTMLDivElement>(null);
+    const pageHeadingRef = useRef<HTMLHeadingElement>(null);
     const urlInputRef = useRef<HTMLTextAreaElement>(null);
     const sharedRequest = useRef<{ key: string; promise: ReturnType<typeof requestUnifiedParse>; controller: AbortController; settled: boolean } | null>(null);
     const manualRequest = useRef<AbortController | null>(null);
@@ -523,21 +524,27 @@ export function UnifiedDownloader({
         };
     }, []);
 
+    const returnToPageTop = useCallback(() => {
+        // The floating control becomes hidden near the top. Move focus to an
+        // actual visible destination first, then honor the user's motion
+        // preference for the scroll itself (CSS alone does not override an
+        // explicit smooth scrollTo call).
+        pageHeadingRef.current?.focus({ preventScroll: true });
+        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        window.scrollTo({ top: 0, behavior: reducedMotion ? 'instant' : 'smooth' });
+    }, []);
+
     useEffect(() => {
-        let ticking = false;
+        let frame: number | null = null;
 
         const updateVisibility = () => {
+            frame = null;
             const shouldShow = window.scrollY > 800;
             setShowBackToTop((prev) => (prev === shouldShow ? prev : shouldShow));
-            ticking = false;
         };
 
         const handleScroll = () => {
-            if (ticking) {
-                return;
-            }
-            ticking = true;
-            window.requestAnimationFrame(updateVisibility);
+            if (frame === null) frame = window.requestAnimationFrame(updateVisibility);
         };
 
         handleScroll();
@@ -545,6 +552,7 @@ export function UnifiedDownloader({
 
         return () => {
             window.removeEventListener('scroll', handleScroll);
+            if (frame !== null) window.cancelAnimationFrame(frame);
         };
     }, []);
 
@@ -570,7 +578,7 @@ export function UnifiedDownloader({
                     <section className="rounded-xl border bg-card p-3 sm:p-5">
                         <div className="flex min-w-0 flex-col gap-3">
                             <div className="flex min-w-0 flex-col gap-1">
-                                <h1 className="break-words text-xl font-semibold tracking-tight sm:text-2xl">
+                                <h1 ref={pageHeadingRef} tabIndex={-1} className="break-words rounded-sm text-xl font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-2xl">
                                     {dict.unified.pageTitle}
                                 </h1>
                                 <p className="min-w-0 max-w-4xl text-xs leading-5 text-muted-foreground sm:text-sm">
@@ -755,15 +763,32 @@ export function UnifiedDownloader({
                         </details>
                     )}
                 </div>
+                {/* A narrow viewport has no guaranteed exterior gutter. Keep
+                    the full-size return action in the document flow instead
+                    of covering an arbitrary field while the user scrolls. */}
+                <div className="mx-auto mt-4 flex w-full max-w-[1440px] justify-end min-[1600px]:hidden">
+                    <Button
+                        type="button"
+                        variant="outline"
+                        className="min-h-11 max-w-full gap-2 whitespace-normal px-3 text-[13px] leading-snug"
+                        onClick={returnToPageTop}
+                    >
+                        <ArrowUp className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        {dict.common.backToTop}
+                    </Button>
+                </div>
             </main>
 
             {footer}
 
+            {/* The content is centered at max 1440px. At >=1600 CSS px the
+                fixed 44px control begins 12px outside the content edge and
+                still leaves at least 24px to the viewport boundary. */}
             <Button
                 type="button"
                 variant="outline"
                 size="icon"
-                className={`fixed right-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-30 h-8 w-8 rounded-md bg-card transition-[opacity,transform] duration-150 ${
+                className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] left-[calc(50%+732px)] z-30 hidden h-11 w-11 rounded-md bg-card transition-[opacity,transform] duration-150 min-[1600px]:inline-flex motion-reduce:transition-none ${
                     showBackToTop
                         ? 'pointer-events-auto opacity-100 translate-y-0'
                         : 'pointer-events-none opacity-0 translate-y-2'
@@ -771,11 +796,9 @@ export function UnifiedDownloader({
                 tabIndex={showBackToTop ? 0 : -1}
                 aria-hidden={!showBackToTop}
                 aria-label={dict.common.backToTop}
-                onClick={() => {
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
+                onClick={returnToPageTop}
             >
-                <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                <ArrowUp className="h-4 w-4" aria-hidden="true" />
             </Button>
         </div>
     );
