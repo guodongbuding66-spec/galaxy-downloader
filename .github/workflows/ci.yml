@@ -190,6 +190,11 @@ jobs:
       - name: Verify batch workbench raw visual evidence contract
         run: python3 scripts/test-batch-workbench-visual-evidence.py
 
+      - name: Verify recent history raw visual evidence contract
+        run: python3 scripts/test-recent-history-visual-evidence.py
+      - name: Verify same-address history disambiguation evidence contract
+        run: python3 scripts/test-recent-history-variant-evidence.py
+
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
       - name: Typecheck web application, Worker and tests
@@ -331,7 +336,7 @@ jobs:
           merge-multiple: false
           digest-mismatch: error
 
-      - name: Require all 29 tests (24 original + 5 added) and identical source/build fingerprints
+      - name: Require all 36 tests (24 original + 12 added) and identical source/build fingerprints
         run: python3 scripts/ci-browser-shards.py verify --evidence "$RUNNER_TEMP/galaxy-ci-receipts" --bundle-sha "$BUILD_BUNDLE_SHA"
 
   codeql:
