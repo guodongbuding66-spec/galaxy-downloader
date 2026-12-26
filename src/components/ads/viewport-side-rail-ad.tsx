@@ -1,13 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import dynamic from 'next/dynamic'
 import { AD_MIN_HEIGHT } from '@/lib/constants'
-
-const SideRailAd = dynamic(
-    () => import('@/components/ads/side-rail-ad').then((m) => m.SideRailAd),
-    { ssr: false }
-)
+import { SideRailAd } from '@/components/ads/side-rail-ad'
 
 interface ViewportSideRailAdProps {
     slot: string
@@ -47,5 +42,8 @@ export function ViewportSideRailAd({
         return null
     }
 
-    return <SideRailAd slot={slot} className={className} minHeight={minHeight} height={height} />
+    // The tiny UI module is synchronous: replacing the initial reservation
+    // while a lazy chunk loads would briefly remove the pending ad space.
+    // The remote AdSense script is still deferred as before.
+    return <SideRailAd key={slot} slot={slot} className={className} minHeight={minHeight} height={height} />
 }

@@ -1,7 +1,8 @@
 'use client';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { ADSENSE_CLIENT_ID, AD_MIN_HEIGHT } from '@/lib/constants';
+import { adSlotPresentation, shouldCollapseAdSlot } from '@/lib/ad-slot-presentation';
 
 declare global {
   interface Window {
@@ -25,17 +26,35 @@ export function SideRailAd({
   format = 'auto',
 }: SideRailAdProps) {
   const adRef = useRef<HTMLModElement | null>(null);
+  const reservationRef = useRef<HTMLDivElement | null>(null);
   const initializedRef = useRef(false);
+  const [collapsed, setCollapsed] = useState(false);
   const hasFixedHeight = typeof height === 'number';
 
   useEffect(() => {
-    if (initializedRef.current || !adRef.current) {
+    if (!adRef.current || !reservationRef.current) {
       return;
     }
 
     const el = adRef.current;
+    const reservation = reservationRef.current;
     let rafId: number | null = null;
     let disposed = false;
+
+    const currentPresentation = () => adSlotPresentation(
+      el.getAttribute('data-ad-status'),
+      document.querySelector('script[data-adsense-loader="deferred"]')?.getAttribute('data-adsense-load-state') ?? null,
+    );
+
+    const updateReservation = () => {
+      if (disposed) return;
+      // The provider may shrink the <ins> itself to zero while the
+      // reservation is still visible. Judge the space we own, not its contents.
+      const rect = reservation.getBoundingClientRect();
+      const intersects = rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+      const presentation = currentPresentation();
+      setCollapsed((previous) => shouldCollapseAdSlot(presentation, intersects, previous));
+    };
 
     const hasRenderableSize = () => {
       if (!document.contains(el)) {
@@ -50,7 +69,10 @@ export function SideRailAd({
     };
 
     const tryInitAd = () => {
-      if (disposed || initializedRef.current || !hasRenderableSize()) {
+      const presentation = currentPresentation();
+      if (disposed || initializedRef.current || !hasRenderableSize()
+        || presentation === 'unfilled' || presentation === 'unavailable'
+        || presentation === 'filled' || presentation === 'optimized') {
         return;
       }
       if (el.getAttribute('data-adsbygoogle-status') === 'done') {
@@ -79,17 +101,39 @@ export function SideRailAd({
     };
 
     // Avoid pushing when element is hidden/collapsed by responsive layout.
-    const resizeObserver = new ResizeObserver(() => scheduleInit());
+    const resizeObserver = new ResizeObserver(() => {
+      updateReservation();
+      scheduleInit();
+    });
     resizeObserver.observe(el);
+    resizeObserver.observe(reservation);
 
     const intersectionObserver = new IntersectionObserver((entries) => {
+      updateReservation();
       if (entries[0]?.isIntersecting) {
         scheduleInit();
       }
     });
-    intersectionObserver.observe(el);
+    intersectionObserver.observe(reservation);
 
-    window.addEventListener('resize', scheduleInit);
+    const fillObserver = new MutationObserver(() => {
+      updateReservation();
+      scheduleInit();
+    });
+    fillObserver.observe(el, { attributes: true, attributeFilter: ['data-ad-status'] });
+    fillObserver.observe(document.head, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-adsense-load-state'],
+    });
+
+    const onResize = () => {
+      updateReservation();
+      scheduleInit();
+    };
+    window.addEventListener('resize', onResize);
+    updateReservation();
     scheduleInit();
 
     return () => {
@@ -97,9 +141,10 @@ export function SideRailAd({
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }
-      window.removeEventListener('resize', scheduleInit);
+      window.removeEventListener('resize', onResize);
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
+      fillObserver.disconnect();
     };
   }, [slot]);
 
@@ -108,7 +153,13 @@ export function SideRailAd({
     : { minHeight: `${minHeight}px` };
 
   return (
-    <div className={cn('w-full overflow-hidden', className)} style={heightStyle}>
+    <div
+      ref={reservationRef}
+      data-ad-slot-collapsed={collapsed ? 'true' : undefined}
+      hidden={collapsed}
+      className={cn('w-full overflow-hidden', className)}
+      style={collapsed ? { display: 'none' } : heightStyle}
+    >
       <ins
         ref={adRef}
         className="adsbygoogle block"

@@ -25,22 +25,23 @@ ORIGINAL_REQUIRED=(
     "collection-offline-reader", "collection-integrity", "collection-cancel",
     "collection-archive-denial", "collection-zip-packing", "collection-snapshot",
 )
-ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption")
+ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption","advanced-controls","local-engine-presentation","back-to-top")
 EVIDENCE_VERIFIERS={"audio-completeness":"audio_completeness_evidence", "audio-dialog-state":"audio_dialog_state_evidence",
                     "local-engine-terminal-status":"local_engine_terminal_evidence",
-                    "toast-interruption":"toast_interruption_evidence"}
+                    "toast-interruption":"toast_interruption_evidence", "advanced-controls":"advanced_controls_evidence",
+                    "local-engine-presentation":"local_engine_presentation_evidence", "back-to-top":"back_to_top_evidence"}
 REQUIRED=ORIGINAL_REQUIRED+ADDITIONAL_REQUIRED
 SHARDS={
     "navigation": ("navigation-accessibility","locale-navigation","platform-grid-layout",
-                   "web-hydration","history-cross-tab","platform-directory","toast-interruption"),
+                   "web-hydration","history-cross-tab","platform-directory","toast-interruption","back-to-top"),
     "media": ("browser-finished-file","browser-douyin-export",
               "public-photo-catalog","image-relay-denial","direct-raster"),
-    "image-conversion": ("local-image-converter","local-image-layout","local-image-size-target"),
+    "image-conversion": ("local-image-converter","local-image-layout","local-image-size-target","advanced-controls"),
     # Video preview takes ~96 seconds on the measured cloud host. Running
     # it in the lighter queue shard balances the two independent runners.
     "queue": ("batch-receipt","local-image-queue","image-cross-admission","collection-snapshot","video-preview","local-engine-terminal-status"),
     "collection": ("collection-offline-reader","collection-integrity","collection-cancel",
-                   "collection-archive-denial","collection-zip-packing"),
+                   "collection-archive-denial","collection-zip-packing","local-engine-presentation"),
     "audio": ("audio-completeness","audio-dialog-state"),
 }
 
@@ -53,7 +54,7 @@ def validate_plan(shards=SHARDS):
     require(all(isinstance(group,tuple) and group for group in shards.values()), "Empty or malformed shard")
     members=[item for group in shards.values() for item in group]
     require(len(ORIGINAL_REQUIRED)==24 and len(set(ORIGINAL_REQUIRED))==24, "Original browser test inventory changed")
-    require(len(REQUIRED)==28 and len(set(REQUIRED))==28, "Original or added browser test inventory changed")
+    require(len(REQUIRED)==31 and len(set(REQUIRED))==31, "Original or added browser test inventory changed")
     require(Counter(members)==Counter(REQUIRED),"Browser CI plan contains missing, duplicate or unexpected tests")
 
 def git(repo,*args):
@@ -200,7 +201,7 @@ def main():
         identity=json.loads(first.read_text())["build"]
         require(matches_source(identity,source_identity(repo)),"Browser receipts have wrong source fingerprint")
         rows=validate_receipts(args.evidence,identity,args.bundle_sha)
-        print(f"Verified all {len(rows)} required browser tests (24 original + 2 audio regressions), exact bundle {args.bundle_sha}")
+        print(f"Verified all {len(rows)} required browser tests (24 original + {len(ADDITIONAL_REQUIRED)} added regressions), exact bundle {args.bundle_sha}")
         print(json.dumps({"build":identity,"bundleSha":args.bundle_sha,"tests":rows},indent=2))
 
 if __name__=="__main__":main()

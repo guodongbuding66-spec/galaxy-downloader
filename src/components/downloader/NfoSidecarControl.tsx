@@ -71,20 +71,20 @@ export function NfoSidecarControl({
   const hint = capability === null ? copy.checking : ready ? copy.ready : copy.missing;
 
   return (
-    <section className="rounded-lg border bg-background/60 p-2.5">
-      <label className={`flex items-start gap-2 text-[10px] ${ready ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'}`}>
+    <div className="min-w-0">
+      <label className={`flex min-h-11 min-w-0 items-start gap-2.5 py-2 text-[13px] leading-snug [overflow-wrap:anywhere] ${ready ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
         <input
           type="checkbox"
           checked={ready && Boolean(value.includeNfo)}
           disabled={disabled || !ready}
           onChange={(event) => onChange({ ...value, includeNfo: event.target.checked })}
-          className="mt-0.5 h-3.5 w-3.5 accent-foreground"
+          className="mt-0.5 h-4 w-4 shrink-0 accent-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         />
-        <span>
-          <span className="block text-[11px] font-medium text-foreground">{copy.label}</span>
-          <span className="mt-0.5 block leading-4 text-muted-foreground">{hint}</span>
+        <span className="min-w-0">
+          <span className="block font-medium text-foreground">{copy.label}</span>
+          <span className="mt-1 block text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{hint}</span>
         </span>
       </label>
-    </section>
+    </div>
   );
 }

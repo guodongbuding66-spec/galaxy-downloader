@@ -175,6 +175,12 @@ jobs:
       - name: Verify shard and strict aggregation contract
         run: python3 scripts/test-ci-browser-shards.py
 
+      - name: Verify local engine presentation evidence contract
+        run: python3 scripts/test-local-engine-presentation-evidence.py
+
+      - name: Verify back-to-top interaction evidence contract
+        run: python3 scripts/test-back-to-top-evidence.py
+
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
       - name: Typecheck web application, Worker and tests
@@ -316,7 +322,7 @@ jobs:
           merge-multiple: false
           digest-mismatch: error
 
-      - name: Require all 28 tests (24 original + 4 added) and identical source/build fingerprints
+      - name: Require all 29 tests (24 original + 5 added) and identical source/build fingerprints
         run: python3 scripts/ci-browser-shards.py verify --evidence "$RUNNER_TEMP/galaxy-ci-receipts" --bundle-sha "$BUILD_BUNDLE_SHA"
 
   codeql:

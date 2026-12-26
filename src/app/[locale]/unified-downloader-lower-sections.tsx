@@ -86,7 +86,7 @@ export function UnifiedDownloaderLowerSections({
             </section>
 
             {mobileAd && (
-                <div className="lg:hidden min-h-[250px] overflow-hidden rounded-lg">
+                <div data-mobile-ad-region className="lg:hidden overflow-hidden rounded-lg has-[[data-ad-slot-collapsed=true]]:hidden">
                     {mobileAd}
                 </div>
             )}

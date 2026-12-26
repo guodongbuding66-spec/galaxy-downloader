@@ -3,11 +3,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronDown,
+  CircleX,
   ExternalLink,
   FolderOpen,
   HardDriveDownload,
+  Info,
   Loader2,
   Pause,
   Play,
@@ -24,6 +28,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { toast } from '@/lib/deferred-toast';
+import { localEngineTerminalTone, type LocalEngineStatusTone } from '@/lib/local-engine-status-presentation';
 import {
   cancelLocalEngineBridgeJob,
   cancelLocalEngineQueuedJob,
@@ -289,6 +294,30 @@ function terminalLabel(status: LocalEngineBridgeStatus, copy: StatusCopy): strin
   return null;
 }
 
+// One quiet semantic surface, with readable text and icon as well as color.
+const STATUS_TONES: Record<LocalEngineStatusTone, { panel: string; icon: string; Indicator: typeof Info }> = {
+  success: {
+    panel: 'border-[hsl(var(--success)/0.3)] bg-[hsl(var(--success)/0.06)]',
+    icon: 'text-[hsl(var(--success))]',
+    Indicator: CheckCircle2,
+  },
+  warning: {
+    panel: 'border-[hsl(var(--warning)/0.4)] bg-[hsl(var(--warning)/0.07)]',
+    icon: 'text-[hsl(var(--warning))]',
+    Indicator: AlertTriangle,
+  },
+  error: {
+    panel: 'border-[hsl(var(--destructive)/0.35)] bg-[hsl(var(--destructive)/0.055)]',
+    icon: 'text-destructive',
+    Indicator: CircleX,
+  },
+  neutral: {
+    panel: 'border-border bg-muted/30',
+    icon: 'text-muted-foreground',
+    Indicator: Info,
+  },
+};
+
 function resumeCopyFor(pathname: string | null): ResumeCopy {
   const locale = pathname?.split('/').filter(Boolean)[0] || 'en';
   return RESUME_COPY[locale] || RESUME_COPY.en;
@@ -452,6 +481,11 @@ export function LocalEngineDownloadCard({
   };
 
   const finalLabel = bridge ? terminalLabel(bridge, statusCopy) : null;
+  const finalTone = bridge ? localEngineTerminalTone(bridge) : 'neutral';
+  const finalPresentation = STATUS_TONES[finalTone];
+  const FinalIndicator = finalPresentation.Indicator;
+  const feedbackTone: LocalEngineStatusTone = launchFeedback?.kind === 'alert' ? 'error' : 'neutral';
+  const FeedbackIndicator = STATUS_TONES[feedbackTone].Indicator;
   const determinateProgress = bridge?.state === 'downloading' && bridge.progressDeterminate === true
     && (bridge.progressScope === 'job' || bridge.progressScope === 'file');
   const activePercent = determinateProgress ? Math.floor(Math.min(99, bridge.progress)) : null;
@@ -469,7 +503,7 @@ export function LocalEngineDownloadCard({
     .replace('{count}', String(queueLength))
     .replace('{capacity}', String(queueCapacity || '—'));
   const currentQueueText = (bridge?.busy ? copy.currentQueue : copy.idleQueue)
-    .replace('{count}', String(queueLength));
+    .replace('{count}', queueCapacity > 0 ? `${queueLength}/${queueCapacity}` : String(queueLength));
 
   const setMode = (mode: LocalEngineCollectionMode) => {
     setCollectionMode(mode);
@@ -662,43 +696,53 @@ export function LocalEngineDownloadCard({
 
   return (
     <section className="min-w-0 border-t pt-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${bridge ? 'bg-emerald-600' : 'bg-muted-foreground/35'}`}
-          aria-hidden="true"
-        />
-        <div className="min-w-0 flex-1 truncate text-sm font-medium">
-          {copy.title}
-          <span className="ms-2 text-[11px] font-normal text-muted-foreground">
+      <div data-local-engine-header className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 md:grid-cols-[auto_minmax(0,1fr)_auto] md:gap-x-3">
+        <div className="flex min-w-0 items-start gap-2">
+          <span
+            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${bridge ? 'bg-[hsl(var(--success))]' : 'bg-muted-foreground/35'}`}
+            aria-hidden="true"
+          />
+          <span data-local-engine-heading className="min-w-0 break-words text-sm font-semibold leading-5 [overflow-wrap:anywhere]">
+            {copy.title}
+          </span>
+        </div>
+        <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 ps-4 text-xs leading-5 text-muted-foreground md:col-span-1 md:col-start-2 md:row-start-1 md:ps-0">
+          <span data-local-engine-connection className="min-w-0 break-words [overflow-wrap:anywhere]">
             {bridge ? `${copy.connected} · v${bridge.version}` : copy.disconnected}
           </span>
           {bridge ? (
-            <span className="ms-2 text-[10px] font-normal tabular-nums text-muted-foreground">
+            <span data-local-engine-queue-status className="min-w-0 break-words tabular-nums [overflow-wrap:anywhere]">
               {currentQueueText}
             </span>
           ) : null}
         </div>
         {bridge ? (
-          <Button type="button" variant="ghost" size="xs" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={() => void handleOpenFolder()}>
-            <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            {copy.openFolder}
+          <Button type="button" variant="ghost" size="sm"
+            className="col-start-2 row-start-1 h-auto min-h-11 max-w-[136px] gap-1.5 whitespace-normal px-2.5 text-xs leading-4 text-muted-foreground hover:text-foreground md:col-start-3 md:min-h-9 md:max-w-none"
+            onClick={() => void handleOpenFolder()}>
+            <FolderOpen className="h-4 w-4" aria-hidden="true" />
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{copy.openFolder}</span>
           </Button>
         ) : null}
       </div>
 
       {bridge && finalLabel ? (
-        <div data-local-engine-terminal role="status" aria-live="polite" className="mt-3 min-w-0 space-y-1 border-y py-2 text-xs">
-          <p className="text-muted-foreground">{statusCopy.latest}</p>
-          <p className="text-[13px] font-medium leading-5">{finalLabel}</p>
+        <div data-local-engine-terminal data-status-tone={finalTone} role="status" aria-live="polite"
+          className={`mt-3 min-w-0 space-y-1.5 rounded-lg border px-3 py-2.5 ${finalPresentation.panel}`}>
+          <p className="text-xs leading-4 text-muted-foreground">{statusCopy.latest}</p>
+          <p className="flex min-w-0 items-start gap-2 text-sm font-semibold leading-5">
+            <FinalIndicator className={`mt-0.5 h-4 w-4 shrink-0 ${finalPresentation.icon}`} aria-hidden="true" />
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{finalLabel}</span>
+          </p>
           {bridge.verifiedOutputCount !== undefined || confirmedItems ? (
-            <p className="break-words text-muted-foreground">
+            <p className="break-words ps-6 text-[13px] font-medium leading-5 text-foreground tabular-nums">
               {[
                 bridge.verifiedOutputCount !== undefined ? statusCopy.files.replace('{count}', String(bridge.verifiedOutputCount)) : null,
                 confirmedItems,
               ].filter(Boolean).join(' · ')}
             </p>
           ) : null}
-          {bridge.detail ? <p className="whitespace-pre-wrap break-words text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">{bridge.detail}</p> : null}
+          {bridge.detail ? <p className="whitespace-pre-wrap break-words ps-6 text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">{bridge.detail}</p> : null}
         </div>
       ) : bridge?.busy ? (
         <div data-local-engine-progress className="mt-3 min-w-0 space-y-1.5" role="status" aria-live="polite">
@@ -884,17 +928,29 @@ export function LocalEngineDownloadCard({
       />
 
       {receiptReview.kind === 'review' && !launching ? (
-        <div data-local-engine-action-error role="alert" className="mt-3 min-w-0 space-y-2 border-y py-2 text-[13px] leading-5">
-          <p id={receiptWarningId} className="break-words [overflow-wrap:anywhere]">{localizeLocalEngineSubmissionMessage('CONTROL_RECEIPT_UNKNOWN', '', locale)}</p>
+        <div data-local-engine-action-error data-status-tone="warning" role="alert"
+          className={`mt-3 min-w-0 space-y-2 rounded-lg border p-3 text-[13px] leading-5 ${STATUS_TONES.warning.panel}`}>
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className={`mt-0.5 h-4 w-4 shrink-0 ${STATUS_TONES.warning.icon}`} aria-hidden="true" />
+            <p id={receiptWarningId} className="min-w-0 flex-1 break-words font-medium [overflow-wrap:anywhere]">{localizeLocalEngineSubmissionMessage('CONTROL_RECEIPT_UNKNOWN', '', locale)}</p>
+          </div>
           <button data-local-engine-review-uncertain type="button" onClick={handleReceiptReviewed}
-            className="min-h-11 max-w-full rounded-md border px-3 py-2 text-left text-[13px] font-medium leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            className="ui-pressable min-h-11 w-full max-w-full rounded-md border border-input bg-card px-3 py-2 text-left text-[13px] font-medium leading-5 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-auto">
             {reviewCopy.review}
           </button>
         </div>
       ) : receiptReview.kind === 'unavailable' ? (
-        <p data-local-engine-action-error id={receiptWarningId} role="alert" className="mt-3 break-words border-y py-2 text-[13px] leading-5 [overflow-wrap:anywhere]">{reviewCopy.storage}</p>
+        <div data-local-engine-action-error data-status-tone="error" role="alert"
+          className={`mt-3 flex min-w-0 items-start gap-2 rounded-lg border p-3 text-[13px] leading-5 ${STATUS_TONES.error.panel}`}>
+          <CircleX className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+          <p id={receiptWarningId} className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{reviewCopy.storage}</p>
+        </div>
       ) : launchFeedback ? (
-        <p role={launchFeedback.kind} className="mt-3 break-words border-y py-2 text-[13px] leading-5 [overflow-wrap:anywhere]">{launchFeedback.text}</p>
+        <div data-status-tone={feedbackTone} role={launchFeedback.kind}
+          className={`mt-3 flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2.5 text-[13px] leading-5 ${STATUS_TONES[feedbackTone].panel}`}>
+          <FeedbackIndicator className={`mt-0.5 h-4 w-4 shrink-0 ${STATUS_TONES[feedbackTone].icon}`} aria-hidden="true" />
+          <p className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{launchFeedback.text}</p>
+        </div>
       ) : null}
 
       <div className={`mt-3 grid gap-1.5 ${bridge?.busy ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
@@ -904,18 +960,20 @@ export function LocalEngineDownloadCard({
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-11 md:min-h-9"
               onClick={() => void handlePause()}
               disabled={disabled || pausing || !bridge.canPause}
             >
               {pausing ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Pause className="h-4 w-4" aria-hidden="true" />}
               {resumeCopy.pause}
             </Button>
-            <Button type="button" variant="destructive" size="sm" onClick={() => void handleCancel()}>
+            <Button type="button" variant="destructive" size="sm" className="min-h-11 md:min-h-9" onClick={() => void handleCancel()}>
               <X className="h-4 w-4" aria-hidden="true" />{copy.cancel}
             </Button>
             <Button
               type="button"
               size="sm"
+              className="min-h-11 md:min-h-9"
               onClick={() => void handleLaunch()}
               ref={launchButton}
               aria-describedby={launchBlocked && !launching && receiptReview.kind !== 'loading' ? receiptWarningId : undefined}
@@ -929,7 +987,7 @@ export function LocalEngineDownloadCard({
           <Button
             type="button"
             size="sm"
-            className={bridge ? 'sm:col-span-2' : undefined}
+            className={`min-h-11 md:min-h-9 ${bridge ? 'sm:col-span-2' : ''}`}
             onClick={() => void handleLaunch()}
             ref={launchButton}
             aria-describedby={launchBlocked && !launching && receiptReview.kind !== 'loading' ? receiptWarningId : undefined}
@@ -941,7 +999,7 @@ export function LocalEngineDownloadCard({
         )}
 
         {!bridge ? (
-          <Button type="button" variant="outline" size="sm" asChild>
+          <Button type="button" variant="outline" size="sm" className="min-h-11 md:min-h-9" asChild>
             <a href={LOCAL_ENGINE_RELEASE_URL}>{copy.install}</a>
           </Button>
         ) : null}
