@@ -204,6 +204,8 @@ jobs:
         run: python3 scripts/test-document-actions-evidence.py
       - name: Verify platform catalog touch typography and motion receipts
         run: python3 scripts/test-platform-directory-design-evidence.py
+      - name: Verify parse result content identity and original status evidence
+        run: python3 scripts/test-parse-result-label-evidence.py
 
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
