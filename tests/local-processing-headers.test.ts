@@ -15,7 +15,7 @@ describe('local browser processing headers', () => {
 
   it('applies matching COEP to asset-first module workers and the service worker', () => {
     const staticHeaders = readFileSync(resolve(process.cwd(), 'public/_headers'), 'utf8')
-    expect(staticHeaders).toMatch(/\/assets\/\*\n  Cross-Origin-Embedder-Policy: credentialless/)
+    expect(staticHeaders).toMatch(/\/assets\/\*\n  Cache-Control: public, max-age=31536000, immutable\n  Cross-Origin-Embedder-Policy: credentialless/)
     expect(staticHeaders).toMatch(/\/sw\.js\n  Cross-Origin-Embedder-Policy: credentialless/)
   })
 
