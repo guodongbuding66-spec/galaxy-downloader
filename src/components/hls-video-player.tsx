@@ -3,8 +3,21 @@
 import { useEffect, useRef } from 'react'
 import Hls from 'hls.js'
 
+export type PlaybackFailure = 'MEDIA_ABORTED' | 'MEDIA_NETWORK' | 'MEDIA_DECODE' | 'MEDIA_UNSUPPORTED' | 'MEDIA_UNKNOWN'
+    | 'HLS_NETWORK' | 'HLS_DECODE' | 'HLS_UNKNOWN' | 'HTTP_401' | 'HTTP_403' | 'HTTP_429'
+
+export function mediaErrorCode(code?: number): PlaybackFailure {
+    switch (code) {
+        case 1: return 'MEDIA_ABORTED'
+        case 2: return 'MEDIA_NETWORK'
+        case 3: return 'MEDIA_DECODE'
+        case 4: return 'MEDIA_UNSUPPORTED'
+        default: return 'MEDIA_UNKNOWN'
+    }
+}
+
 interface HlsVideoPlayerProps {
-    onPlaybackError?: () => void
+    onPlaybackError?: (reason: PlaybackFailure) => void
     src: string
     autoPlay?: boolean
     muted?: boolean
@@ -65,7 +78,12 @@ export function HlsVideoPlayer({
                 // Never loop on a fatal response (including access denial).
                 hls?.destroy()
                 hls = null
-                onPlaybackError?.()
+                const status = data.response?.code
+                const reason: PlaybackFailure = status === 401 ? 'HTTP_401'
+                    : status === 403 ? 'HTTP_403' : status === 429 ? 'HTTP_429'
+                    : data.type === Hls.ErrorTypes.NETWORK_ERROR ? 'HLS_NETWORK'
+                    : data.type === Hls.ErrorTypes.MEDIA_ERROR ? 'HLS_DECODE' : 'HLS_UNKNOWN'
+                onPlaybackError?.(reason)
             })
 
             hls.attachMedia(video)
@@ -95,7 +113,7 @@ export function HlsVideoPlayer({
     return (
         <video
             ref={videoRef}
-            onError={onPlaybackError}
+            onError={event => onPlaybackError?.(mediaErrorCode(event.currentTarget.error?.code))}
             controls={controls}
             autoPlay={autoPlay}
             muted={muted}

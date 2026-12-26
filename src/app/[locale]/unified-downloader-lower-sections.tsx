@@ -21,6 +21,7 @@ interface UnifiedDownloaderLowerSectionsProps {
     onOpenExtractAudio: (task: AudioExtractTask) => void;
     onRequestPreview: (request: MediaPreviewRequest) => void;
     onClearPreview: () => void;
+    onReparse?: (source: string) => void;
     activePreview?: MediaPreviewRequest | null;
     batchWorkbench?: ReactNode;
     mobileAd?: ReactNode;
@@ -38,6 +39,7 @@ export function UnifiedDownloaderLowerSections({
     onOpenExtractAudio,
     onRequestPreview,
     onClearPreview,
+    onReparse,
     activePreview,
     batchWorkbench,
     mobileAd,
@@ -63,6 +65,7 @@ export function UnifiedDownloaderLowerSections({
                         onOpenExtractAudio={onOpenExtractAudio}
                         onRequestPreview={onRequestPreview}
                         onClearPreview={onClearPreview}
+                        onReparse={onReparse}
                         activePreview={activePreview}
                     />
                 </section>

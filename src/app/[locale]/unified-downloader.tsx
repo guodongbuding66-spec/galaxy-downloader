@@ -294,9 +294,12 @@ export function UnifiedDownloader({
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        await submitParse(url);
+    };
 
-        if (!formReady || loading) return;
-        if (!url.trim()) {
+    const submitParse = async (input: string) => {
+        if (!formReady || loading || manualRequest.current) return;
+        if (!input.trim()) {
             setError(dict.errors.emptyUrl);
             return;
         }
@@ -319,10 +322,10 @@ export function UnifiedDownloader({
         const controller = new AbortController();
         manualRequest.current = controller;
         try {
-            const result = await requestUnifiedParse(url.trim(), controller.signal);
+            const result = await requestUnifiedParse(input.trim(), controller.signal);
             if (turn !== requestId.current) return;
-            publishResult(url.trim(), result);
-            setUrl(current => current === url ? '' : current);
+            publishResult(input.trim(), result);
+            setUrl(current => current === input ? '' : current);
         } catch (err) {
             if (turn !== requestId.current) return;
             if (err instanceof UnifiedParseReloadError) {
@@ -705,6 +708,10 @@ export function UnifiedDownloader({
                         onOpenExtractAudio={openResultAudioExtract}
                         onRequestPreview={openResultPreview}
                         onClearPreview={() => setActivePreview(null)}
+                        onReparse={!formReady || loading || isCoolingDown ? undefined : (source) => {
+                            replaceInput(source);
+                            void submitParse(source);
+                        }}
                         activePreview={activePreview}
                         batchWorkbench={<><BatchWorkbench /><ContentCollectionWorkbench /></>}
                         mobileAd={mobileAd}

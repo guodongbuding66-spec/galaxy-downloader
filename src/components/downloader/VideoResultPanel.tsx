@@ -101,6 +101,7 @@ interface VideoResultPanelProps {
     onOpenExtractAudio: (task: AudioExtractTask) => void;
     onRequestPreview: (request: MediaPreviewRequest) => void;
     onClearPreview: () => void;
+    onReparse?: (source: string) => void;
     activePreview?: MediaPreviewRequest | null;
 }
 
@@ -110,6 +111,7 @@ export function VideoResultPanel({
     onOpenExtractAudio,
     onRequestPreview,
     onClearPreview,
+    onReparse,
     activePreview,
 }: VideoResultPanelProps) {
     const dict = useDictionary();
@@ -287,6 +289,7 @@ export function VideoResultPanel({
                     key={`${playerUrl}:${activePreview?.attempt ?? 0}`}
                     src={playerUrl}
                     sourceUrl={playerPreview.sourceUrl}
+                    onReparse={onReparse && activeCollectionSource === 'result' ? () => onReparse(playerPreview.sourceUrl) : undefined}
                     autoPlay={playerPreview.autoplay}
                     className="w-full"
                 />
@@ -295,6 +298,7 @@ export function VideoResultPanel({
                     key={`${playerUrl}:${activePreview?.attempt ?? 0}`}
                     src={playerUrl}
                     sourceUrl={playerPreview.sourceUrl}
+                    onReparse={onReparse && activeCollectionSource === 'result' ? () => onReparse(playerPreview.sourceUrl) : undefined}
                     hls={Boolean(hlsPlaybackUrl)}
                     autoPlay={playerPreview.autoplay}
                     muted={playerPreview.origin === 'share' && playerPreview.autoplay}

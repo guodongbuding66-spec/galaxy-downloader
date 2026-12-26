@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDictionary } from '@/i18n/client'
 import { isLegacyPlaybackJob, PreviewAccessError, resolveLegacyPlaybackJob } from '@/lib/legacy-preview-resolver'
-import { HlsVideoPlayer } from './hls-video-player'
+import { HlsVideoPlayer, mediaErrorCode, type PlaybackFailure } from './hls-video-player'
 
 interface Props {
     src: string
@@ -13,6 +13,7 @@ interface Props {
     autoPlay?: boolean
     muted?: boolean
     className?: string
+    onReparse?: () => void
 }
 
 export function PreviewVideo(props: Props) {
@@ -28,18 +29,19 @@ function PreviewMedia(props: Props & { mediaType: 'video' | 'audio' }) {
     return <MediaAttempt key={`${props.src}:${props.sourceUrl}:${attempt}`} {...props} onRetry={() => setAttempt(n => n + 1)} />
 }
 
-function MediaAttempt({ hls, onRetry, sourceUrl, mediaType, src, ...props }: Props & {
+function MediaAttempt({ hls, onRetry, onReparse, sourceUrl, mediaType, src, ...props }: Props & {
     mediaType: 'video' | 'audio'
     onRetry: () => void
 }) {
     const dict = useDictionary()
     const job = isLegacyPlaybackJob(src)
     const [resolved, setResolved] = useState<{ url: string; hls: boolean } | null>(null)
-    const [failed, setFailed] = useState(false)
+    const [failure, setFailure] = useState<PlaybackFailure | 'RESOLVER' | 'CANCELLED' | 'TIMEOUT' | null>(null)
     const [denial, setDenial] = useState<PreviewAccessError['code'] | null>(null)
     const element = useRef<HTMLDivElement>(null)
     const controller = useRef<AbortController | null>(null)
-    const fail = useCallback(() => setFailed(true), [])
+    const fail = useCallback((reason: PlaybackFailure | 'RESOLVER' | 'CANCELLED' | 'TIMEOUT') => setFailure(previous => previous ?? reason), [])
+    const mediaFail = useCallback((event: React.SyntheticEvent<HTMLMediaElement>) => fail(mediaErrorCode(event.currentTarget.error?.code)), [fail])
     useEffect(() => {
         if (!job) return
         const attempt = new AbortController()
@@ -49,7 +51,7 @@ function MediaAttempt({ hls, onRetry, sourceUrl, mediaType, src, ...props }: Pro
         }, error => {
             if (!attempt.signal.aborted) {
                 if (error instanceof PreviewAccessError) setDenial(error.code)
-                fail()
+                fail('RESOLVER')
             }
         })
         return () => attempt.abort()
@@ -62,30 +64,36 @@ function MediaAttempt({ hls, onRetry, sourceUrl, mediaType, src, ...props }: Pro
         // Bound media metadata startup, not playback duration or a user's pause.
         const timer = window.setTimeout(() => {
             const media = element.current?.querySelector<HTMLMediaElement>('video, audio')
-            if (media && media.readyState === HTMLMediaElement.HAVE_NOTHING) fail()
+            if (media && media.readyState === HTMLMediaElement.HAVE_NOTHING) fail('TIMEOUT')
         }, 30_000)
         return () => window.clearTimeout(timer)
     }, [fail, resolvedSrc])
+    const accessDenied = denial || failure === 'HTTP_401' || failure === 'HTTP_403' || failure === 'HTTP_429'
+    const reason = denial ?? failure
     return <div ref={element}>
-        {failed ? (
+        {failure ? (
             <div role="alert" className="flex min-h-28 flex-wrap items-center justify-center gap-3 bg-background p-4 text-sm text-foreground">
-                <span>{denial ? dict.errors.api[denial] : mediaType === 'video' ? dict.result.previewLoadFailed : dict.result.previewAudioLoadFailed}</span>
-                <button type="button" className="rounded-md border px-3 py-1.5" onClick={onRetry}>{dict.extractAudio.retry}</button>
+                <span>{denial ? dict.errors.api[denial] : accessDenied ? dict.result.previewFailureDetail[failure] : mediaType === 'video' ? dict.result.previewLoadFailed : dict.result.previewAudioLoadFailed}</span>
+                <span className="basis-full text-center text-xs text-muted-foreground" data-preview-error={reason}>
+                    {!accessDenied && dict.result.previewFailureDetail[failure]} ({reason})
+                </span>
+                {!accessDenied && <button type="button" className="rounded-md border px-3 py-1.5" onClick={onRetry}>{dict.extractAudio.retry}</button>}
+                {!denial && !accessDenied && onReparse && <button type="button" className="rounded-md border px-3 py-1.5" onClick={onReparse}>{dict.result.previewReparse}</button>}
             </div>
         ) : !resolvedSrc ? (
             <div className="flex min-h-28 flex-wrap items-center justify-center gap-3 bg-background p-4 text-sm text-foreground">
                 <span role="status">{dict.result.loading}</span>
                 <button type="button" className="rounded-md border px-3 py-1.5" onClick={() => {
                     controller.current?.abort()
-                    fail()
+                    fail('CANCELLED')
                 }}>{dict.errors.cancel}</button>
             </div>
         ) : mediaType === 'audio' ? (
-            <audio src={resolvedSrc} autoPlay={props.autoPlay} className={props.className} onError={fail} preload="metadata" controls />
+            <audio src={resolvedSrc} autoPlay={props.autoPlay} className={props.className} onError={mediaFail} preload="metadata" controls />
         ) : resolvedHls ? (
             <HlsVideoPlayer {...props} src={resolvedSrc} onPlaybackError={fail} playsInline preload="metadata" controls />
         ) : (
-            <video {...props} src={resolvedSrc} onError={fail} playsInline preload="metadata" controls />
+            <video {...props} src={resolvedSrc} onError={mediaFail} playsInline preload="metadata" controls />
         )}
     </div>
 }

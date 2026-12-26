@@ -17,6 +17,8 @@ export interface ResultDict {
     sharePlayLinkCopied: string;
     previewLoadFailed: string;
     previewAudioLoadFailed: string;
+    previewReparse: string;
+    previewFailureDetail: Record<'MEDIA_ABORTED' | 'MEDIA_NETWORK' | 'MEDIA_DECODE' | 'MEDIA_UNSUPPORTED' | 'MEDIA_UNKNOWN' | 'HLS_NETWORK' | 'HLS_DECODE' | 'HLS_UNKNOWN' | 'HTTP_401' | 'HTTP_403' | 'HTTP_429' | 'RESOLVER' | 'CANCELLED' | 'TIMEOUT', string>;
     previewPlayerTitle: string;
     previewPlayerClose: string;
     sharePlayPlayerTitle: string;
