@@ -801,24 +801,88 @@ export async function submitLocalEngineBatchInput(
   )
 }
 
+type LocalDownloadReceipt = {ok?: unknown; accepted?: unknown; code?: unknown; message?: unknown; error?: unknown}
+
+export async function readBoundedLocalDownloadReceipt(response: Response, timeoutMs = 2500): Promise<LocalDownloadReceipt | null> {
+  if (!response.body) return null
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', {fatal:true})
+  let expired = false
+  const timer = setTimeout(() => {
+    expired = true
+    void reader.cancel().catch(() => undefined)
+  }, timeoutMs)
+  try {
+    let total = 0
+    let text = ''
+    for (;;) {
+      const result = await reader.read()
+      if (expired) return null
+      if (result.done) break
+      total += result.value.byteLength
+      if (total > 32 * 1024) return null
+      text += decoder.decode(result.value, {stream:true})
+    }
+    text += decoder.decode()
+    const data: unknown = JSON.parse(text)
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+    void reader.cancel().catch(() => undefined)
+  }
+}
+
+// A transport failure, malformed/contradictory acknowledgement or a server
+// timeout does not establish that a local write failed. Keep legacy explicit
+// accepted/ok receipts compatible, but never infer admission from HTTP alone.
 export async function submitLocalEngineBridgeJob(job: LocalEngineBridgeJob): Promise<string> {
   const status = await getLocalEngineBridgeStatus()
   if (!status) {
-    throw new Error(lastBridgeDiagnostic || `Galaxy Local Engine ${LOCAL_ENGINE_REQUIRED_VERSION}+ is required`)
+    throw new LocalEngineBridgeSubmissionError(lastBridgeDiagnostic || 'Local Engine is unavailable', 'ENGINE_NOT_CONNECTED', 0)
   }
   if (status.bridgeProtocol < MIN_PARSE_BRIDGE_PROTOCOL) {
-    throw new Error(`Galaxy Local Engine bridge protocol ${MIN_PARSE_BRIDGE_PROTOCOL}+ is required`)
+    throw new LocalEngineBridgeSubmissionError(
+      `Galaxy Local Engine bridge protocol ${MIN_PARSE_BRIDGE_PROTOCOL}+ is required`, 'ENGINE_PROTOCOL_UNSUPPORTED', 0,
+    )
   }
 
   const response = await postBridgeAction('/download', job)
-  const fallbackMessage = response.ok ? 'Download job accepted' : `Local engine rejected the job (${response.status})`
-  const fallbackCode: LocalEngineSubmissionCode = response.ok ? 'ACCEPTED' : 'ENGINE_BUSY'
-  const { message, code } = await parseStructuredActionResponse(response, fallbackMessage, fallbackCode)
-  if (response.ok) return message
+  const receipt = await readBoundedLocalDownloadReceipt(response)
+  const code = typeof receipt?.code === 'string' ? receipt.code : undefined
+  const message = typeof receipt?.message === 'string' ? receipt.message
+    : typeof receipt?.error === 'string' ? receipt.error : ''
+  if (response.ok && receipt?.ok === true && receipt.accepted === true
+    && (code === undefined || code === 'ACCEPTED' || code === 'QUEUED')) {
+    return message || 'Download job accepted'
+  }
+  const definiteRejection = receipt?.ok === false && (receipt.accepted === undefined || receipt.accepted === false) && (
+    (response.status === 400 && code === 'BAD_REQUEST')
+    || (response.status === 403 && code === 'ORIGIN_NOT_ALLOWED')
+    || (response.status === 409 && receipt.accepted === false && (code === undefined || code === 'ENGINE_BUSY' || code === 'QUEUE_FULL'))
+    || (response.status === 503 && receipt.accepted === false && code === 'ENGINE_SHUTTING_DOWN')
+  )
+  if (definiteRejection) {
+    const rejectionCode = code || 'ENGINE_BUSY'
+    throw new LocalEngineBridgeSubmissionError(
+      localizeLocalEngineSubmissionMessage(rejectionCode, message || `Local engine rejected the job (${response.status})`),
+      rejectionCode, response.status,
+    )
+  }
   throw new LocalEngineBridgeSubmissionError(
-    localizeLocalEngineSubmissionMessage(code, message),
-    code,
-    response.status,
+    localizeLocalEngineSubmissionMessage('CONTROL_RECEIPT_UNKNOWN', SUBMISSION_MESSAGES.en.CONTROL_RECEIPT_UNKNOWN!),
+    'CONTROL_RECEIPT_UNKNOWN', response.status,
+  )
+}
+
+export function isDefiniteLocalDownloadRejection(error: unknown): boolean {
+  return error instanceof LocalEngineBridgeSubmissionError && (
+    error.code === 'ENGINE_NOT_CONNECTED' || error.code === 'ENGINE_PROTOCOL_UNSUPPORTED'
+    || (error.code === 'BAD_REQUEST' && error.status === 400)
+    || (error.code === 'ORIGIN_NOT_ALLOWED' && error.status === 403)
+    || ((error.code === 'ENGINE_BUSY' || error.code === 'QUEUE_FULL') && error.status === 409)
+    || (error.code === 'ENGINE_SHUTTING_DOWN' && error.status === 503)
   )
 }
 

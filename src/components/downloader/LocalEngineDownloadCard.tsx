@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import {
   Check,
@@ -29,6 +29,8 @@ import {
   cancelLocalEngineQueuedJob,
   discardLocalEngineResumeJob,
   getLocalEngineBridgeStatus,
+  isDefiniteLocalDownloadRejection,
+  localizeLocalEngineSubmissionMessage,
   LocalEngineBridgeSubmissionError,
   openLocalEngineDownloadFolder,
   pauseLocalEngineBridgeJob,
@@ -47,6 +49,9 @@ import {
   type LocalEngineBrowser,
   type LocalEngineCollectionMode,
 } from '@/lib/local-engine';
+import {
+  claimLocalDownloadReview, clearLocalDownloadReview, readLocalDownloadReview, type ReceiptReview,
+} from '@/lib/local-download-receipt-review';
 import type { SubtitleTrack, UnifiedParseResult } from '@/lib/types';
 
 import {
@@ -250,6 +255,21 @@ const STATUS_COPY: Record<string, StatusCopy> = {
     files: 'Подтверждено файлов: {count}', items: 'Проверено: {verified}/{expected}' },
 };
 
+const REVIEW_COPY: Record<string, {review: string; storage: string}> = {
+  zh: {review: '我已核对本机任务，允许再次提交', storage: '无法保存本标签页的回执核对状态。为防止重复提交，请检查浏览器存储权限后刷新。'},
+  'zh-tw': {review: '我已核對本機工作，允許再次提交', storage: '無法儲存本分頁的回執核對狀態。為防止重複提交，請檢查瀏覽器儲存權限後重新整理。'},
+  en: {review: 'I checked Local Engine. Allow another submission', storage: 'This tab cannot save the receipt review state. To prevent a duplicate submission, check browser storage permissions and reload.'},
+  ja: {review: 'ローカルエンジンの状態を確認しました。再送信を許可', storage: 'このタブの送信確認状態を保存できません。重複送信を避けるため、ブラウザーの保存権限を確認して再読み込みしてください。'},
+  es: {review: 'He comprobado el motor local. Permitir otro envío', storage: 'No se puede guardar el estado de revisión en esta pestaña. Para evitar envíos duplicados, comprueba los permisos de almacenamiento y recarga.'},
+  ru: {review: 'Я проверил локальный движок. Разрешить повторную отправку', storage: 'Не удалось сохранить статус проверки в этой вкладке. Чтобы избежать повтора, проверьте разрешения хранилища браузера и перезагрузите страницу.'},
+};
+
+function reviewStorage(): Storage | null {
+  try { return window.sessionStorage; } catch { return null; }
+}
+
+const REVIEW_CHANGED = 'galaxy-local-download-review-changed';
+
 function terminalLabel(status: LocalEngineBridgeStatus, copy: StatusCopy): string | null {
   if (status.state === 'failed') {
     switch (status.outputOutcome) {
@@ -323,7 +343,9 @@ export function LocalEngineDownloadCard({
   const pathname = usePathname();
   const copy = copyFor(pathname);
   const resumeCopy = resumeCopyFor(pathname);
-  const statusCopy = STATUS_COPY[pathname?.split('/').filter(Boolean)[0] || 'en'] || STATUS_COPY.en;
+  const locale = pathname?.split('/').filter(Boolean)[0] || 'en';
+  const statusCopy = STATUS_COPY[locale] || STATUS_COPY.en;
+  const reviewCopy = REVIEW_COPY[locale] || REVIEW_COPY.en;
   const launchHint = copy.launchHint.replace('{version}', LOCAL_ENGINE_REQUIRED_VERSION);
   const collectionItems = useMemo(() => result.pages?.filter((page) => page.page > 0) || [], [result.pages]);
   const subtitleTracks = useMemo(() => scopedSubtitles(result), [result]);
@@ -335,6 +357,22 @@ export function LocalEngineDownloadCard({
   const [browser, setBrowser] = useState<LocalEngineBrowser>('none');
   const [bridge, setBridge] = useState<LocalEngineBridgeStatus | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [receiptReview, setReceiptReview] = useState<ReceiptReview>({kind:'loading'});
+  const [launchFeedback, setLaunchFeedback] = useState<{kind:'status'|'alert';text:string} | null>(null);
+  const launchInFlight = useRef(false);
+  const launchButton = useRef<HTMLButtonElement>(null);
+  const receiptWarningId = useId();
+  useEffect(() => {
+    const restore = () => setReceiptReview(readLocalDownloadReview(reviewStorage()));
+    const restoreFromCache = (event: PageTransitionEvent) => { if (event.persisted) restore(); };
+    restore();
+    window.addEventListener('pageshow', restoreFromCache);
+    window.addEventListener(REVIEW_CHANGED, restore);
+    return () => {
+      window.removeEventListener('pageshow', restoreFromCache);
+      window.removeEventListener(REVIEW_CHANGED, restore);
+    };
+  }, []);
   const [pausing, setPausing] = useState(false);
   const [controllingResumeJobId, setControllingResumeJobId] = useState<string | null>(null);
   const [cancellingQueuedJobId, setCancellingQueuedJobId] = useState<string | null>(null);
@@ -360,6 +398,7 @@ export function LocalEngineDownloadCard({
   useEffect(() => {
     setCollectionMode('single');
     setSelectedItems([currentItem]);
+    setLaunchFeedback(null);
   }, [currentItem, originalSourceUrl]);
 
   const refreshBridge = useCallback(async () => {
@@ -420,6 +459,7 @@ export function LocalEngineDownloadCard({
     && bridge.expectedItemCount > 0 && bridge.verifiedItemCount <= bridge.expectedItemCount
     ? statusCopy.items.replace('{verified}', String(bridge.verifiedItemCount)).replace('{expected}', String(bridge.expectedItemCount))
     : null;
+  const launchBlocked = receiptReview.kind !== 'ready';
   const queueCapacity = bridge?.queueCapacity || 0;
   const queueLength = bridge?.queueLength || 0;
   const queuedJobs = bridge?.queuedJobs || [];
@@ -444,18 +484,56 @@ export function LocalEngineDownloadCard({
 
   const handleLaunch = async () => {
     if (
-      disabled
-      || launching
-      || queueFull
+      disabled || launchBlocked || launchInFlight.current || launching || queueFull
       || (collectionMode === 'selected' && selectedItems.length === 0)
     ) return;
 
+    // Re-read the tab marker at the dispatch boundary. A restored card or a
+    // previously unmounted request must not race a new submission.
+    const current = readLocalDownloadReview(reviewStorage());
+    if (current.kind !== 'ready') {
+      setReceiptReview(current);
+      return;
+    }
+    launchInFlight.current = true;
     setLaunching(true);
+    setLaunchFeedback(null);
     try {
       if (bridge) {
         const wasBusy = bridge.busy;
-        const message = await submitLocalEngineBridgeJob(localJob);
-        toast.success(wasBusy ? copy.queued : copy.sent, wasBusy ? { description: message } : undefined);
+        let ticket: string;
+        try {
+          ticket = Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('');
+        } catch {
+          setReceiptReview({kind:'unavailable'});
+          return;
+        }
+        const claimed = claimLocalDownloadReview(reviewStorage(), ticket);
+        if (claimed.kind !== 'claimed') {
+          setReceiptReview(claimed);
+          return;
+        }
+        setReceiptReview({kind:'review',ticket});
+        window.dispatchEvent(new Event(REVIEW_CHANGED));
+        try {
+          const message = await submitLocalEngineBridgeJob(localJob);
+          const nextReview = clearLocalDownloadReview(reviewStorage(), ticket);
+          setReceiptReview(nextReview);
+          if (nextReview.kind !== 'unavailable') window.dispatchEvent(new Event(REVIEW_CHANGED));
+          setLaunchFeedback({kind:'status',text:wasBusy ? `${copy.queued} · ${message}` : copy.sent});
+        } catch (error) {
+          if (isDefiniteLocalDownloadRejection(error)) {
+            const nextReview = clearLocalDownloadReview(reviewStorage(), ticket);
+            setReceiptReview(nextReview);
+            if (nextReview.kind !== 'unavailable') window.dispatchEvent(new Event(REVIEW_CHANGED));
+            setLaunchFeedback({kind:'alert',text:error instanceof Error ? error.message : String(error)});
+          } else {
+            // No reliable ACK. The marker remains for this tab, including
+            // after a reparse or reload. Never retry or silently fall back.
+            const observed = readLocalDownloadReview(reviewStorage());
+            setReceiptReview(observed.kind === 'ready' ? {kind:'review',ticket} : observed);
+          }
+        }
         await refreshBridge();
         return;
       }
@@ -465,18 +543,27 @@ export function LocalEngineDownloadCard({
         await sleep(attempt === 0 ? 500 : 700);
         const next = await refreshBridge();
         if (next) {
-          toast.success(copy.sent);
+          setLaunchFeedback({kind:'status',text:copy.sent});
           return;
         }
       }
-      toast.message(launchHint);
+      setLaunchFeedback({kind:'status',text:launchHint});
     } catch (error) {
-      toast.error(copy.title, {
-        description: error instanceof Error ? error.message : String(error),
-      });
+      setLaunchFeedback({kind:'alert',text:error instanceof Error ? error.message : String(error)});
     } finally {
+      launchInFlight.current = false;
       setLaunching(false);
     }
+  };
+
+  const handleReceiptReviewed = () => {
+    if (launchInFlight.current || receiptReview.kind !== 'review') return;
+    const next = clearLocalDownloadReview(reviewStorage(), receiptReview.ticket);
+    setReceiptReview(next);
+    if (next.kind !== 'unavailable') window.dispatchEvent(new Event(REVIEW_CHANGED));
+    // This is an explicit review acknowledgement, not a retry. Keep keyboard
+    // focus useful when the acknowledgement control disappears.
+    if (next.kind === 'ready') window.requestAnimationFrame(() => launchButton.current?.focus());
   };
 
   const handleCancel = async () => {
@@ -796,6 +883,20 @@ export function LocalEngineDownloadCard({
         subtitles={subtitleTracks}
       />
 
+      {receiptReview.kind === 'review' && !launching ? (
+        <div data-local-engine-action-error role="alert" className="mt-3 min-w-0 space-y-2 border-y py-2 text-[13px] leading-5">
+          <p id={receiptWarningId} className="break-words [overflow-wrap:anywhere]">{localizeLocalEngineSubmissionMessage('CONTROL_RECEIPT_UNKNOWN', '', locale)}</p>
+          <button data-local-engine-review-uncertain type="button" onClick={handleReceiptReviewed}
+            className="min-h-11 max-w-full rounded-md border px-3 py-2 text-left text-[13px] font-medium leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {reviewCopy.review}
+          </button>
+        </div>
+      ) : receiptReview.kind === 'unavailable' ? (
+        <p data-local-engine-action-error id={receiptWarningId} role="alert" className="mt-3 break-words border-y py-2 text-[13px] leading-5 [overflow-wrap:anywhere]">{reviewCopy.storage}</p>
+      ) : launchFeedback ? (
+        <p role={launchFeedback.kind} className="mt-3 break-words border-y py-2 text-[13px] leading-5 [overflow-wrap:anywhere]">{launchFeedback.text}</p>
+      ) : null}
+
       <div className={`mt-3 grid gap-1.5 ${bridge?.busy ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
         {bridge?.busy ? (
           <>
@@ -816,7 +917,9 @@ export function LocalEngineDownloadCard({
               type="button"
               size="sm"
               onClick={() => void handleLaunch()}
-              disabled={disabled || launching || queueFull || (collectionMode === 'selected' && selectedItems.length === 0)}
+              ref={launchButton}
+              aria-describedby={launchBlocked && !launching && receiptReview.kind !== 'loading' ? receiptWarningId : undefined}
+              disabled={disabled || launchBlocked || launching || queueFull || (collectionMode === 'selected' && selectedItems.length === 0)}
             >
               {launching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <HardDriveDownload className="h-4 w-4" aria-hidden="true" />}
               {queueFull ? copy.queueFull : copy.queueAction}
@@ -828,7 +931,9 @@ export function LocalEngineDownloadCard({
             size="sm"
             className={bridge ? 'sm:col-span-2' : undefined}
             onClick={() => void handleLaunch()}
-            disabled={disabled || launching || (collectionMode === 'selected' && selectedItems.length === 0)}
+            ref={launchButton}
+            aria-describedby={launchBlocked && !launching && receiptReview.kind !== 'loading' ? receiptWarningId : undefined}
+            disabled={disabled || launchBlocked || launching || (collectionMode === 'selected' && selectedItems.length === 0)}
           >
             {launching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <HardDriveDownload className="h-4 w-4" aria-hidden="true" />}
             {copy.launch}

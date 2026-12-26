@@ -14,6 +14,7 @@ from unittest.mock import patch
 import audio_completeness_evidence as audio
 import audio_dialog_state_evidence as audio_state
 import local_engine_terminal_evidence as terminal_ui
+import toast_interruption_evidence as toast_ui
 import subprocess
 import tarfile
 import tempfile
@@ -130,6 +131,21 @@ def make_terminal_fixture(root):
 
 
 
+def make_toast_fixture(root):
+    """Synthetic receipt-integrity contract only, not actual UI acceptance."""
+    root.mkdir(parents=True)
+    rows=[]
+    for locale,width in toast_ui.LOCALES.items():
+        shots=sorted(toast_ui.expected_shots(locale))
+        for shot in shots:(root/shot).write_bytes(fixture_png(width))
+        rows.append({"locale":locale,"width":width,"result":"PASS","errors":[],"successToastRect":None,
+                     "postCount":3 if locale in ("en","zh") else 1,"cancelCount":1 if locale in ("en","zh") else 0,
+                     "screens":shots,"checks":{name:True for name in toast_ui.expected_checks(locale)}})
+    (root/"report.json").write_text(json.dumps(rows))
+    return toast_ui.verify(root,create=True)
+
+
+
 class Shards(unittest.TestCase):
     def make_repo(self,folder):
         repo=folder/"source";repo.mkdir()
@@ -151,12 +167,13 @@ class Shards(unittest.TestCase):
                 if test["script"]=="audio-completeness":test["evidenceSha256"]=make_audio_fixture(d/"audio-completeness")
                 if test["script"]=="audio-dialog-state":test["evidenceSha256"]=make_audio_state_fixture(d/"audio-dialog-state")
                 if test["script"]=="local-engine-terminal-status":test["evidenceSha256"]=make_terminal_fixture(d/"local-engine-terminal-status")
+                if test["script"]=="toast-interruption":test["evidenceSha256"]=make_toast_fixture(d/"toast-interruption")
             (d/"receipt.json").write_text(json.dumps(row))
 
     def test_no_test_lost_or_duplicated(self):
         ci.validate_plan()
         self.assertEqual(len(ci.ORIGINAL_REQUIRED),24)
-        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),27)
+        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),28)
         for group in ((),ci.SHARDS["navigation"][:-1],ci.SHARDS["navigation"]+("browser-finished-file",),("unknown",)):
             with self.assertRaises(ValueError):
                 ci.validate_plan({**ci.SHARDS,"navigation":group})
@@ -173,6 +190,22 @@ class Shards(unittest.TestCase):
                     path=folder/"report.json";rows=json.loads(path.read_text())
                     if corruption=="failed-check":rows[0]["checks"]["detail"]=False
                     else:rows.pop()
+                    path.write_text(json.dumps(rows))
+                with self.assertRaises((ValueError,OSError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_toast_ui_missing_or_tampered_evidence_rejected(self):
+        for bad in ("missing","png","duplicate-post","missing-check"):
+            with self.subTest(bad=bad),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                folder=root/"ci-browser-receipt-navigation"/"toast-interruption"
+                shot=folder/"zh-parse-next-control.png"
+                if bad=="missing":shot.unlink()
+                elif bad=="png":shot.write_bytes(shot.read_bytes()+b"tampered")
+                else:
+                    path=folder/"report.json";rows=json.loads(path.read_text())
+                    if bad=="duplicate-post":rows[0]["postCount"]=4
+                    else:rows[0]["checks"].pop("retryFence")
                     path.write_text(json.dumps(rows))
                 with self.assertRaises((ValueError,OSError)):
                     ci.validate_receipts(root,IDENTITY,SHA)
@@ -263,7 +296,7 @@ class Shards(unittest.TestCase):
                     elif case=="duplicate":r["tests"][0]=r["tests"][1]
                     elif case=="short":r["tests"].pop()
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),27)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),28)
                 else:
                     with self.assertRaises((ValueError,FileNotFoundError)):ci.validate_receipts(root,IDENTITY,SHA)
 
@@ -291,7 +324,7 @@ class Shards(unittest.TestCase):
                     elif case=="unexpected-engine":denied["core_requests"]=1
                     elif case=="wrong-duration":next(x for x in r["cases"] if x["case"]=="full")["downloads"][0]["duration_seconds"]=1.9
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),27)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),28)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)
@@ -339,7 +372,7 @@ class Shards(unittest.TestCase):
                     elif case=="wrong-error":r["cases"][1]["generic_error"]="Wrong"
                     elif case=="wrong-repeat":en["downloads"][1]["sha256"]="9"*64
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),27)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),28)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)

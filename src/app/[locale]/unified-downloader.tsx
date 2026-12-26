@@ -244,7 +244,6 @@ export function UnifiedDownloader({
             platform: normalizePlatform(apiResult.data.platform),
         };
         const platformCode = normalizedData.platform;
-        const platformLabel = getPlatformLabel(platformCode, dict);
         const displayTitle = normalizedData.title || normalizedData.desc || dict.history.unknownTitle;
         const nextRecord: DownloadRecord = {
             url: normalizedData.url || videoUrl,
@@ -256,10 +255,6 @@ export function UnifiedDownloader({
         startTransition(() => {
             setParseResult(normalizedData);
             addToHistory(nextRecord);
-        });
-
-        toast.success(dict.toast.douyinParseSuccess, {
-            description: `${platformLabel}: ${displayTitle}`,
         });
 
         if (canPrompt && !hasPromptedInstall.current) {
@@ -697,6 +692,13 @@ export function UnifiedDownloader({
                         )}
 
                     </section>
+
+                    {/* Parse success belongs to the result flow, not a floating
+                        overlay that conceals the next focusable/mobile control. */}
+                    <div data-parse-success-status role="status" aria-live="polite" aria-atomic="true"
+                        className={parseResult ? "min-w-0 px-1 text-[13px] leading-5 text-muted-foreground" : "sr-only"}>
+                        {parseResult ? `${dict.toast.douyinParseSuccess} · ${getPlatformLabel(normalizePlatform(parseResult.platform), dict)}` : ''}
+                    </div>
 
                     <UnifiedDownloaderLowerSections
                         parseResult={parseResult}
