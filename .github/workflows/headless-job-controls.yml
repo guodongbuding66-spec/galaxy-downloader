@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - 'local-engine/headless_service.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
       - 'scripts/test-local-headless-job-controls.py'
       - 'scripts/test-local-headless-generation-races.py'
       - '.github/workflows/headless-job-controls.yml'
@@ -13,6 +15,8 @@ on:
       - main
     paths:
       - 'local-engine/headless_service.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
       - 'scripts/test-local-headless-job-controls.py'
       - 'scripts/test-local-headless-generation-races.py'
       - '.github/workflows/headless-job-controls.yml'

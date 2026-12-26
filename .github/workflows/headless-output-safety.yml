@@ -1,0 +1,63 @@
+name: Headless Output Safety
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/headless_*.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
+      - 'scripts/test-local-headless-output-*.py'
+      - 'scripts/test-local-headless-media-output-safety.py'
+      - '.github/workflows/headless-output-safety.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/headless_*.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
+      - 'scripts/test-local-headless-output-*.py'
+      - 'scripts/test-local-headless-media-output-safety.py'
+      - '.github/workflows/headless-output-safety.yml'
+permissions:
+  contents: read
+jobs:
+  actual-output:
+    name: Actual HTTP, media receipts and no-replace output
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - name: Install actual self-authored fixture media tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-tk
+      - name: Actual HTTP receipt and course metadata contract
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          python scripts/test-local-headless-output-receipts.py --report "${{ runner.temp }}/headless-output-qa/receipts.json"
+          python scripts/test-local-headless-media-output-safety.py --screens "${{ runner.temp }}/headless-output-qa/production"
+          python local-engine/test_headless_output_tracking.py
+          python local-engine/test_headless_course_metadata_tracking.py
+          python local-engine/test_headless_browser_cookies.py
+      - name: Upload only non-secret output reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: headless-output-safety-qa
+          path: |
+            ${{ runner.temp }}/headless-output-qa/receipts.json
+            ${{ runner.temp }}/headless-output-qa/production/report.json
+            ${{ runner.temp }}/headless-output-qa/production/stage-proof.json
+            ${{ runner.temp }}/headless-output-qa/production/owned-*.mp4
+            ${{ runner.temp }}/headless-output-qa/production/*-actual.mp4
+          if-no-files-found: warn
+          retention-days: 7

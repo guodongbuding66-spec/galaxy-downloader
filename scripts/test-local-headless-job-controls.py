@@ -44,7 +44,15 @@ class FakeYoutubeDL:
         assert download is True
         _EXECUTIONS[url] = _EXECUTIONS.get(url, 0) + 1
         hook = self.options["progress_hooks"][0]
-        filename = str(_CURRENT_ROOT / "fixture.mp4")
+        identifier = url.rsplit("/", 1)[-1]
+        # Simulate the real backend's private-template expansion and final
+        # receipt, rather than an existing or guessed output in downloads.
+        template = self.options["outtmpl"]["default"]
+        filename = (template.replace("%(extractor_key)s", "Fixture")
+                    .replace("%(id)s", identifier)
+                    .replace("%(playlist_index|single)s", "single")
+                    .replace("%(title).180B", "Fixture")
+                    .replace("%(ext)s", "mp4"))
         if url.endswith("/block"):
             _BLOCK_STARTED.set()
             assert _BLOCK_RELEASE.wait(5), "blocker timed out"
@@ -61,10 +69,19 @@ class FakeYoutubeDL:
             raise RuntimeError("temporary provider failure")
         else:
             hook({"status": "finished", "downloaded_bytes": 1, "total_bytes": 1, "filename": filename})
-        return {"id": "fixture", "title": "Fixture", "ext": "mp4"}
+        path = Path(filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"owned fixture backend output")
+        info = {"id": identifier, "title": "Fixture", "ext": "mp4",
+                "extractor_key": "Fixture", "filepath": filename}
+        for callback in self.options.get("postprocessor_hooks", []):
+            callback({"status": "finished", "postprocessor": "MoveFiles", "info_dict": info})
+        for callback in self.options.get("post_hooks", []):
+            callback(filename)
+        return info
 
     def prepare_filename(self, _info: dict) -> str:
-        return str(_CURRENT_ROOT / "fixture.mp4")
+        raise AssertionError("a predicted filename cannot prove a final output")
 
 
 def _wait_state(runtime: HeadlessRuntime, job_id: str, states: set[str], timeout: float = 6.0) -> str:
