@@ -5,6 +5,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useOptionalAppI18nContext } from "@/i18n/app-context"
 
 const Dialog = DialogPrimitive.Root
 const DialogTrigger = DialogPrimitive.Trigger
@@ -14,6 +15,7 @@ const DialogClose = DialogPrimitive.Close
 interface DialogContentProps
   extends React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> {
   showCloseButton?: boolean
+  closeLabel?: string
 }
 
 const DialogOverlay = React.forwardRef<
@@ -34,8 +36,10 @@ DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, showCloseButton = true, ...props }, ref) => (
-  <DialogPortal>
+>(({ className, children, showCloseButton = true, closeLabel, ...props }, ref) => {
+  const i18n = useOptionalAppI18nContext()
+  const localizedClose = closeLabel ?? i18n?.dictionary.audioTool.closeButton ?? "Close"
+  return <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
       ref={ref}
@@ -49,12 +53,12 @@ const DialogContent = React.forwardRef<
       {showCloseButton ? (
         <DialogPrimitive.Close className="absolute right-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30 disabled:pointer-events-none">
           <X className="h-3.5 w-3.5" />
-          <span className="sr-only">Close</span>
+          <span className="sr-only">{localizedClose}</span>
         </DialogPrimitive.Close>
       ) : null}
     </DialogPrimitive.Content>
   </DialogPortal>
-))
+})
 DialogContent.displayName = DialogPrimitive.Content.displayName
 
 const DialogHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (

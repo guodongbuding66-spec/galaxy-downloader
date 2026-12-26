@@ -211,11 +211,13 @@
         "downloadingWithSize": "Descargando {progress}% ({loaded} / {total})",
         "converting": "Convirtiendo {progress}%",
         "completed": "Extracción completa",
-        "retry": "Rever",
+        "retry": "Reintentar",
         "errorLoad": "No se pudieron cargar las herramientas. Actualice e inténtelo nuevamente.",
         "errorDownload": "No se pudo descargar el video. Utilice el enlace de respaldo y extráigalo con otras herramientas.",
         "errorConvert": "Error en la conversión de audio, es posible que el formato de vídeo no sea compatible",
-        "errorMemory": "El archivo de vídeo es demasiado grande, la memoria del navegador es insuficiente. Utilice herramientas de escritorio."
+        "errorMemory": "El archivo de vídeo es demasiado grande, la memoria del navegador es insuficiente. Utilice herramientas de escritorio.",
+        "errorIncomplete": "El origen no devolvió un archivo multimedia completo. No se guardó el resultado.",
+        "errorRestricted": "El acceso al medio está restringido o no se pudo verificar. No se guardó el resultado."
     },
     "audioTool": {
         "triggerButton": "Herramientas",
@@ -235,6 +237,7 @@
         "statusDirectDownloading": "Audio nativo detectado, descargando...",
         "statusFallbackExtracting": "Audio nativo no encontrado, preparando la extracción del navegador...",
         "statusCompleted": "Listo, descarga iniciada",
+        "statusDownloadStarted": "Descarga solicitada. Revisa las descargas del navegador; no se ha confirmado la finalización.",
         "noAudioSource": "Se analizó correctamente, pero no se encontró ninguna fuente de audio o vídeo disponible",
         "noMergeSource": "Se analizó correctamente, pero no hay ninguna fuente de vídeo o audio disponible para fusionar",
         "urlTab": "Desde URL",
@@ -256,7 +259,7 @@
         "mergeButton": "Iniciar fusión",
         "changeVideoButton": "Cambiar vídeo",
         "changeAudioButton": "Cambiar audio",
-        "closeButton": "Cerca",
+        "closeButton": "Cerrar",
         "statusReadingFile": "Leyendo vídeo…",
         "statusFileReady": "Vídeo listo. Puedes iniciar la extracción.",
         "statusReadingVideo": "Leyendo vídeo…",

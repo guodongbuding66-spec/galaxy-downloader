@@ -11,9 +11,11 @@ from playwright.sync_api import expect, sync_playwright
 
 
 LANG = {'en': 'English', 'zh': '简体中文', 'zh-tw': '繁體中文', 'ja': '日本語', 'es': 'Español', 'ru': 'Русский'}
+MORE = {'en': 'More tools', 'zh': '其他工具', 'zh-tw': '其他工具', 'ja': 'その他のツール', 'es': 'Más herramientas', 'ru': 'Другие инструменты'}
 
 
-def smoke(origin, executable):
+def smoke(origin, executable, screens=None):
+    if screens: screens.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
         options = {'args': ['--disable-dev-shm-usage']}
         if executable:
@@ -97,6 +99,20 @@ def smoke(origin, executable):
                             assert not errors, errors
                             print(json.dumps({'width': width, 'from': current, 'to': target, 'path': suffix, 'query_hash': 'retained', 'converter': 'operable'}), flush=True)
                             continue
+                        if not mobile:
+                            # Common dialog primitive must inherit the selected locale,
+                            # including dialogs which do not pass their own close label.
+                            dest = json.loads(dest_dictionary.read_text())
+                            for tag, label in [('tools', MORE[target]), ('changelog', dest['changelog']['title'])]:
+                                opener = page.locator('header').get_by_role('button', name=label, exact=True)
+                                opener.click()
+                                expect(sheet).to_be_visible()
+                                close = sheet.get_by_role('button', name=dest['audioTool']['closeButton'], exact=True)
+                                expect(close).to_be_visible()
+                                if screens: page.screenshot(path=str(screens/f'{target}-{tag}.png'))
+                                close.click()
+                                expect(sheet).to_have_count(0, timeout=3000)
+                            print(json.dumps({'locale':target,'localized_dialogs':2,'close':dest['audioTool']['closeButton']},ensure_ascii=False),flush=True)
                         privacy = page.locator(f'footer a[href="/{target}/privacy"]')
                         if mobile:
                             privacy.tap()
@@ -115,8 +131,9 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--origin', required=True)
     ap.add_argument('--chromium')
+    ap.add_argument('--screens',type=Path)
     args = ap.parse_args()
     parsed = urlsplit(args.origin)
     if parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1', '::1') or parsed.username or parsed.password or parsed.path not in ('', '/') or parsed.query or parsed.fragment:
         ap.error('Only a local HTTP origin is supported')
-    smoke(args.origin.rstrip('/'), args.chromium)
+    smoke(args.origin.rstrip('/'), args.chromium,args.screens)

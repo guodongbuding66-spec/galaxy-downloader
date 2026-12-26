@@ -22,14 +22,18 @@ state semantics and bounded retry behavior; no TypeScript runtime code is requir
 
 import os
 import re
-import stat
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import urlparse
+
+from aria2_output_guard import (
+    Aria2OutputGuard, Aria2TransferError,
+    directory_identity as _directory_identity, safe_output_basename,
+)
 
 ARIA2_PROGRESS_RE = re.compile(
     r"\((?P<percent>\d+)%\).*?DL:(?P<speed>[^\s\]]+)",
@@ -40,10 +44,6 @@ ARIA2_ETA_RE = re.compile(r"\bETA:(?P<eta>[^\s\]]+)", re.IGNORECASE)
 SHA256_RE = re.compile(r"^[A-Fa-f0-9]{64}$")
 TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 ACTIVE_STATES = frozenset({"queued", "running", "retrying", "pausing", "cancelling"})
-
-
-class Aria2TransferError(RuntimeError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,7 @@ class Aria2TransferSnapshot:
     error: str = ""
     returncode: int | None = None
     manual_resumes: int = 0
+    checkpoint_directory: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -113,7 +114,15 @@ def parse_aria2_progress(line: object) -> Aria2Progress | None:
 
 
 def _is_torrent_source(source: str) -> bool:
-    return source.lower().startswith("magnet:") or Path(source).suffix.lower() == ".torrent"
+    if source.lower().startswith("magnet:"):
+        return True
+    try:
+        scheme = urlparse(source).scheme.lower()
+    except ValueError:
+        return False
+    # HTTP(S) links are direct file sources, even when their suffix says
+    # .torrent. A Windows drive letter is not a network protocol.
+    return (not scheme or (len(scheme) == 1 and source[1:2] == ":")) and Path(source).suffix.lower() == ".torrent"
 
 
 def _reject_fragment_manifest(source: str) -> None:
@@ -143,7 +152,7 @@ def _safe_file_name(value: object) -> str:
     name = Path(text.replace("\\", "/")).name.strip(" .")
     if not name or name in {".", ".."}:
         raise Aria2TransferError("输出文件名无效")
-    return name[:240]
+    return safe_output_basename(name)
 
 
 def _safe_headers(values: Iterable[object]) -> tuple[str, ...]:
@@ -195,25 +204,25 @@ def normalize_options(options: Aria2TransferOptions) -> Aria2TransferOptions:
     )
 
 
-def _directory_identity(path: Path) -> tuple[int, int] | None:
-    try:
-        info = path.lstat()
-    except OSError as exc:
-        raise Aria2TransferError("下载目录不可用。请恢复原下载目录并确认写入权限，再重试。") from exc
-    if not stat.S_ISDIR(info.st_mode):
-        raise Aria2TransferError("下载目录不可用。请恢复原下载目录后重试。")
-    # Some virtual filesystems do not expose a stable inode. Still require a
-    # real directory on every launch rather than recreating one silently.
-    return (info.st_dev, info.st_ino) if info.st_ino else None
-
-
 def build_aria2_command(executable: Path, options: Aria2TransferOptions) -> list[str]:
-    """Build the aria2 command used by both HTTP and torrent sessions."""
+    """Construct a fresh one-shot command, without automatic resume.
 
-    return _command_from_options(executable, normalize_options(options))
+    Actual desktop tasks use Aria2TransferSession and its private output
+    guard; a raw command does not provide session-owned atomic publication.
+    Limit this diagnostic/benchmark helper to an empty caller-owned directory.
+    """
+    opts = normalize_options(options)
+    if _directory_identity(opts.destination) is None:
+        raise Aria2TransferError("无法验证诊断下载目录身份。")
+    try:
+        if any(opts.destination.iterdir()):
+            raise Aria2TransferError("原始诊断命令需要独立空目录；普通下载请使用受保护任务。")
+    except OSError as exc:
+        raise Aria2TransferError("无法检查诊断下载目录。") from exc
+    return _command_from_options(executable, opts)
 
 
-def _command_from_options(executable: Path, opts: Aria2TransferOptions) -> list[str]:
+def _command_from_options(executable: Path, opts: Aria2TransferOptions, *, continuing: bool = False) -> list[str]:
     command = [
         str(executable),
         "--dir",
@@ -224,16 +233,20 @@ def _command_from_options(executable: Path, opts: Aria2TransferOptions) -> list[
         str(opts.connections),
         "-k",
         "1M",
-        "--continue=true",
+        f"--continue={'true' if continuing else 'false'}",
         "--auto-file-renaming=false",
-        "--allow-overwrite=true",
+        "--allow-overwrite=false",
         "--summary-interval=1",
         "--console-log-level=warn",
         "--download-result=hide",
         "--file-allocation=none",
     ]
     if _is_torrent_source(opts.source):
-        command.extend(("--bt-seed-unverified=false", f"--seed-time={opts.seed_time_minutes}"))
+        command.extend(("--bt-seed-unverified=false", "--check-integrity=true", f"--seed-time={opts.seed_time_minutes}"))
+    else:
+        # A direct URL must not silently turn into a torrent or metalink
+        # multi-file task because of a response filename/content type.
+        command.extend(("--follow-torrent=false", "--follow-metalink=false"))
     if opts.file_name:
         command.extend(("--out", opts.file_name))
     if opts.sha256:
@@ -254,9 +267,9 @@ class Aria2TransferSession:
     """One controllable aria2 transfer with bounded retry and resumable pause.
 
     Pause intentionally terminates the current aria2 process while leaving its
-    partial file / ``.aria2`` control file intact. Resume launches the same
-    command again with ``--continue=true``. This mirrors Galaxy's media pause
-    policy: resumable stop, not process suspension.
+    partial file / ``.aria2`` control file in a private per-session output
+    directory. Resume is permitted only for its verified checkpoint, not any
+    pre-existing output in the user's download folder.
     """
 
     def __init__(
@@ -271,7 +284,12 @@ class Aria2TransferSession:
         self.executable = Path(executable)
         self.options = normalize_options(options)
         self._output_directory_id = _directory_identity(self.options.destination)
+        self._output_guard = Aria2OutputGuard(
+            self.options.destination, self._output_directory_id,
+            self.options.file_name, direct=not _is_torrent_source(self.options.source),
+        )
         self._listener = on_update
+        self._terminal_listener: Callable[[Aria2TransferSnapshot], None] | None = None
         self._popen_factory = popen_factory or subprocess.Popen
         self._retry_base_seconds = max(0.0, min(float(retry_base_seconds), 30.0))
         self._lock = threading.RLock()
@@ -303,6 +321,43 @@ class Aria2TransferSession:
             self._listener = listener
         self._emit()
 
+    def set_terminal_listener(self, listener: Callable[[Aria2TransferSnapshot], None]) -> None:
+        """A terminal observer is independent from the replaceable UI listener.
+
+        Publication is synchronous with the terminal state, so a user closing
+        after the terminal result cannot race its history write. It receives
+        an immutable snapshot and must not acquire the provider registry lock.
+        """
+        with self._lock:
+            if self._terminal_listener is not None:
+                raise Aria2TransferError("terminal observer already installed")
+            self._terminal_listener = listener
+            if self._state in TERMINAL_STATES:
+                self._notify_terminal_locked()
+
+    def _notify_terminal_locked(self) -> None:
+        observer = self._terminal_listener
+        if observer is not None:
+            try:
+                observer(self.snapshot())
+            except Exception:
+                pass
+        self._terminal_event.set()
+
+    def confirmed_output_path(self) -> Path | None:
+        """Return the safely published direct file only after terminal success."""
+        with self._lock:
+            return self._output_guard.confirmed_output_path() if self._state == "completed" else None
+
+    def local_output_location(self) -> Path | None:
+        """A local-only UI location; never persist a partial or source URL."""
+        with self._lock:
+            if self._state == "completed" and self._output_guard.direct:
+                return self._output_guard.confirmed_output_path()
+            if self._state in {"paused", "failed", "cancelled", "completed"}:
+                return self._output_guard.recovery_directory()
+            return None
+
     def snapshot(self) -> Aria2TransferSnapshot:
         with self._lock:
             return Aria2TransferSnapshot(
@@ -310,10 +365,13 @@ class Aria2TransferSession:
                 attempt=self._attempt,
                 max_attempts=self.options.max_attempts,
                 progress=self._progress,
-                destination=self.options.destination,
+                destination=(self._output_guard.stage if self._state == "completed" and
+                             not self._output_guard.direct and self._output_guard.stage
+                             else self.options.destination),
                 error=self._error,
                 returncode=self._returncode,
                 manual_resumes=self._manual_resumes,
+                checkpoint_directory=self._output_guard.stage if self._state != "completed" else None,
             )
 
     def _emit(self) -> None:
@@ -337,6 +395,15 @@ class Aria2TransferSession:
                 # The preceding attempt genuinely failed. If the user pauses
                 # during backoff, remember to admit the next attempt on resume.
                 self._next_attempt = True
+            if state == "completed":
+                try:
+                    # Commit the actual artifact under the same state lock:
+                    # a previously accepted cancel/pause must win before
+                    # publication, while a committed file is terminal.
+                    self._output_guard.publish()
+                except Aria2TransferError as exc:
+                    state = "failed"
+                    error = str(exc)
             if state == "completed" and self._progress.percent < 100:
                 self._progress = Aria2Progress(
                     percent=100, speed=self._progress.speed,
@@ -348,7 +415,8 @@ class Aria2TransferSession:
             if returncode is not None:
                 self._returncode = int(returncode)
             if state in TERMINAL_STATES:
-                self._terminal_event.set()
+                self._output_guard.release()
+                self._notify_terminal_locked()
         self._emit()
         return state
 
@@ -437,7 +505,8 @@ class Aria2TransferSession:
             thread_alive = bool(self._thread and self._thread.is_alive())
             if self._state == "paused" or not thread_alive:
                 self._state = "cancelled"
-                self._terminal_event.set()
+                self._output_guard.release()
+                self._notify_terminal_locked()
                 immediate = True
             else:
                 self._state = "cancelling"
@@ -518,7 +587,14 @@ class Aria2TransferSession:
         current_dir_id = _directory_identity(self.options.destination)
         if self._output_directory_id is not None and current_dir_id != self._output_directory_id:
             raise Aria2TransferError("下载目录已更换。请恢复原目录后重试，或在新目录中新建任务。")
-        command = _command_from_options(self.executable, self.options)
+        stage, file_name, continuing = self._output_guard.prepare()
+        if self._controlled_state_after_exit() is not None:
+            return -1, ""
+        if self._output_guard.ready:
+            # A previous child finished; a failed no-replace publication may
+            # be retried from the confirmed staged artifact without networking.
+            return 0, ""
+        command = _command_from_options(self.executable, replace(self.options, destination=stage, file_name=file_name), continuing=continuing)
         try:
             process = self._popen_factory(
                 command,
@@ -551,7 +627,9 @@ class Aria2TransferSession:
                     progress = parse_aria2_progress(text)
                     if progress is not None:
                         with self._lock:
-                            self._progress = progress
+                            # A child may finish its bytes before safe final
+                            # publication succeeds. Only _set_state can show 100%.
+                            self._progress = replace(progress, percent=min(progress.percent, 99))
                         self._emit()
                     if self._stop_event.is_set() or self._pause_event.is_set():
                         self._terminate_process(process)
@@ -559,6 +637,7 @@ class Aria2TransferSession:
                 returncode = int(process.wait())
             except (OSError, ValueError):
                 returncode = int(process.poll() or 1)
+            self._output_guard.child_exited(returncode)
             return returncode, last_line
         finally:
             with self._lock:
@@ -567,6 +646,12 @@ class Aria2TransferSession:
 
 
 def run_aria2_transfer_self_test() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="galaxy-aria2-selftest-") as directory:
+        _self_test_in(Path(directory))
+
+
+def _self_test_in(download_dir: Path) -> None:
     parsed = parse_aria2_progress("[#2089b0 12MiB/100MiB(12%) CN:16 DL:5.0MiB ETA:10s]")
     assert parsed == Aria2Progress(percent=12, speed="5.0MiB", eta="10s", connections=16)
     assert parse_aria2_progress("Download complete") is None
@@ -574,7 +659,7 @@ def run_aria2_transfer_self_test() -> None:
     options = normalize_options(
         Aria2TransferOptions(
             source="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
-            destination=Path("downloads"),
+            destination=download_dir,
             connections=99,
             max_attempts=99,
             seed_time_minutes=0,
@@ -583,7 +668,7 @@ def run_aria2_transfer_self_test() -> None:
     assert options.connections == 16
     assert options.max_attempts == 5
     command = build_aria2_command(Path("aria2c"), options)
-    assert "--continue=true" in command
+    assert "--continue=false" in command and "--allow-overwrite=false" in command
     assert "--seed-time=0" in command
     assert command[-2] == "--"
     assert command[-1].startswith("magnet:")
@@ -592,7 +677,7 @@ def run_aria2_transfer_self_test() -> None:
         normalize_options(
             Aria2TransferOptions(
                 source="https://media.example/video/master.m3u8",
-                destination=Path("downloads"),
+                destination=download_dir,
             )
         )
     except Aria2TransferError:
@@ -604,7 +689,7 @@ def run_aria2_transfer_self_test() -> None:
         normalize_options(
             Aria2TransferOptions(
                 source="https://example.com/file.zip",
-                destination=Path("downloads"),
+                destination=download_dir,
                 headers=("X-Test: ok\r\nInjected: 1",),
             )
         )
@@ -636,13 +721,17 @@ def run_aria2_transfer_self_test() -> None:
         calls += 1
         if calls == 1:
             return FakeProcess(["temporary failure\n"], 2)
+        command = _args[0]
+        stage = Path(command[command.index("--dir")+1])
+        (stage/"file.zip").write_bytes(b"self-test result")
         return FakeProcess(["[#1 1MiB/1MiB(100%) CN:4 DL:2MiB]\n"], 0)
 
     session = Aria2TransferSession(
         Path("aria2c"),
         Aria2TransferOptions(
             source="https://example.com/file.zip",
-            destination=Path("downloads"),
+            destination=download_dir,
+            file_name="file.zip",
             max_attempts=2,
         ),
         popen_factory=fake_popen,
@@ -653,10 +742,11 @@ def run_aria2_transfer_self_test() -> None:
     assert snapshot.state == "completed"
     assert snapshot.attempt == 2
     assert snapshot.progress.percent == 100
+    assert (download_dir/"file.zip").read_bytes() == b"self-test result"
 
     paused = Aria2TransferSession(
         Path("aria2c"),
-        Aria2TransferOptions(source="https://example.com/file2.zip", destination=Path("downloads")),
+        Aria2TransferOptions(source="https://example.com/file2.zip", destination=download_dir),
     )
     paused._set_state("paused")
     assert paused.cancel() is True

@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from aria2_transfer import Aria2Progress, Aria2TransferSnapshot
+from job_history import record_aria2_terminal_history, register_history_clear_hook
 from local_task_provider import (
     LocalTaskActionResult,
     LocalTaskSnapshot,
@@ -35,8 +36,13 @@ class _TrackedSession:
     session: Any
     title: str
     task_type: str
+    history_engine: Any = None
+    history_generation: int | None = None
+    history_status: str = ""
+    hidden_before_generation: int = 0
 
 
+_HISTORY_ENGINE = None
 _LOCK = threading.RLock()
 _SESSIONS: dict[str, _TrackedSession] = {}
 
@@ -93,7 +99,7 @@ def _prune_locked() -> None:
         _SESSIONS.pop(task_id, None)
 
 
-def register_aria2_session(session: Any, *, title: str = "") -> str:
+def register_aria2_session(session: Any, *, title: str = "", engine_module: Any = None) -> str:
     if session is None or not callable(getattr(session, "snapshot", None)):
         raise TypeError("aria2 session must expose snapshot()")
     with _LOCK:
@@ -106,10 +112,37 @@ def register_aria2_session(session: Any, *, title: str = "") -> str:
         task_id = f"aria2-{uuid.uuid4().hex[:16]}"
         source = str(getattr(getattr(session, "options", None), "source", "") or "").strip()
         task_type = _source_kind(source)
-        record = _TrackedSession(task_id, session, str(title or "").strip()[:180] or _title_for_session(session, source, task_type), task_type)
+        engine = engine_module if engine_module is not None else _HISTORY_ENGINE
+        record = _TrackedSession(task_id, session, str(title or "").strip()[:180] or _title_for_session(session, source, task_type), task_type, engine)
+        terminal_listener = getattr(session, "set_terminal_listener", None)
+        if engine is not None and callable(terminal_listener):
+            register_history_clear_hook(_hide_terminal_history_before)
+
+            def on_terminal(snapshot: Aria2TransferSnapshot) -> None:
+                # Do not acquire _LOCK here; session lock is already held.
+                # Preserve the R15 privacy contract: a server-provided or
+                # URL-derived basename can contain a private path token. It
+                # can be located live, but only an explicit local filename
+                # is eligible for terminal history's verified output path.
+                explicit_name = getattr(getattr(session, "options", None), "file_name", "")
+                output = (session.confirmed_output_path() if explicit_name and
+                          task_type in {"HTTP", "HTTPS"} and snapshot.state == "completed" else None)
+                generation, status = record_aria2_terminal_history(engine, task_id, task_type, snapshot.state, completed_file=output)
+                record.history_generation = generation
+                record.history_status = status
+            terminal_listener(on_terminal)
         _SESSIONS[task_id] = record
         _prune_locked()
         return task_id
+
+
+def _hide_terminal_history_before(engine_module, generation: int) -> None:
+    # Keep session identity and active work alive. Only conceal terminal
+    # views that predate this clear; a new retry/terminal is a new event.
+    with _LOCK:
+        for record in _SESSIONS.values():
+            if record.history_engine is engine_module:
+                record.hidden_before_generation = max(record.hidden_before_generation, generation)
 
 
 def aria2_tasks_active() -> bool:
@@ -136,6 +169,19 @@ def cancel_active_aria2_tasks() -> int:
         except Exception:
             continue
     return changed
+
+
+def aria2_task_location(task_id: str) -> Path | None:
+    """Verified local output/checkpoint location for the native Task Center."""
+    with _LOCK:
+        record = _SESSIONS.get(str(task_id or ""))
+    if record is None:
+        return None
+    accessor = getattr(record.session, "local_output_location", None)
+    try:
+        return accessor() if callable(accessor) else None
+    except Exception:
+        return None
 
 
 def _detail(snapshot: Aria2TransferSnapshot) -> str:
@@ -171,14 +217,21 @@ def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
             snapshot = _snapshot(record.session)
         except Exception:
             continue
+        if (snapshot.state in _TERMINAL and record.history_generation is not None
+                and record.history_generation < record.hidden_before_generation):
+            continue
         state = _STATE_MAP.get(snapshot.state, "failed")
         progress = max(0.0, min(float(snapshot.progress.percent), 100.0))
         failure = "aria2 传输失败" if snapshot.state == "failed" else ""
         advice = ""
         if snapshot.state == "failed":
-            advice = "可在任务中心重试；aria2 会复用已保留的部分文件。"
+            advice = "可在任务中心重试；仅复用本任务已核验的暂存断点。"
         elif snapshot.state == "paused":
-            advice = "已保留断点；可直接从任务中心继续，取消则保留现有部分文件。"
+            advice = "可从任务中心继续；取消则保留本任务暂存文件。"
+        if snapshot.checkpoint_directory and snapshot.state in {"paused", "failed", "cancelled"}:
+            advice = (advice + " " if advice else "") + "选中任务，点击“暂存目录”查看保留文件。"
+        if snapshot.state in _TERMINAL and record.history_status == "failed":
+            advice = (advice + " " if advice else "") + "本次历史记录未能保存；传输结果不受影响。"
         output.append(LocalTaskSnapshot(
             task_id=record.task_id,
             state=state,
@@ -254,6 +307,9 @@ def _install_close_guard(engine_module) -> None:
 
 
 def install_aria2_task_provider(engine_module):
+    global _HISTORY_ENGINE
+    _HISTORY_ENGINE = engine_module
+    register_history_clear_hook(_hide_terminal_history_before)
     if getattr(engine_module, "_galaxy_aria2_task_provider_installed", False):
         return engine_module.EngineWindow
     register_local_task_provider(_PROVIDER_ID, label=_PROVIDER_LABEL, snapshot=_provider_snapshots, action=_provider_action)

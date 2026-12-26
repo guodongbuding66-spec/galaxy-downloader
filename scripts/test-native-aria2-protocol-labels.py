@@ -41,7 +41,9 @@ def main():
     parser.add_argument("--screens", type=Path, required=True)
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
-    assert os.environ.get("GALAXY_HOME"), "Use an isolated runtime home"
+    from native_test_runtime import isolated_runtime
+    runtime = tempfile.TemporaryDirectory(prefix="galaxy-native-fixture-")
+    os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     executable = shutil.which("aria2c")
     assert executable, "Real aria2c is required"
 

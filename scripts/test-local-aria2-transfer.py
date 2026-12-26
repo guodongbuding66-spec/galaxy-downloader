@@ -24,6 +24,16 @@ from task_center import run_task_center_self_test  # noqa: E402
 from transfer_center import run_transfer_center_self_test  # noqa: E402
 
 
+
+def synthetic_success(session):
+    """A mocked successful child must still furnish a real staged artifact."""
+    guard = session._output_guard
+    stage, name, _ = guard.prepare()
+    (stage/(name or "fixture.bin")).write_bytes(b"synthetic successful child")
+    guard.child_exited(0)
+    return 0, ""
+
+
 class Aria2TransferTests(unittest.TestCase):
     def test_lifecycle_parser_retry_and_security_boundaries(self) -> None:
         run_aria2_transfer_self_test()
@@ -116,7 +126,7 @@ class Aria2TransferTests(unittest.TestCase):
                     entered[index].set()
                     release[index].wait(3)
                     return 143, "manual pause"
-                return (2, "synthetic failure") if index == 2 else (0, "")
+                return (2, "synthetic failure") if index == 2 else synthetic_success(session)
             session._run_once = run_once
             try:
                 session.start()
@@ -149,7 +159,7 @@ class Aria2TransferTests(unittest.TestCase):
             calls = []
             def run_once():
                 calls.append(session.snapshot().attempt)
-                return (2, "synthetic failure") if len(calls)==1 else (0, "")
+                return (2, "synthetic failure") if len(calls)==1 else synthetic_success(session)
             session._run_once=run_once
             try:
                 session.start()
@@ -245,7 +255,7 @@ class Aria2TransferTests(unittest.TestCase):
             calls = []
             def run_once():
                 calls.append(session.snapshot().attempt)
-                return (2,"synthetic failure") if len(calls)<=2 else (0,"")
+                return (2,"synthetic failure") if len(calls)<=2 else synthetic_success(session)
             session._run_once=run_once
             try:
                 session.start()

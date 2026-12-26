@@ -215,7 +215,9 @@
         "errorLoad": "加载处理工具失败，请刷新页面重试",
         "errorDownload": "下载视频失败，请使用备用链接手动下载后用其他工具提取",
         "errorConvert": "音频转换失败，视频格式可能不支持",
-        "errorMemory": "视频文件过大，浏览器内存不足，建议使用桌面工具"
+        "errorMemory": "视频文件过大，浏览器内存不足，建议使用桌面工具",
+        "errorIncomplete": "来源未返回完整的媒体文件，未保存成品。",
+        "errorRestricted": "媒体访问受限或无法验证，未保存成品。"
     },
     "audioTool": {
         "triggerButton": "处理工具",
@@ -235,6 +237,7 @@
         "statusDirectDownloading": "检测到原生音频，正在下载...",
         "statusFallbackExtracting": "未检测到原生音频，准备浏览器提取...",
         "statusCompleted": "处理完成，已开始下载",
+        "statusDownloadStarted": "已发起下载，请查看浏览器下载记录；尚未确认下载完成。",
         "noAudioSource": "解析成功，但未找到可用的音频或视频源",
         "noMergeSource": "解析成功，但未找到可用于合并的视频或音频源",
         "urlTab": "从链接提取",

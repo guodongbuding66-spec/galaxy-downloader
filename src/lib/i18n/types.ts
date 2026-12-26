@@ -217,6 +217,8 @@ export interface Dictionary {
         errorDownload: string;
         errorConvert: string;
         errorMemory: string;
+        errorIncomplete: string;
+        errorRestricted: string;
     };
     audioTool: {
         triggerButton: string;
@@ -236,6 +238,7 @@ export interface Dictionary {
         statusDirectDownloading: string;
         statusFallbackExtracting: string;
         statusCompleted: string;
+        statusDownloadStarted: string;
         noAudioSource: string;
         noMergeSource: string;
         urlTab: string;

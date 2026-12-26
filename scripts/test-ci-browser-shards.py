@@ -1,0 +1,345 @@
+"""Orchestration contract tests. These simulate failures, not browser acceptance."""
+from __future__ import annotations
+from importlib import import_module
+import io
+from itertools import product
+import os
+import json
+import re
+from pathlib import Path
+import shutil
+import struct
+import zlib
+from unittest.mock import patch
+import audio_completeness_evidence as audio
+import audio_dialog_state_evidence as audio_state
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ci=import_module("ci-browser-shards")
+SHA="3"*64
+IDENTITY={"version":"2.0.0","commit":"1"*40,"tree":"2"*40,"trackedChanges":False}
+
+# Lightweight regression lint for the repository's conventional block-style
+# environment mappings, not a complete YAML or GitHub expression evaluator.
+# Context allowlists: GitHub's contexts reference / context availability table.
+def audit_env_blocks(text):
+    available={
+        0:{"github","secrets","inputs","vars"},
+        4:{"github","needs","strategy","matrix","vars","secrets","inputs"},
+        8:{"github","needs","strategy","matrix","job","runner","env","vars","secrets","steps","inputs"},
+    }
+    lines=text.splitlines()
+    problems=[]
+    for i,line in enumerate(lines):
+        head=re.fullmatch(r"( *)(- )?env:\s*(?:#.*)?",line)
+        if not head:continue
+        indent=len(head[1])+(2 if head[2] else 0)
+        if indent not in available:continue
+        block=[]
+        for child in lines[i+1:]:
+            if child.strip() and not child.lstrip().startswith("#") and len(child)-len(child.lstrip())<=indent:break
+            block.append(child)
+        # Mapping keys are one indentation level below env. Support quoted
+        # simple variable names; never compare keys across different scopes.
+        keys=[]
+        for child in block:
+            match=re.match(rf"^ {{{indent+2}}}(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1:",child)
+            if match:keys.append(match[2].casefold())
+        if len(keys)!=len(set(keys)):problems.append(f"line {i+1}: case-insensitive environment key collision")
+        for expression in re.findall(r"\$\{\{(.*?)\}\}","\n".join(block),re.S):
+            expression=re.sub(r"'(?:[^']|'')*'","",expression)
+            contexts=set(re.findall(r"(?<![\w.-])([A-Za-z_][\w-]*)\s*\.",expression))
+            unexpected=contexts-available[indent]
+            if unexpected:problems.append(f"line {i+1}: unavailable context(s) {sorted(unexpected)} in env")
+    return problems
+
+
+def fixture_png(width):
+    def chunk(kind, value):
+        return struct.pack(">I",len(value))+kind+value+struct.pack(">I",zlib.crc32(kind+value))
+    return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,844,8,0,0,0,0))+
+            chunk(b"IDAT",zlib.compress((b"\0"*(width+1))*844))+chunk(b"IEND",b""))
+
+def make_audio_fixture(root, *, manifest=True):
+    """Synthetic structural test fixture, never a browser or codec acceptance."""
+    root.mkdir(parents=True)
+    png=fixture_png(1366)
+    payload=b"synthetic receipt bytes, not an MP3"
+    (root/"part00.ts").write_bytes(b"test0");(root/"part01.ts").write_bytes(b"test1")
+    rows=[]
+    for locale,case in sorted(audio.EXPECTED):
+        dictionary=json.loads((Path(__file__).resolve().parents[1]/"src/lib/i18n/dictionaries"/f"{locale}.json").read_text())
+        labels=dictionary["extractAudio"];success=(locale,case) in audio.SUCCESS;name=f"{locale}-{case}"
+        status=dictionary["audioTool"]["statusCompleted"] if success else labels["errorRestricted" if case=="denied" else "errorIncomplete"]+"\n"+labels["retry"]
+        downloads=[]
+        if success:
+            (root/(name+".mp3")).write_bytes(payload)
+            downloads=[{"name":"fixture.mp3","bytes":len(payload),"sha256":audio.digest(payload),"duration_seconds":4.0}]
+        (root/(name+".png")).write_bytes(png)
+        rows.append({"case":case,"locale":locale,"dialog":status,"core_requests":3 if success else 0,
+                     "calls":[{"url":audio.MEDIA,"method":"GET","range":None}]*(2 if case=="retry-complete" else 1),
+                     "page_errors":[],"downloads":downloads})
+    (root/"report.json").write_text(json.dumps({"source_partial_bytes":5,"source_full_bytes":10,"cases":rows}))
+    if manifest:
+        # Only the real browser shard can create its manifest with actual
+        # decoder verification. Unit fixture records structural consistency.
+        (root/audio.MANIFEST).write_text(json.dumps(audio.inspect(root,decode=False),sort_keys=True))
+        return audio.verify(root)
+
+
+def make_audio_state_fixture(root, *, manifest=True):
+    """Synthetic lifecycle receipt contract only, not actual media or UI."""
+    root.mkdir(parents=True)
+    payload=b"synthetic lifecycle output for testing"
+    (root/"owned-silence.mp4").write_bytes(payload);(root/"owned-silence.wav").write_bytes(payload)
+    desktop=fixture_png(1366);mobile=fixture_png(390);rows=[]
+    for locale in audio.LOCALES:
+        strings=json.loads((Path(__file__).resolve().parents[1]/"src/lib/i18n/dictionaries"/f"{locale}.json").read_text())
+        (root/(locale+"-localized-close.png")).write_bytes(desktop if locale=="en" else mobile)
+        if locale!="en":(root/(locale+"-localized-error.png")).write_bytes(mobile)
+        row={"locale":locale,"close":strings["audioTool"]["closeButton"],"generic_error":strings["errors"]["downloadError"],"downloads":0,"page_errors":[]}
+        if locale=="en":
+            row.update({"downloads":[],"remote_requests":2,"unexpected_posts":[]})
+            for tag,ext in audio_state.OUTPUTS.items():
+                name=tag+"."+ext;(root/name).write_bytes(payload);(root/(tag+".png")).write_bytes(desktop)
+                row["downloads"].append({"tag":tag,"name":name,"bytes":len(payload),"sha256":audio.digest(payload),"duration_seconds":2.0})
+            for tag in audio_state.EXTRA_SHOTS:(root/(tag+".png")).write_bytes(desktop)
+        rows.append(row)
+    (root/"report.json").write_text(json.dumps({"browser":"chromium","synthetic_video_sha":audio.digest(payload),"synthetic_audio_sha":audio.digest(payload),"cases":rows}))
+    if manifest:
+        (root/audio.MANIFEST).write_text(json.dumps(audio_state.inspect(root,decode=False),sort_keys=True))
+        return audio_state.verify(root)
+
+
+class Shards(unittest.TestCase):
+    def make_repo(self,folder):
+        repo=folder/"source";repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(repo),*args],text=True).strip()
+        git("init","-q");(repo/"README").write_text("fixture\n")
+        git("add","README");git("-c","user.name=QA","-c","user.email=qa@localhost","commit","-qm","fixture")
+        info={"version":"2.0.0",**ci.source_identity(repo)}
+        (repo/"dist/client").mkdir(parents=True);(repo/"dist/client/build-info.json").write_text(json.dumps(info))
+        (repo/"dist/client/test.txt").write_bytes(b"generated local fixture")
+        return repo,info
+
+    def make_receipts(self,root):
+        for shard,group in ci.SHARDS.items():
+            d=root/f"ci-browser-receipt-{shard}";d.mkdir()
+            row={"shard":shard,"build":IDENTITY,"bundleSha":SHA,
+                 "tests":[{"script":item,"exitCode":0,"seconds":1.0} for item in group]}
+            for test in row["tests"]:
+                if test["script"]=="audio-completeness":test["evidenceSha256"]=make_audio_fixture(d/"audio-completeness")
+                if test["script"]=="audio-dialog-state":test["evidenceSha256"]=make_audio_state_fixture(d/"audio-dialog-state")
+            (d/"receipt.json").write_text(json.dumps(row))
+
+    def test_no_test_lost_or_duplicated(self):
+        ci.validate_plan()
+        self.assertEqual(len(ci.ORIGINAL_REQUIRED),24)
+        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),26)
+        for group in ((),ci.SHARDS["navigation"][:-1],ci.SHARDS["navigation"]+("browser-finished-file",),("unknown",)):
+            with self.assertRaises(ValueError):
+                ci.validate_plan({**ci.SHARDS,"navigation":group})
+
+    def test_workflow_env_context_without_runner_and_no_case_collisions(self):
+        root=Path(__file__).resolve().parents[1]/".github/workflows"
+        workflows=sorted([*root.glob("*.yml"),*root.glob("*.yaml")])
+        self.assertTrue(workflows)
+        errors=[f"{p.name}:{error}" for p in workflows for error in audit_env_blocks(p.read_text())]
+        self.assertFalse(errors,"\n".join(errors))
+        # Synthetic invalid fixtures ensure this low-cost guard is not inert.
+        invalid="""jobs:
+  demo:
+    env:
+      EVIDENCE: ${{ runner.temp }}/qa
+      PATH: one
+      path: two
+    steps:
+      - name: okay
+        env:
+          EVIDENCE: ${{ runner.temp }}/qa
+"""
+        self.assertEqual(len(audit_env_blocks(invalid)),2)
+        step="""jobs:
+  demo:
+    steps:
+      - env:
+          EVIDENCE: ${{ runner.temp }}/qa
+        run: echo ok
+"""
+        self.assertEqual(audit_env_blocks(step),[])
+
+    def test_named_required_gate_and_exact_matrix_status_contract(self):
+        # Check the conventional CI workflow skeleton and execute the actual
+        # status gate, not a mock of the success predicate.
+        whole=(Path(__file__).resolve().parents[1]/".github/workflows/ci.yml").read_text()
+        validate=whole[whole.index("  validate:\n"):whole.index("  codeql:\n")]
+        self.assertIn("    name: validate\n",validate)
+        self.assertIn("    if: ${{ always() }}\n",validate)
+        self.assertIn("    needs: [native-policy, web-build, browser-shards]\n",validate)
+        self.assertNotIn("continue-on-error:",whole)
+        matrix=re.search(r"^        shard: \[([^\n]+)\]$",whole,re.M)
+        self.assertIsNotNone(matrix)
+        self.assertEqual([x.strip() for x in matrix[1].split(",")],list(ci.SHARDS))
+        for required in ("run --shard", "verify --evidence"):
+            self.assertIn(required,whole)
+        guard=re.search(r"- name: Reject any non-successful upstream group\n        run: \|\n((?:          [^\n]+\n)+)",validate)
+        self.assertIsNotNone(guard)
+        script="\n".join(line[10:] for line in guard[1].splitlines())
+        names=("NATIVE_RESULT","WEB_RESULT","BROWSER_RESULT")
+        for values in product(("success","failure","cancelled","skipped"),repeat=3):
+            result=subprocess.run(["bash","-c",script],env={**os.environ,**dict(zip(names,values))},capture_output=True)
+            self.assertEqual(result.returncode==0,values==("success",)*3,values)
+
+    def test_nonlocal_origins_never_run(self):
+        for u in ("https://example.invalid","http://example.invalid","http://user@localhost","http://localhost/path"):
+            with self.assertRaises(ValueError):ci.check_origin(u)
+
+    def test_failure_and_timeout_are_not_receipt_success(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name);(root/"scripts").mkdir()
+            group=ci.SHARDS["image-conversion"]
+            for item in group:(root/"scripts"/f"{item}-smoke.py").write_text("# fixture")
+            called=[]
+            def run(args,**kw):
+                called.append(args[1])
+                if len(called)==2:raise subprocess.TimeoutExpired(args,300)
+                return subprocess.CompletedProcess(args,5 if len(called)==1 else 0)
+            r=ci.perform_shard(root,"image-conversion","http://127.0.0.1:8787",IDENTITY,SHA,executor=run)
+            self.assertEqual([row["exitCode"] for row in r["tests"]],[5,124,0])
+            self.assertEqual(len(called),3)
+
+    def test_receipts_strictly_require_every_shard_and_each_test_success(self):
+        for case in ("ok","missing","unexpected","failed","cancelled","skip","wrong-sha","wrong-tree","dirty","zero-trackedChanges","duplicate","short"):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                shard=root/"ci-browser-receipt-media";p=shard/"receipt.json";r=json.loads(p.read_text())
+                if case=="missing":shutil.rmtree(shard)
+                elif case=="unexpected":(root/"ci-browser-receipt-extra").mkdir()
+                elif case!="ok":
+                    if case=="failed":r["tests"][0]["exitCode"]=1
+                    elif case=="cancelled":r["tests"][0]["exitCode"]=-15
+                    elif case=="skip":r["tests"][0]["exitCode"]="skipped"
+                    elif case=="wrong-sha":r["bundleSha"]="4"*64
+                    elif case=="wrong-tree":r["build"]["tree"]="5"*40
+                    elif case=="dirty":r["build"]["trackedChanges"]=True
+                    elif case=="zero-trackedChanges":r["build"]["trackedChanges"]=0
+                    elif case=="duplicate":r["tests"][0]=r["tests"][1]
+                    elif case=="short":r["tests"].pop()
+                    p.write_text(json.dumps(r))
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),26)
+                else:
+                    with self.assertRaises((ValueError,FileNotFoundError)):ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_audio_manifest_and_raw_artifacts_are_mandatory(self):
+        for case in ("ok","missing-audio-shard","missing-manifest","missing-png","bad-png","missing-mp3","changed-mp3","duplicate-case","ranged-request","unexpected-engine","wrong-duration","wrong-receipt-hash","missing-evidence-hash"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                shard=root/"ci-browser-receipt-audio";folder=shard/"audio-completeness";p=folder/"report.json"
+                if case=="missing-audio-shard":shutil.rmtree(shard)
+                elif case=="missing-manifest":(folder/audio.MANIFEST).unlink()
+                elif case=="missing-png":(folder/"en-denied.png").unlink()
+                elif case=="bad-png":(folder/"en-denied.png").write_bytes(b"\x89PNG\r\n\x1a\ntruncated")
+                elif case=="missing-mp3":(folder/"en-full.mp3").unlink()
+                elif case=="changed-mp3":
+                    f=folder/"en-full.mp3";f.write_bytes(b"x"*f.stat().st_size)
+                elif case in ("wrong-receipt-hash","missing-evidence-hash"):
+                    q=shard/"receipt.json";r=json.loads(q.read_text())
+                    if case=="wrong-receipt-hash":r["tests"][0]["evidenceSha256"]="9"*64
+                    else:r["tests"][0].pop("evidenceSha256")
+                    q.write_text(json.dumps(r))
+                elif case!="ok":
+                    r=json.loads(p.read_text());denied=next(x for x in r["cases"] if x["case"]=="denied")
+                    if case=="duplicate-case":r["cases"][0]=r["cases"][1]
+                    elif case=="ranged-request":denied["calls"][0]["range"]="bytes=0-1"
+                    elif case=="unexpected-engine":denied["core_requests"]=1
+                    elif case=="wrong-duration":next(x for x in r["cases"] if x["case"]=="full")["downloads"][0]["duration_seconds"]=1.9
+                    p.write_text(json.dumps(r))
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),26)
+                else:
+                    with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
+                        ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_audio_executor_zero_exit_without_raw_evidence_fails(self):
+        for present in (False, True):
+            with self.subTest(present=present),tempfile.TemporaryDirectory() as name:
+                root=Path(name);(root/"scripts").mkdir()
+                for item in ci.SHARDS["audio"]:(root/"scripts"/f"{item}-smoke.py").write_text("# fixture")
+                output=root/"out";output.mkdir()
+                calls=[]
+                def run(args,**_kw):
+                    calls.append(args)
+                    if present:
+                        make=make_audio_state_fixture if "audio-dialog-state" in args[1] else make_audio_fixture
+                        make(Path(args[args.index("--evidence")+1]),manifest=False)
+                    return subprocess.CompletedProcess(args,0)
+                with patch.object(audio,"probe_media") as probe, patch.object(audio_state,"probe_media") as probe_state:
+                    result=ci.perform_shard(root,"audio","http://localhost:8787",IDENTITY,SHA,executor=run,evidence_root=output)
+                    self.assertEqual(len(calls),2)
+                    for call,row in zip(calls,result["tests"]):
+                        self.assertIn("--evidence",call)
+                        self.assertEqual(row["exitCode"],0 if present else 1)
+                        self.assertEqual("evidenceSha256" in row,present)
+                    self.assertEqual(probe.call_count,3 if present else 0)
+                    self.assertEqual(probe_state.call_count,5 if present else 0)
+
+    def test_audio_state_cannot_be_omitted_or_replayed(self):
+        for case in ("ok","missing-state","no-screenshot","no-merge","extra-output","third-request","missing-locale","wrong-close","wrong-error","missing-error-shot","wrong-repeat","state-hash"):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root);shard=root/"ci-browser-receipt-audio";state=shard/"audio-dialog-state"
+                p=state/"report.json"
+                if case=="missing-state":shutil.rmtree(state)
+                elif case=="no-screenshot":(state/"toolbar-fresh-reopen.png").unlink()
+                elif case=="no-merge":(state/"local-merge.mp4").unlink()
+                elif case=="missing-error-shot":(state/"ru-localized-error.png").unlink()
+                elif case=="extra-output":(state/"stale.mp3").write_bytes(b"stale")
+                elif case=="state-hash":
+                    q=shard/"receipt.json";r=json.loads(q.read_text());r["tests"][1]["evidenceSha256"]="9"*64;q.write_text(json.dumps(r))
+                elif case!="ok":
+                    r=json.loads(p.read_text());en=next(x for x in r["cases"] if x["locale"]=="en")
+                    if case=="third-request":en["remote_requests"]=3
+                    elif case=="missing-locale":r["cases"].pop()
+                    elif case=="wrong-close":r["cases"][0]["close"]="wrong"
+                    elif case=="wrong-error":r["cases"][1]["generic_error"]="Wrong"
+                    elif case=="wrong-repeat":en["downloads"][1]["sha256"]="9"*64
+                    p.write_text(json.dumps(r))
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),26)
+                else:
+                    with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
+                        ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_clean_build_archive_is_exact_and_no_overwrite_or_tamper(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name);repo,info=self.make_repo(root)
+            archive=root/"bundle.tar.gz";digest=ci.write_bundle(repo,archive)
+            self.assertEqual(ci.sha256(archive),digest)
+            with self.assertRaises(ValueError): ci.unpack_bundle(repo,archive,digest)
+            shutil.rmtree(repo/"dist")
+            with self.assertRaises(ValueError): ci.unpack_bundle(repo,archive,"a"*64)
+            self.assertFalse((repo/"dist").exists())
+            self.assertEqual(ci.unpack_bundle(repo,archive,digest),info)
+            self.assertEqual((repo/"dist/client/test.txt").read_bytes(),b"generated local fixture")
+            (repo/"README").write_text("dirty")
+            with self.assertRaises(ValueError):ci.verify_build_info(repo,repo/"dist/client/build-info.json")
+
+    def test_archive_refuses_escape_and_links(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name);repo,_=self.make_repo(root);shutil.rmtree(repo/"dist")
+            for case in ("escape","symlink","duplicate"):
+                archive=root/(case+".tgz")
+                with tarfile.open(archive,"w:gz") as f:
+                    if case=="escape":
+                        t=tarfile.TarInfo("dist/../../outside");t.size=1;f.addfile(t,io.BytesIO(b"x"))
+                    elif case=="symlink":
+                        t=tarfile.TarInfo("dist/link");t.type=tarfile.SYMTYPE;t.linkname="../outside";f.addfile(t)
+                    else:
+                        for _ in range(2):
+                            t=tarfile.TarInfo("dist/dup");t.size=1;f.addfile(t,io.BytesIO(b"x"))
+                with self.assertRaises(ValueError):ci.unpack_bundle(repo,archive,ci.sha256(archive))
+                self.assertFalse((repo/"dist").exists())
+                self.assertFalse((root/"outside").exists())
+
+if __name__=="__main__":unittest.main()

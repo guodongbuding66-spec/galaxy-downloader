@@ -2,6 +2,8 @@ import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
 import muxWorkerURL from './galaxy-mux-worker.mjs?worker&url';
 
 import { detectLocalProcessingCapabilities } from '@/lib/local-engine';
+import { fetchMediaResource } from '@/lib/media-download-access';
+import { readCompleteMediaBlob } from '@/lib/whole-media-response';
 
 
 const FFMPEG_CORE_VERSION = '0.12.9';
@@ -159,8 +161,8 @@ export function checkFFmpegExit(code: number) {
   if (code !== 0) throw new Error('FFmpeg exited with code ' + code);
 }
 
-export type FFmpegStage = 'downloading' | 'converting' | 'reading-video' | 'reading-audio' | 'merging';
-export type ExtractStage = Extract<FFmpegStage, 'downloading' | 'converting'>;
+export type FFmpegStage = 'loading' | 'downloading' | 'converting' | 'reading-video' | 'reading-audio' | 'merging';
+export type ExtractStage = Extract<FFmpegStage, 'loading' | 'downloading' | 'converting'>;
 export type MergeStage = Extract<FFmpegStage, 'reading-video' | 'reading-audio' | 'merging'>;
 export interface ProgressInfo { loaded?: number; total?: number; }
 export interface ExtractAudioOptions {
@@ -230,52 +232,32 @@ async function readLocalFile<TStage extends FFmpegStage>(file: File, stage: TSta
   });
 }
 
-async function downloadVideoData(videoUrl: string, signal?: AbortSignal, onProgress?: (progress: number, stage: ExtractStage, info?: ProgressInfo) => void): Promise<Uint8Array> {
-  const response = await fetch(videoUrl, { method: 'GET', cache: 'no-store', signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const total = Number(response.headers.get('content-length') || '0');
-  if (!response.body) {
-    const fallbackData = new Uint8Array(await response.arrayBuffer());
-    onProgress?.(100, 'downloading', { loaded: fallbackData.byteLength, total });
-    return fallbackData;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
-  while (true) {
-    if (signal?.aborted) {
-      await reader.cancel().catch(() => undefined);
-      throw new DOMException('Video download was aborted', 'AbortError');
-    }
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    chunks.push(value);
-    loaded += value.byteLength;
-    onProgress?.(total > 0 ? Math.round((loaded * 100) / total) : 0, 'downloading', { loaded, total });
-  }
-  const combined = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.byteLength; }
-  onProgress?.(100, 'downloading', { loaded, total });
-  return combined;
+const MAX_REMOTE_VIDEO_BYTES = 500 * 1024 * 1024
+async function downloadVideoData(videoUrl: string, signal?: AbortSignal, onProgress?: (progress: number, stage: ExtractStage, info?: ProgressInfo) => void): Promise<File> {
+  const response = await fetchMediaResource(videoUrl, { method: 'GET', cache: 'no-store', signal });
+  const blob = await readCompleteMediaBlob(response, MAX_REMOTE_VIDEO_BYTES, signal, (loaded, total) => {
+    onProgress?.(total ? Math.min(99, Math.floor(loaded / total * 100)) : 0, 'downloading', {loaded, total:total || 0})
+  });
+  signal?.throwIfAborted();
+  onProgress?.(100, 'downloading', {loaded:blob.size,total:blob.size});
+  return new File([blob], 'remote-video', {type:blob.type});
 }
 
 export async function extractAudioFromVideo({ videoUrl, videoFile, signal, onProgress }: ExtractAudioOptions): Promise<Blob> {
+  let source = videoFile;
+  if (!source) {
+    if (!videoUrl) throw new Error('Either videoUrl or videoFile must be provided');
+    onProgress?.(0, 'downloading');
+    source = await downloadVideoData(videoUrl, signal, onProgress);
+  }
+  signal?.throwIfAborted();
+  // Fetch/validate the complete source before loading the heavy worker. In
+  // particular a 206 fragment or restricted source must never reach FFmpeg.
+  onProgress?.(0, 'loading');
   return withFFmpeg(signal, async (ffmpeg) => {
-    let inputPath = 'input.mp4';
-    let mountedCleanup: (() => Promise<void>) | null = null;
+    const mounted = await mountWorkerFile(ffmpeg, source!, '/galaxy-audio-source');
+    const inputPath = mounted.path;
     try {
-      onProgress?.(0, 'downloading');
-      if (videoFile) {
-        const mounted = await mountWorkerFile(ffmpeg, videoFile, '/galaxy-audio-source');
-        inputPath = mounted.path;
-        mountedCleanup = mounted.cleanup;
-        onProgress?.(100, 'downloading', { loaded: videoFile.size, total: videoFile.size });
-      } else if (videoUrl) {
-        const videoData = await downloadVideoData(videoUrl, signal, onProgress);
-        await ffmpeg.writeFile(inputPath, videoData, { signal });
-      } else throw new Error('Either videoUrl or videoFile must be provided');
       const handleProgress = ({ progress }: { progress: number }) => onProgress?.(Math.round(progress * 100), 'converting');
       ffmpeg.on('progress', handleProgress);
       try {
@@ -290,8 +272,7 @@ export async function extractAudioFromVideo({ videoUrl, videoFile, signal, onPro
         await ffmpeg.deleteFile('output.mp3').catch(() => undefined);
       }
     } finally {
-      if (mountedCleanup) await mountedCleanup();
-      else await ffmpeg.deleteFile(inputPath).catch(() => undefined);
+      await mounted.cleanup();
     }
   });
 }

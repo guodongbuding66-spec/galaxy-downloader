@@ -43,7 +43,9 @@ def main():
     parser.add_argument("--only-directory-recovery", action="store_true")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
-    assert os.environ.get("GALAXY_HOME"), "Use an isolated runtime home"
+    from native_test_runtime import isolated_runtime
+    runtime = tempfile.TemporaryDirectory(prefix="galaxy-native-fixture-")
+    os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     executable = shutil.which("aria2c")
     assert executable, "Real aria2c is required"
     # All application/request data are isolated; any incidental unapproved
@@ -359,6 +361,8 @@ def main():
             completion_release.set()
             wait(lambda: final.state=="cancelled","cancel owned terminal state")
             visible_status(dialog,"cancel-at-commit","取消")
+            assert not (folder/"cancel-at-commit.bin").exists(), "Cancelled before commit must not publish"
+            assert (final.snapshot().checkpoint_directory/"cancel-at-commit.bin").read_bytes()==BODY
             shot("10-cancel-wins-completion")
 
             # Feed a genuinely earlier paused notification to the Torrent tab

@@ -215,7 +215,9 @@
         "errorLoad": "Failed to load tools, please refresh and try again",
         "errorDownload": "Failed to download video, please use backup link and extract with other tools",
         "errorConvert": "Audio conversion failed, video format may not be supported",
-        "errorMemory": "Video file too large, browser memory insufficient, please use desktop tools"
+        "errorMemory": "Video file too large, browser memory insufficient, please use desktop tools",
+        "errorIncomplete": "The source did not return a complete media file. No output was saved.",
+        "errorRestricted": "Media access is restricted or could not be verified. No output was saved."
     },
     "audioTool": {
         "triggerButton": "Tools",
@@ -235,6 +237,7 @@
         "statusDirectDownloading": "Native audio detected, downloading...",
         "statusFallbackExtracting": "Native audio not found, preparing browser extraction...",
         "statusCompleted": "Done, download started",
+        "statusDownloadStarted": "Download requested. Check your browser downloads; completion is not confirmed.",
         "noAudioSource": "Parsed successfully, but no available audio or video source was found",
         "noMergeSource": "Parsed successfully, but no video or audio source is available for merging",
         "urlTab": "From URL",

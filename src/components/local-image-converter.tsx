@@ -5,6 +5,8 @@ import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
 import { IMAGE_TARGET_COPY } from '@/lib/image-target-copy'
 import { IMAGE_QUEUE_COPY } from '@/lib/image-queue-copy'
+import { BMP_DEPTH_COPY } from '@/lib/image-bmp-depth-copy'
+import { TIFF_COPY } from '@/lib/image-tiff-copy'
 import { IMAGE_BACKGROUND_COPY } from '@/lib/image-background-copy'
 import { packImageOutputs, type ImageOutput } from '@/lib/local-image-zip'
 import { admitImages } from '@/lib/local-image-queue'
@@ -27,6 +29,8 @@ export function LocalImageConverter() {
     const t = IMAGE_TARGET_COPY[locale]
     const q = IMAGE_QUEUE_COPY[locale]
     const b = IMAGE_BACKGROUND_COPY[locale]
+    const bmpCopy = BMP_DEPTH_COPY[locale]
+    const tiffCopy = TIFF_COPY[locale]
     const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady)
     const [files, setFiles] = useState<QueuedFile[]>([])
     const queue = useRef<QueuedFile[]>([])
@@ -54,6 +58,8 @@ export function LocalImageConverter() {
     const parsedBackground = parseImageBackground(backgroundInput)
     const validBackground = backgroundMode === 'default' || parsedBackground !== undefined
     const [format, setFormat] = useState<ImageFormat>('image/png')
+    const [bmpBits,setBmpBits]=useState<24|32>(24)
+    const [tiffSamples,setTiffSamples]=useState<3|4>(4)
     const [maximum, setMaximum] = useState('')
     const [quality, setQuality] = useState(DEFAULT_IMAGE_QUALITY)
     const [resizeMode, setResizeMode] = useState<ResizeMode>('long-edge')
@@ -206,6 +212,8 @@ export function LocalImageConverter() {
             options.target = {maximumBytes:targetBytes,minimumQuality}
         }
         if (backgroundMode === 'solid') options.background = parsedBackground!
+        if(format==='image/bmp') options.bmpBits=bmpBits
+        if(format==='image/tiff') options.tiffSamples=tiffSamples
         clearOutputs()
         const controller = new AbortController()
         const {signal} = controller
@@ -258,11 +266,12 @@ export function LocalImageConverter() {
         <h1 className="text-2xl font-semibold">{c.title}</h1>
         <p className="text-sm text-muted-foreground">{c.intro}</p>
         <p className="text-xs text-muted-foreground">{c.limits}</p>
+        <p data-image-tiff-scope className="text-xs text-muted-foreground break-words">{tiffCopy.scope}</p>
         <div className="grid min-w-0 gap-4 rounded-lg border bg-card p-4">
             <div data-image-file-drop data-active={dragActive||undefined}
                 className={'min-w-0 space-y-2 rounded-md border-2 border-dashed p-3 '+(dragActive?'border-primary bg-muted':'border-border')}>
                 <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                    <input ref={inputRef} className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
+                    <input ref={inputRef} className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/tiff" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
                 </label>
                 <p id="image-file-drop-hint" className="break-words text-xs text-muted-foreground">{dragActive?q.active:l.dropHint}</p>
                 <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -288,6 +297,26 @@ export function LocalImageConverter() {
             <label className="grid gap-1 text-sm font-medium">{c.format}
                 <select className={cls+' bg-background'} value={format} disabled={!ready || busy} onChange={e=>{clearOutputs();setFormat(e.target.value as ImageFormat)}}>{FORMATS.map(f=><option key={f} value={f}>{f.slice(6).toUpperCase()}</option>)}</select>
             </label>
+            {format==='image/bmp'&&<fieldset className="grid min-w-0 gap-2">
+                <legend className="mb-1 text-sm font-medium">{bmpCopy.title}</legend>
+                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                    {([24,32] as const).map(bits=><label key={bits} className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
+                        <input type="radio" name="image-bmp-depth" value={bits} checked={bmpBits===bits} disabled={!ready||busy}
+                            onChange={()=>{clearOutputs();setBmpBits(bits)}}/>
+                        <span className="min-w-0 break-words">{bits===24?bmpCopy.compatibility:bmpCopy.transparency}</span>
+                    </label>)}
+                </div>
+            </fieldset>}
+            {format==='image/tiff'&&<fieldset className="grid min-w-0 gap-2">
+                <legend className="mb-1 text-sm font-medium">{tiffCopy.title}</legend>
+                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                    {([4,3] as const).map(samples=><label key={samples} className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
+                        <input type="radio" name="image-tiff-samples" value={samples} checked={tiffSamples===samples} disabled={!ready||busy}
+                            onChange={()=>{clearOutputs();setTiffSamples(samples)}}/>
+                        <span className="min-w-0 break-words">{samples===4?tiffCopy.rgba:tiffCopy.rgb}</span>
+                    </label>)}
+                </div>
+            </fieldset>}
             <fieldset className="grid min-w-0 gap-2">
                 <legend className="mb-1 text-sm font-medium">{l.resizeMode}</legend>
                 {(['long-edge','contain','cover'] as const).map(mode=><label key={mode} className="flex min-h-9 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
@@ -331,7 +360,7 @@ export function LocalImageConverter() {
                     <label className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
                         <input type="radio" name="image-background-mode" value="default" checked={backgroundMode==='default'}
                             disabled={!ready||busy} onChange={()=>{clearOutputs();setBackgroundMode('default')}}/>
-                        <span className="min-w-0 break-words">{format==='image/jpeg'||format==='image/bmp'?b.white:b.transparent}</span>
+                        <span className="min-w-0 break-words">{format==='image/jpeg'||(format==='image/bmp'&&bmpBits===24)||(format==='image/tiff'&&tiffSamples===3)?b.white:b.transparent}</span>
                     </label>
                     <label className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
                         <input type="radio" name="image-background-mode" value="solid" checked={backgroundMode==='solid'}
@@ -354,7 +383,7 @@ export function LocalImageConverter() {
                 </div>}
                 <p id="image-background-hint" className="text-xs text-muted-foreground">{b.hint}</p>
             </fieldset>
-            {format === 'image/png' || format === 'image/bmp' ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
+            {!lossy ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : format==='image/tiff'?tiffCopy.note:bmpBits===32?bmpCopy.note:c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
                 <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-size-target">{t.size}
                     <input id="image-size-target" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={sizeTarget} placeholder={t.noTarget}
                         disabled={!ready||busy} aria-invalid={targetBytes===undefined} aria-describedby={targetBytes===undefined?'image-target-hint image-target-error':'image-target-hint'}
