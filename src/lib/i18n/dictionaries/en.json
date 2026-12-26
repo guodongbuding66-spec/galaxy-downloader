@@ -284,6 +284,8 @@
         "resolveFailedStatus": "Playlist resolution failed.",
         "downloadingStatus": "Downloading {count} HLS resources in the browser...",
         "downloadCompletedStatus": "Download finished. You can now close this dialog.",
+        "rawOutputFormat": "Raw segment output: {format}. No transcoding or container conversion.",
+        "formatMismatchStatus": "The segment container is unexpected or unsupported. The save was not completed. Try final video export.",
         "downloadFailedStatus": "Browser-side download failed.",
         "largeVideoBrowserLimitedStatus": "This browser is not suitable for downloading this larger video. Please try Chrome or Edge.",
         "progressLabel": "Progress",

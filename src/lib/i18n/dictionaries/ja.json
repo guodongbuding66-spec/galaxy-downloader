@@ -284,6 +284,8 @@
         "resolveFailedStatus": "プレイリストの解析に失敗しました。",
         "downloadingStatus": "ブラウザで {count} 個の HLS リソースをダウンロード中...",
         "downloadCompletedStatus": "ダウンロードが完了しました。このダイアログを閉じることができます。",
+        "rawOutputFormat": "元のセグメント出力：{format}。再エンコードやコンテナ変換は行いません。",
+        "formatMismatchStatus": "セグメントの形式が一致しないか、未対応です。保存は完了していません。最終動画の書き出しをお試しください。",
         "downloadFailedStatus": "ブラウザでのダウンロードに失敗しました。",
         "largeVideoBrowserLimitedStatus": "この大きな動画は現在のブラウザではダウンロードに向いていません。Chrome または Edge でお試しください。",
         "progressLabel": "進捗",

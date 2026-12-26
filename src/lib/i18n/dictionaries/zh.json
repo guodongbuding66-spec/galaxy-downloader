@@ -284,6 +284,8 @@
         "resolveFailedStatus": "播放列表解析失败。",
         "downloadingStatus": "正在下载，请稍候...",
         "downloadCompletedStatus": "下载完成，您可以关闭该弹窗。",
+        "rawOutputFormat": "原始分段输出：{format}，不进行转码或格式转换。",
+        "formatMismatchStatus": "实际分段格式与预期不符或不受支持，未完成保存。可使用最终视频导出。",
         "downloadFailedStatus": "下载失败，请重试。",
         "largeVideoBrowserLimitedStatus": "当前浏览器不适合下载这个较大的视频，请使用 Chrome 或 Edge 重试。",
         "progressLabel": "已完成",

@@ -186,11 +186,64 @@ export function parseHlsMediaPlaylist(
     }
 }
 
-export function inferHlsOutputExtension(
-    _mapUrl: string | null,
-    _segments: Array<Pick<HlsSegment, 'url'>>
-): 'mp4' {
-    return 'mp4'
+// HLS fragmented MP4 requires an initialization map. Without a map the
+// raw video compatibility path expects MPEG-TS. URI suffixes on Worker
+// resources are not evidence of a file type; validate received bytes below.
+export type HlsOutputExtension = 'mp4' | 'ts'
+
+export function inferHlsOutputExtension(mapUrl: string | null): HlsOutputExtension {
+    return mapUrl ? 'mp4' : 'ts'
+}
+
+export class HlsContainerError extends Error {
+    constructor() {
+        super('The raw media container did not match the expected HLS output')
+        this.name = 'HlsContainerError'
+    }
+}
+
+/** Validate the top-level ISO BMFF box boundaries without trusting filenames. */
+function mp4Boxes(bytes: Uint8Array): Set<string> | null {
+    const names = new Set<string>()
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let i = 0
+    while (i < bytes.byteLength) {
+        if (bytes.byteLength - i < 8) return null
+        const type = String.fromCharCode(...bytes.subarray(i+4,i+8))
+        let size = view.getUint32(i), header = 8
+        if (size === 1) {
+            if (bytes.byteLength - i < 16) return null
+            size = view.getUint32(i+8)*0x100000000 + view.getUint32(i+12)
+            header = 16
+        } else if (size === 0) {
+            size = bytes.byteLength - i
+        }
+        if (!Number.isSafeInteger(size) || size < header || size > bytes.byteLength-i) return null
+        names.add(type)
+        i += size
+    }
+    return names
+}
+
+/** Container-level validation, not a claim of full codec/frame integrity. */
+export function assertHlsOutputContainer(bytes: Uint8Array, extension: HlsOutputExtension, isMap: boolean): void {
+    if (extension === 'ts') {
+        if (!isMap && bytes.length >= 188 && bytes.length % 188 === 0) {
+            let aligned = true
+            for (let i = 0; i < bytes.length; i += 188) {
+                // Check packet sync and that the adaptation-control field is legal.
+                if (bytes[i] !== 0x47 || (bytes[i+3] & 0x30) === 0) {
+                    aligned = false
+                    break
+                }
+            }
+            if (aligned) return
+        }
+    } else {
+        const names = mp4Boxes(bytes)
+        if (isMap ? names?.has('ftyp') && names.has('moov') : names?.has('moof') && names.has('mdat')) return
+    }
+    throw new HlsContainerError()
 }
 
 export function shouldBlockLargeHlsDownloadWithoutStreamingSave(

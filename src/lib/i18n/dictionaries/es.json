@@ -284,6 +284,8 @@
         "resolveFailedStatus": "No se pudo resolver la lista.",
         "downloadingStatus": "Descargando {count} recursos HLS en el navegador...",
         "downloadCompletedStatus": "Descarga completada. Ya puedes cerrar este diálogo.",
+        "rawOutputFormat": "Salida de segmentos originales: {format}. Sin transcodificación ni conversión de contenedor.",
+        "formatMismatchStatus": "El contenedor de los segmentos no coincide o no es compatible. No se completó el guardado. Prueba la exportación del video final.",
         "downloadFailedStatus": "La descarga en el navegador falló.",
         "largeVideoBrowserLimitedStatus": "Este navegador no es adecuado para descargar este video más grande. Prueba con Chrome o Edge.",
         "progressLabel": "Progreso",

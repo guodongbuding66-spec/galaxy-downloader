@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+    assertHlsOutputContainer, HlsContainerError,
     buildRangeHeader,
     inferHlsOutputExtension,
     NON_STREAMING_BROWSER_MAX_SEGMENTS,
@@ -59,14 +60,28 @@ describe('hls browser download helpers', () => {
         expect(buildRangeHeader({ start: 100, end: 299 })).toBe('bytes=100-299')
     })
 
-    it('always exports browser hls downloads with an mp4 extension', () => {
-        expect(inferHlsOutputExtension(null, [
-            { url: 'https://example.com/video/seg-000.ts' },
-        ])).toBe('mp4')
-
-        expect(inferHlsOutputExtension('https://example.com/video/init.mp4', [
-            { url: 'https://example.com/video/seg-000.m4s' },
-        ])).toBe('mp4')
+    it('plans raw TS or fragmented MP4 using the presence of an initialization map, not proxy URL extensions', () => {
+        expect(inferHlsOutputExtension(null)).toBe('ts')
+        expect(inferHlsOutputExtension('https://example.com/api/hls-proxy?sig=signed')).toBe('mp4')
+    })
+    const box = (name: string, size = 8): number[] => [0,0,0,size,...name.split('').map(c=>c.charCodeAt(0)),...Array(Math.max(0,size-8)).fill(0)]
+    const ts = new Uint8Array(376)
+    ts[0] = ts[188] = 0x47; ts[3] = ts[191] = 0x10
+    const init = Uint8Array.from([...box('ftyp'),...box('moov')])
+    const fragment = Uint8Array.from([...box('styp'),...box('moof'),...box('mdat')])
+    it('accepts aligned MPEG-TS packets but rejects mismatches or shifted packets', () => {
+        expect(()=>assertHlsOutputContainer(ts,'ts',false)).not.toThrow()
+        const corrupt = ts.slice(); corrupt[188] = 0x46
+        for(const bad of [ts.subarray(1),corrupt,init,fragment])
+            expect(()=>assertHlsOutputContainer(bad,'ts',false)).toThrow(HlsContainerError)
+    })
+    it('requires the initialization and media boxes appropriate for fragmented MP4', () => {
+        expect(()=>assertHlsOutputContainer(init,'mp4',true)).not.toThrow()
+        expect(()=>assertHlsOutputContainer(fragment,'mp4',false)).not.toThrow()
+        for(const bad of [ts,fragment,init.subarray(0,init.length-1)])
+            expect(()=>assertHlsOutputContainer(bad,'mp4',true)).toThrow(HlsContainerError)
+        for(const bad of [ts,init,fragment.subarray(0,fragment.length-1)])
+            expect(()=>assertHlsOutputContainer(bad,'mp4',false)).toThrow(HlsContainerError)
     })
 
     it('blocks oversized downloads when the browser cannot stream directly to disk', () => {
