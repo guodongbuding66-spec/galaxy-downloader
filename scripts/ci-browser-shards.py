@@ -25,13 +25,14 @@ ORIGINAL_REQUIRED=(
     "collection-offline-reader", "collection-integrity", "collection-cancel",
     "collection-archive-denial", "collection-zip-packing", "collection-snapshot",
 )
-ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status")
+ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption")
 EVIDENCE_VERIFIERS={"audio-completeness":"audio_completeness_evidence", "audio-dialog-state":"audio_dialog_state_evidence",
-                    "local-engine-terminal-status":"local_engine_terminal_evidence"}
+                    "local-engine-terminal-status":"local_engine_terminal_evidence",
+                    "toast-interruption":"toast_interruption_evidence"}
 REQUIRED=ORIGINAL_REQUIRED+ADDITIONAL_REQUIRED
 SHARDS={
     "navigation": ("navigation-accessibility","locale-navigation","platform-grid-layout",
-                   "web-hydration","history-cross-tab","platform-directory"),
+                   "web-hydration","history-cross-tab","platform-directory","toast-interruption"),
     "media": ("browser-finished-file","browser-douyin-export",
               "public-photo-catalog","image-relay-denial","direct-raster"),
     "image-conversion": ("local-image-converter","local-image-layout","local-image-size-target"),
@@ -52,7 +53,7 @@ def validate_plan(shards=SHARDS):
     require(all(isinstance(group,tuple) and group for group in shards.values()), "Empty or malformed shard")
     members=[item for group in shards.values() for item in group]
     require(len(ORIGINAL_REQUIRED)==24 and len(set(ORIGINAL_REQUIRED))==24, "Original browser test inventory changed")
-    require(len(REQUIRED)==27 and len(set(REQUIRED))==27, "Original or added browser test inventory changed")
+    require(len(REQUIRED)==28 and len(set(REQUIRED))==28, "Original or added browser test inventory changed")
     require(Counter(members)==Counter(REQUIRED),"Browser CI plan contains missing, duplicate or unexpected tests")
 
 def git(repo,*args):
