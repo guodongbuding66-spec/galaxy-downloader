@@ -16,12 +16,13 @@ class WorkbenchContract(unittest.TestCase):
         parser=IdParser()
         parser.feed((ROOT/"web-dashboard/index.html").read_text(encoding="utf-8"))
         self.assertEqual(len(parser.ids),len(set(parser.ids)))
-        for required in ("quickDownloadForm","quickSourceUrl","quickInspectButton","previewResult","dashboardView","downloadsView","libraryView","transcriptView","recentJobs","metricActive","connectionDot"):
+        for required in ("quickDownloadForm","quickSourceUrl","quickInspectButton","previewResult","dashboardView","downloadsView","libraryView","transcriptView","recentJobs","metricActive","connectionDot","previewFormatList","downloadDetailsPanel","downloadFullFilename","downloadFullId","downloadFilterSearch","downloadFilterStatus","downloadCopyFilename","downloadCopyId"):
             self.assertIn(required,parser.ids)
     def test_hidden_views_and_responsive_layout(self):
         css=(ROOT/"web-dashboard/workbench-v18.css").read_text(encoding="utf-8")
         self.assertIn("#dashboardView.is-hidden",css)
-        self.assertIn("max-width:780px",css)
+        for breakpoint in ("max-width:539px","max-width:1120px","min-width:540px"):
+            self.assertIn(breakpoint,css)
         self.assertIn("prefers-reduced-motion",css)
     def test_assets_served_and_native_hooks_preserved(self):
         server=(ROOT/"headless_web_dashboard.py").read_text(encoding="utf-8")

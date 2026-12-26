@@ -2,6 +2,7 @@
 from __future__ import annotations
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import argparse
 import threading
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
@@ -36,6 +37,9 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--chromium")
+    args = parser.parse_args()
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -43,7 +47,7 @@ def main():
     origin = f"http://127.0.0.1:{server.server_port}"
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
+            browser = playwright.chromium.launch(executable_path=args.chromium)
             for width, height in ((1440, 900), (1024, 768), (390, 844)):
                 context = browser.new_context(viewport={"width": width, "height": height}, reduced_motion="reduce")
                 def route_request(route):

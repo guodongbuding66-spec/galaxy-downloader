@@ -20,12 +20,23 @@
     transcriptMediaItems: [],
     selectedMediaId: '',
     transcriptRows: [],
+    selectedDownloadId: '',
+    downloadSignature: '',
+    pendingJobs: new Set(),
+    batchPending: false,
   }
 
   const terminal = new Set(['completed', 'failed', 'cancelled'])
-  const active = new Set(['preparing', 'downloading', 'merging', 'postprocessing'])
+  const active = new Set(['running', 'pausing', 'cancelling'])
+  const pauseable = new Set(['queued', 'running'])
+  const resumable = new Set(['paused', 'pausing'])
+  const retryable = new Set(['failed', 'cancelled'])
+  const cancellable = new Set(['queued', 'running', 'pausing', 'paused'])
+  const stateLabels = { running:'进行中',queued:'等待中',pausing:'正在暂停',paused:'已暂停',cancelling:'正在取消',cancelled:'已取消',completed:'已完成',failed:'失败' }
+  const actionLabels = {pause:'暂停',resume:'继续',retry:'重试',cancel:'取消'}
+  const detailLabels = {downloading:'正在下载',queued:'等待调度',paused:'已暂停',pausing:'正在暂停',cancelled:'已取消',cancelling:'正在取消',completed:'已完成'}
   const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]))
-  const jobTitle = (job) => job.fileName || job.sourceHost || `Job ${String(job.id || '').slice(0, 8)}`
+  const jobTitle = (job) => job.fileName || job.sourceHost || `任务 ${String(job.id || '').slice(0, 8)}`
   const progressValue = (job) => Math.max(0, Math.min(Number(job.progress) || 0, 100))
 
   function requestHeaders(extra = {}) {
@@ -53,7 +64,7 @@
   function setConnection(ok, label) {
     $('connectionDot').classList.toggle('online', ok)
     $('connectionDot').classList.toggle('offline', !ok)
-    $('connectionLabel').textContent = label
+    $('connectionLabel').textContent = ({Connected:'已连接',Disconnected:'未连接','Authentication required':'需要凭证'})[label] || label
   }
 
   function showCredentials(force) {
@@ -74,7 +85,7 @@
   function formatDate(value) {
     if (!value) return '—'
     const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date)
+    return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle:'h23' }).format(date)
   }
 
   function formatDuration(value) {
@@ -107,22 +118,21 @@
 
   function badge(job) {
     const value = String(job.state || 'unknown')
-    return `<span class="state" data-state="${esc(value)}">${esc(value)}</span>`
+    return `<span class="state queue-state" data-state="${esc(value)}"><i aria-hidden="true"></i>${esc(stateLabels[value] || '未知状态')}</span>`
   }
 
   function progress(job) {
+    const meaningful = typeof job.progress === 'number' && Number.isFinite(job.progress) && !(job.state === 'queued' && job.progress === 0)
+    if (!meaningful) return '<span class="queue-progress-unknown">暂无进度</span>'
     const value = progressValue(job)
-    return `<div class="progress-cell"><div class="progress-track" aria-hidden="true"><div class="progress-bar" style="width:${value}%"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
+    return `<div class="progress-cell" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><div class="progress-track" aria-hidden="true"><div class="progress-bar" style="width:${value}%"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
   }
 
+  function allowedActions(job) {
+    return Object.entries({pause:pauseable,resume:resumable,retry:retryable,cancel:cancellable}).filter(([,set])=>set.has(job.state)).map(([action])=>action)
+  }
   function jobActions(job) {
-    const id = esc(job.id)
-    const actions = []
-    if (['queued', 'preparing', 'downloading'].includes(job.state)) actions.push(`<button class="action" data-action="pause" data-id="${id}" type="button">Pause</button>`)
-    if (job.state === 'paused') actions.push(`<button class="action" data-action="resume" data-id="${id}" type="button">Resume</button>`)
-    if (job.state === 'failed') actions.push(`<button class="action" data-action="retry" data-id="${id}" type="button">Retry</button>`)
-    if (!terminal.has(job.state)) actions.push(`<button class="action" data-action="cancel" data-id="${id}" type="button">Cancel</button>`)
-    return actions.join('') || '<span class="muted">—</span>'
+    return allowedActions(job).map(action=>`<button class="action queue-action${action==='cancel'?' danger-action':''}" data-action="${action}" data-id="${esc(job.id)}" type="button" ${state.pendingJobs.has(job.id)||state.batchPending?'disabled':''}>${actionLabels[action]}</button>`).join('') || '<span class="queue-progress-unknown">—</span>'
   }
 
   function sortedJobs() {
@@ -146,8 +156,8 @@
 
   function renderMetrics() {
     const count = (name) => state.jobs.filter((job) => job.state === name).length
-    $('metricEngine').textContent = state.status ? 'Online' : '—'
-    $('metricEngineDetail').textContent = state.status ? (state.status.version || state.status.service || 'Headless API v2') : 'Checking'
+    $('metricEngine').textContent = state.status ? '在线' : '—'
+    $('metricEngineDetail').textContent = state.status ? (state.status.version || state.status.service || '本地引擎 v2') : '正在检查'
     $('metricActive').textContent = state.jobs.filter((job) => active.has(job.state)).length
     $('metricQueued').textContent = count('queued')
     $('metricFailed').textContent = count('failed')
@@ -159,14 +169,72 @@
     $('recentJobs').innerHTML = jobs.length ? jobs.map((job) => `<div class="recent-row">${badge(job)}<div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.sourceHost || '')}</div></div>${progress(job)}<time class="numeric">${esc(formatDate(job.createdAt))}</time></div>`).join('') : '<div class="empty">No download jobs yet.</div>'
   }
 
+  function visibleDownloads() {
+    const query = $('downloadFilterSearch').value.trim().toLowerCase()
+    const status = $('downloadFilterStatus').value
+    return sortedJobs().filter(job => (!status || job.state === status) && (!query || [job.fileName,job.sourceHost,job.id,job.detail,stateLabels[job.state]].some(value=>String(value||'').toLowerCase().includes(query))))
+  }
+
+  function setDetailText(id, value) { const node=$(id); const text=String(value ?? '—'); if(node.textContent!==text)node.textContent=text }
+  function detailButtonFor(id) { return Array.from($('downloadsBody').querySelectorAll('[data-job-detail]')).find(button=>button.dataset.jobDetail===id) }
+  function updateDetail() {
+    const panel=$('downloadDetailsPanel'),job=visibleDownloads().find(item=>item.id===state.selectedDownloadId)
+    if (!job) state.selectedDownloadId=''
+    panel.hidden=!job
+    $('downloadsWorkbench').classList.toggle('has-details',Boolean(job))
+    for (const button of $('downloadsBody').querySelectorAll('[data-job-detail]')) {
+      const selected=!!job && button.dataset.jobDetail===job.id
+      button.setAttribute('aria-expanded',String(selected));button.closest('tr').classList.toggle('is-selected',selected)
+    }
+    if(!job)return
+    setDetailText('downloadDetailTitle',jobTitle(job))
+    setDetailText('downloadDetailNameHint',job.fileName?'引擎报告的文件名':'引擎尚未报告文件名')
+    const status=badge(job),bar=progress(job)
+    if($('downloadDetailState').innerHTML!==status)$('downloadDetailState').innerHTML=status
+    if($('downloadDetailProgress').innerHTML!==bar)$('downloadDetailProgress').innerHTML=bar
+    if($('downloadFullFilename').value!==String(job.fileName||''))$('downloadFullFilename').value=job.fileName||''
+    if($('downloadFullId').value!==String(job.id||''))$('downloadFullId').value=job.id||''
+    $('downloadCopyFilename').disabled=!job.fileName
+    $('downloadCopyId').disabled=!job.id
+    setDetailText('downloadDetailSource',job.sourceHost||'—')
+    setDetailText('downloadDetailAttempt',job.attempt??'—')
+    setDetailText('downloadDetailCreated',job.createdAt?new Date(job.createdAt).toLocaleString('zh-CN'):'—')
+    setDetailText('downloadDetailUpdated',job.updatedAt?new Date(job.updatedAt).toLocaleString('zh-CN'):'—')
+    setDetailText('downloadDetailMessage',detailLabels[job.detail]||job.detail||'—')
+  }
+  function selectDownload(id) {
+    if(!visibleDownloads().some(job=>job.id===id))return
+    if(state.selectedDownloadId!==id){$('downloadFilenameDisclosure').open=false;setDetailText('downloadCopyStatus','')}
+    state.selectedDownloadId=id;updateDetail();$('downloadDetailsHeading').focus({preventScroll:true})
+    if(matchMedia('(max-width: 1120px)').matches)$('downloadDetailsPanel').scrollIntoView({block:'start',behavior:'auto'})
+  }
+  function closeDownloadDetail() {
+    const previous=state.selectedDownloadId;state.selectedDownloadId='';updateDetail();detailButtonFor(previous)?.focus()
+  }
+  async function copyDownloadField(field) {
+    const job=state.jobs.find(item=>item.id===state.selectedDownloadId)
+    const value=field==='fileName'?job?.fileName:job?.id
+    if(!value)return
+    const currentId=job.id
+    try{await navigator.clipboard.writeText(value);if(state.selectedDownloadId===currentId)setDetailText('downloadCopyStatus',field==='fileName'?'已复制完整文件名。':'已复制任务 ID。')}
+    catch{if(state.selectedDownloadId!==currentId)return;$('downloadFilenameDisclosure').open=true;const control=$(field==='fileName'?'downloadFullFilename':'downloadFullId');control.focus();control.select();setDetailText('downloadCopyStatus','剪贴板不可用，已选中文本，请手动复制。') }
+  }
+
   function renderDownloads() {
-    $('downloadCount').textContent = `${state.jobs.length} job${state.jobs.length === 1 ? '' : 's'}`
-    const jobs = sortedJobs()
-    $('downloadsBody').innerHTML = jobs.length ? jobs.map((job) => `<tr><td>${badge(job)}</td><td><div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.detail || job.id)}</div></div></td><td>${progress(job)}</td><td class="numeric muted">—</td><td class="numeric muted">—</td><td class="numeric muted">—</td><td>${esc(job.sourceHost || '—')}</td><td class="numeric">${esc(formatDate(job.createdAt))}</td><td><div class="table-actions">${jobActions(job)}</div></td></tr>`).join('') : '<tr><td colspan="9"><div class="empty">No downloads. Submit a job through the API or Desktop handoff to see it here.</div></td></tr>'
-    $('pauseAllButton').disabled = !state.jobs.some((job) => ['queued', 'preparing', 'downloading'].includes(job.state))
-    $('resumeAllButton').disabled = !state.jobs.some((job) => job.state === 'paused')
-    $('retryFailedButton').disabled = !state.jobs.some((job) => job.state === 'failed')
-    renderDownloadSort()
+    const jobs=visibleDownloads(),body=$('downloadsBody')
+    $('downloadCount').textContent=`${state.jobs.length} 个任务 · 当前快照`
+    $('downloadFilterMeta').textContent=`${jobs.length} / ${state.jobs.length} 项`
+    const signature=JSON.stringify([jobs,state.batchPending,[...state.pendingJobs]])
+    if(signature!==state.downloadSignature){
+      const focus=document.activeElement?.closest('#downloadsBody button'),focusId=focus?.dataset.id||focus?.dataset.jobDetail,action=focus?.dataset.action
+      state.downloadSignature=signature
+      body.innerHTML=jobs.length?jobs.map(job=>`<tr data-job-row="${esc(job.id)}"><td class="queue-title-cell"><button class="queue-title-button" data-job-detail="${esc(job.id)}" aria-controls="downloadDetailsPanel" aria-expanded="false" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg><span class="queue-title-copy"><strong>${esc(jobTitle(job))}</strong><small>${esc(detailLabels[job.detail]||job.detail||'—')}</small></span><svg class="queue-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m9 6 6 6-6 6"/></svg></button></td><td class="queue-state-cell">${badge(job)}</td><td class="queue-progress-cell">${progress(job)}</td><td class="queue-source-cell" title="${esc(job.sourceHost||'')}">${esc(job.sourceHost||'—')}</td><td class="queue-date-cell">${esc(formatDate(job.createdAt))}</td><td class="queue-action-cell"><div class="table-actions">${jobActions(job)}</div></td></tr>`).join(''):`<tr class="queue-empty-row"><td colspan="6"><div class="empty">${state.jobs.length?'没有符合筛选条件的任务。':'暂无任务。前往“快速下载”新建任务。'}</div></td></tr>`
+      if(focusId){const next=Array.from(body.querySelectorAll('[data-action]')).find(button=>button.dataset.id===focusId&&button.dataset.action===action&&!button.disabled)||detailButtonFor(focusId);(next||$('downloadFilterSearch')).focus({preventScroll:true})}
+    }
+    $('pauseAllButton').disabled=state.batchPending||!state.jobs.some(job=>pauseable.has(job.state)&&!state.pendingJobs.has(job.id))
+    $('resumeAllButton').disabled=state.batchPending||!state.jobs.some(job=>resumable.has(job.state)&&!state.pendingJobs.has(job.id))
+    $('retryFailedButton').disabled=state.batchPending||!state.jobs.some(job=>retryable.has(job.state)&&!state.pendingJobs.has(job.id))
+    renderDownloadSort();updateDetail()
   }
 
   function renderCore() {
@@ -397,26 +465,27 @@
   }
 
   async function runJobAction(id, action) {
-    try {
-      await api(`/v1/jobs/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
-      await refreshCore({ quiet: true })
-    } catch (error) {
-      showError(error instanceof Error ? error.message : 'Action failed')
-    }
+    const job=state.jobs.find(item=>item.id===id)
+    if(!job||!allowedActions(job).includes(action)||state.pendingJobs.has(id)||state.batchPending)return
+    state.pendingJobs.add(id);renderDownloads()
+    try {await api(`/v1/jobs/${encodeURIComponent(id)}/${action}`, { method:'POST' });await refreshCore({quiet:true})}
+    catch(error){showError(error instanceof Error?error.message:'操作失败')}
+    finally{state.pendingJobs.delete(id);renderDownloads()}
   }
 
-  async function batchJobAction(action, predicate) {
-    for (const job of state.jobs.filter(predicate)) {
-      try { await api(`/v1/jobs/${encodeURIComponent(job.id)}/${action}`, { method: 'POST' }) }
-      catch (error) { showError(error instanceof Error ? error.message : 'Batch action failed'); break }
-    }
-    await refreshCore({ quiet: true })
+  async function batchJobAction(action,predicate) {
+    if(state.batchPending)return
+    const jobs=state.jobs.filter(job=>predicate(job)&&!state.pendingJobs.has(job.id))
+    if(!jobs.length)return
+    state.batchPending=true;renderDownloads();let message=''
+    try {for(const job of jobs){try{await api(`/v1/jobs/${encodeURIComponent(job.id)}/${action}`,{method:'POST'})}catch(error){message=error instanceof Error?error.message:'批量操作失败';break}}await refreshCore({quiet:true});if(message)showError(message)}
+    finally {state.batchPending=false;renderDownloads()}
   }
 
   function switchView(view) {
     const allowed = new Set(['dashboard', 'downloads', 'library', 'transcript'])
     state.view = allowed.has(view) ? view : 'dashboard'
-    const titles = { dashboard: 'Dashboard', downloads: 'Downloads', library: 'Library', transcript: 'Transcript' }
+    const titles = { dashboard: '快速下载', downloads: '下载队列', library: '媒体库', transcript: '字幕与转写' }
     for (const name of allowed) $(`${name}View`).classList.toggle('is-hidden', state.view !== name)
     $('viewTitle').textContent = titles[state.view]
     document.querySelectorAll('[data-view]').forEach((button) => button.classList.toggle('is-active', button.dataset.view === state.view))
@@ -461,7 +530,9 @@
     const jump = event.target.closest('[data-view-jump]')
     if (jump) switchView(jump.dataset.viewJump)
     const action = event.target.closest('[data-action]')
-    if (action) runJobAction(action.dataset.id, action.dataset.action)
+    if (action && !action.disabled) runJobAction(action.dataset.id, action.dataset.action)
+    const detail=event.target.closest('[data-job-detail]')
+    if(detail)selectDownload(detail.dataset.jobDetail)
     const sort = event.target.closest('[data-sort]')
     if (sort) {
       const key = sort.dataset.sort
@@ -503,9 +574,16 @@
     connectEvents()
   })
 
-  $('pauseAllButton').addEventListener('click', () => batchJobAction('pause', (job) => ['queued', 'preparing', 'downloading'].includes(job.state)))
-  $('resumeAllButton').addEventListener('click', () => batchJobAction('resume', (job) => job.state === 'paused'))
-  $('retryFailedButton').addEventListener('click', () => batchJobAction('retry', (job) => job.state === 'failed'))
+  $('pauseAllButton').addEventListener('click', () => batchJobAction('pause',job=>pauseable.has(job.state)))
+  $('resumeAllButton').addEventListener('click', () => batchJobAction('resume',job=>resumable.has(job.state)))
+  $('retryFailedButton').addEventListener('click', () => batchJobAction('retry',job=>retryable.has(job.state)))
+
+  $('downloadFilterSearch').addEventListener('input',renderDownloads)
+  $('downloadFilterStatus').addEventListener('change',renderDownloads)
+  $('downloadDetailClose').addEventListener('click',closeDownloadDetail)
+  $('downloadCopyFilename').addEventListener('click',()=>copyDownloadField('fileName'))
+  $('downloadCopyId').addEventListener('click',()=>copyDownloadField('id'))
+  $('downloadDetailsPanel').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeDownloadDetail()}})
 
   $('libraryFilterForm').addEventListener('submit', (event) => {
     event.preventDefault()
