@@ -1,0 +1,90 @@
+name: Native Media Output Safety
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/**'
+      - 'scripts/native_media_output_test_worker.py'
+      - 'scripts/test-*native-media-output*.py'
+      - 'scripts/test-local-nfo-*.py'
+      - '.github/workflows/native-media-output-safety.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/**'
+      - 'scripts/native_media_output_test_worker.py'
+      - 'scripts/test-*native-media-output*.py'
+      - 'scripts/test-local-nfo-*.py'
+      - '.github/workflows/native-media-output-safety.yml'
+permissions:
+  contents: read
+jobs:
+  filesystem:
+    name: Actual OS no-replace filesystem (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - name: Real file identity, no-replace publication and reuse receipts
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/test-local-native-media-output.py
+      - name: NFO integration contract
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/test-local-nfo-integration.py
+      - name: NFO sidecar contract
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/test-local-nfo-sidecar.py
+      - name: Download profile output contract
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python scripts/test-local-download-profile-policy.py
+  native-journeys:
+    name: Real Native Media Output Journeys (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - name: Install native fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb xauth python3-tk fonts-noto-cjk
+      - name: Native embedded and CLI journeys (owned media only)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_QA_YTDLP="$(command -v yt-dlp)"
+          export GALAXY_LOCAL_BRIDGE_PORT=18200
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-output-journey.py --screens "${{ runner.temp }}/output-qa/journey"
+          export GALAXY_LOCAL_BRIDGE_PORT=18201
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-output-profile-nfo.py --screens "${{ runner.temp }}/output-qa/profile-nfo"
+      - name: Upload original reports, logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-media-output-qa
+          # Keep reports/screenshots, not runtime state or staging data.
+          path: |
+            ${{ runner.temp }}/output-qa/*/report.json
+            ${{ runner.temp }}/output-qa/*/stage-proof.json
+            ${{ runner.temp }}/output-qa/*/*.log
+            ${{ runner.temp }}/output-qa/*/*/report.json
+            ${{ runner.temp }}/output-qa/*/*/*.png
+          if-no-files-found: warn
+          retention-days: 7

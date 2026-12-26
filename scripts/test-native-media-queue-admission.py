@@ -27,6 +27,7 @@ def main():
     from task_center import _show_task_center
     from job_history import load_history
     from job_queue import MAX_QUEUED_MEDIA_JOBS
+    from native_media_output import current_session
 
     sha=lambda b:hashlib.sha256(b).hexdigest()
     samples={x:(ROOT/'fixtures'/f'media-queue-{x}.mp4').read_bytes() for x in 'ABC'}
@@ -65,14 +66,24 @@ def main():
             parsed=urllib.parse.urlsplit(url)
             assert parsed.scheme=='https' and parsed.hostname=='1.1.1.1' and parsed.path.startswith('/owned-queue-fixture/')
             name=parsed.path.rsplit('/',1)[-1];assert name in fixtures and not parsed.query
-            dst=out/(name+'.mp4');part=dst.with_suffix('.mp4.part')
-            info={'id':name,'title':'Owned fixture '+name,'ext':'mp4','webpage_url':url,'filepath':str(dst),'filename':str(dst)}
+            # Honor the guarded yt-dlp per-item staging directory. The fixture
+            # keeps its deterministic basename, but never bypasses publication.
+            template=self.opts['outtmpl']['default']
+            parent=Path(str(Path(template).parent).replace('%(extractor_key)s','Generic').replace('%(id)s',name).replace('%(playlist_index|single)s','single').replace('%%','%'))
+            assert '%(' not in str(parent)
+            session=current_session()
+            assert session is not None and session.current is not None
+            assert parent.is_relative_to(session.current.directory),parent
+            parent.mkdir(parents=True,exist_ok=True)
+            dst=parent/(name+'.mp4');part=dst.with_suffix('.mp4.part')
+            info={'extractor_key':'Generic','id':name,'title':'Owned fixture '+name,'ext':'mp4','webpage_url':url,'filepath':str(dst),'filename':str(dst)}
             if download:
                 offset=part.stat().st_size if part.exists() else 0
+                assert offset==0,'unexpected inherited checkpoint in new attempt'
                 req=urllib.request.Request(f'http://127.0.0.1:{server.server_port}/{name}',headers={'Range':f'bytes={offset}-'} if offset else {})
                 hooks=self.opts.get('progress_hooks',[])
                 with opener.open(req,timeout=30) as resp:
-                    if name=='P' and not offset:
+                    if name=='P' and not partial_ready.is_set():
                         data=resp.read(512);assert data==fixtures[name][:512]
                         part.write_bytes(data)
                         for hook in hooks:hook({'status':'downloading','downloaded_bytes':len(data),'total_bytes':len(fixtures[name]),'filename':str(part)})
@@ -80,8 +91,8 @@ def main():
                         assert app.cancel_event.wait(15),'pause did not signal worker'
                         for hook in hooks:hook({'status':'downloading','downloaded_bytes':len(data),'total_bytes':len(fixtures[name]),'filename':str(part)})
                         raise entrypoint.engine.DownloadCancelled('fixture paused')
-                    if name=='P' and offset:
-                        assert offset==512;resume_entered.set()
+                    if name=='P' and partial_ready.is_set():
+                        assert offset==0;resume_entered.set()
                         assert release_resume.wait(15)
                     data=resp.read();assert len(data)==int(resp.headers['Content-Length'])
                 body=(part.read_bytes() if offset else b'')+data
@@ -237,15 +248,19 @@ def main():
             wait(lambda:completed_idle(['A','B','C','F','G','H'],'H'),'post-finalizer FIFO')
             log('outer_finalizer_released_fifo')
 
-            # Real Pause/Resume Bridge and checkpoint. The controlled fixture
-            # adapter implements a single safe HTTP Range checkpoint; the app
-            # decides when to pause/resume and which job identity owns it.
+            # Real Pause/Resume Bridge and checkpoint. The media guard keeps
+            # the interrupted private partial but safely restarts from zero.
+            # Queue and job identity must still remain stable.
             accepted('P','ACCEPTED');assert partial_ready.wait(15)
             active=snapshot()['activeJobId'];assert active
             code,result=http('/pause',{});assert (code,result['code'])==(202,'PAUSE_REQUESTED')
             wait(lambda:idle() and snapshot()['queuePaused'] and snapshot()['canResume'],'P paused')
-            assert (out/'P.mp4.part').read_bytes()==fixtures['P'][:512] and not (out/'P.mp4').exists()
-            assert any(x['id']==active and x['state']=='paused' for x in snapshot()['resumeJobs'])
+            private_parts=list(out.parent.glob('.galaxy-media-*/attempt-*/items/Generic/P/single/P.mp4.part'))
+            assert len(private_parts)==1,private_parts
+            paused_part=private_parts[0]
+            assert paused_part.read_bytes()==fixtures['P'][:512]
+            assert not (out/'P.mp4.part').exists() and not (out/'P.mp4').exists()
+            assert any(x['id']==active and x['state']=='paused' and x['resumeMode']=='restart' for x in snapshot()['resumeJobs'])
             accepted('R','QUEUED');assert order()[-1]=='P' and not (out/'R.mp4').exists()
             log('paused_active_job_holds_new_admission');shot('05-paused-checkpoint-R','Owned fixture R')
             code,result=http('/resume',{'jobId':active});assert (code,result['code'])==(202,'RESUME_STARTED')
@@ -254,9 +269,10 @@ def main():
             assert order()[-2:]==['P','P'] and not (out/'R.mp4').exists()
             release_resume.set()
             wait(lambda:completed_idle(['A','B','C','F','G','H','P','P','R'],'R'),'P resumed then R')
-            assert [x['offset'] for x in requests if x['id']=='P']==[0,512]
+            assert [x['offset'] for x in requests if x['id']=='P']==[0,0]
+            assert paused_part.read_bytes()==fixtures['P'][:512]
             assert not snapshot()['queuePaused'] and not waiting() and not snapshot()['resumeJobs']
-            log('one_resume_recovered_range_then_queue');shot('06-recovery-finished')
+            log('one_resume_restarted_safely_then_queue');shot('06-recovery-finished')
 
             expected=['A','B','C','F','G','H','P','P','R']
             assert order()==expected

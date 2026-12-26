@@ -216,7 +216,7 @@ def build_external_command(
         "--progress-template",
         f"postprocess:{POSTPROCESS_PREFIX}%(progress.postprocessor)s\t%(progress.status)s",
         "--print",
-        f"after_move:{FILE_PREFIX}%(.{{filepath,playlist_index,playlist_count}})j",
+        f"after_move:{FILE_PREFIX}%(.{{filepath,playlist_index,playlist_count,id,extractor_key}})j",
         "-f", format_selector,
         "-o", output_template,
     ]
@@ -303,6 +303,12 @@ def _run_external_once(
         download_archive=download_archive,
     )
 
+    # All policy wrappers have built the actual final command. Only now may
+    # the native media owner redirect it into a fresh attempt workspace.
+    from native_media_output import current_session
+    session = current_session()
+    if session is not None:
+        command = session.external_command(command)
     on_status("[Galaxy] 正在连接源站并读取媒体信息…")
     process = subprocess.Popen(
         command,

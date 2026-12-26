@@ -246,9 +246,14 @@ def install_download_profile_policy(engine_module):
         container = str(getattr(job, "profile_container", "") or "").strip().lower()
         if container:
             options["merge_output_format"] = container
-        output = profile_output_template(engine_module, job, options.get("outtmpl", ""))
+        current_template = options.get("outtmpl", "")
+        default_template = current_template.get("default", "") if isinstance(current_template, dict) else current_template
+        output = profile_output_template(engine_module, job, default_template)
         if output:
-            options["outtmpl"] = output
+            if isinstance(current_template, dict):
+                options["outtmpl"] = {**current_template, "default": output}
+            else:
+                options["outtmpl"] = output
         limit = _rate_limit_bytes(job)
         if limit is not None:
             options["ratelimit"] = limit
