@@ -181,6 +181,12 @@ jobs:
       - name: Verify back-to-top interaction evidence contract
         run: python3 scripts/test-back-to-top-evidence.py
 
+      - name: Verify downloader visual-system evidence contract
+        run: python3 scripts/test-downloader-visual-system-evidence.py
+
+      - name: Verify navigation motion evidence contract
+        run: python3 scripts/test-navigation-motion-evidence.py
+
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
       - name: Typecheck web application, Worker and tests

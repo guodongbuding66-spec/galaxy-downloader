@@ -18,6 +18,8 @@ import toast_interruption_evidence as toast_ui
 import advanced_controls_evidence as advanced_ui
 import local_engine_presentation_evidence as presentation_ui
 import back_to_top_evidence as backtop_ui
+import downloader_visual_system_evidence as visual_ui
+import navigation_motion_evidence as motion_ui
 import subprocess
 import tarfile
 import tempfile
@@ -26,6 +28,8 @@ import unittest
 ci=import_module("ci-browser-shards")
 presentation_fixture=import_module("test-local-engine-presentation-evidence").make_fixture
 backtop_fixture=import_module("test-back-to-top-evidence").make_backtop_fixture
+visual_fixture=import_module("test-downloader-visual-system-evidence").make_fixture
+motion_fixture=import_module("test-navigation-motion-evidence").make_navigation_fixture
 SHA="3"*64
 IDENTITY={"version":"2.0.0","commit":"1"*40,"tree":"2"*40,"trackedChanges":False}
 
@@ -205,12 +209,16 @@ class Shards(unittest.TestCase):
                     folder=d/"local-engine-presentation";presentation_fixture(folder)
                     test["evidenceSha256"]=presentation_ui.verify(folder,create=True)
                 if test["script"]=="back-to-top":test["evidenceSha256"]=backtop_fixture(d/"back-to-top")
+                if test["script"]=="downloader-visual-system":
+                    folder=d/"downloader-visual-system";visual_fixture(folder)
+                    test["evidenceSha256"]=visual_ui.verify(folder,create=True)
+                if test["script"]=="navigation-motion":test["evidenceSha256"]=motion_fixture(d/"navigation-motion")
             (d/"receipt.json").write_text(json.dumps(row))
 
     def test_no_test_lost_or_duplicated(self):
         ci.validate_plan()
         self.assertEqual(len(ci.ORIGINAL_REQUIRED),24)
-        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),31)
+        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),33)
         for group in ((),ci.SHARDS["navigation"][:-1],ci.SHARDS["navigation"]+("browser-finished-file",),("unknown",)):
             with self.assertRaises(ValueError):
                 ci.validate_plan({**ci.SHARDS,"navigation":group})
@@ -370,6 +378,36 @@ class Shards(unittest.TestCase):
                 with self.assertRaises((ValueError,OSError,AssertionError)):
                     ci.validate_receipts(root,IDENTITY,SHA)
 
+    def test_visual_system_evidence_is_mandatory_and_cannot_be_recreated(self):
+        for fault in ("missing", "image", "report"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                folder=root/"ci-browser-receipt-media"/"downloader-visual-system"
+                if fault=="missing":(folder/"manifest.json").unlink()
+                elif fault=="image":
+                    shot=next(folder.glob("*.png"));shot.write_bytes(shot.read_bytes()+b"modified")
+                else:
+                    path=folder/"report.json";rows=json.loads(path.read_text());rows.pop();path.write_text(json.dumps(rows))
+                with self.assertRaises((ValueError,OSError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+                if fault!="missing":
+                    with self.assertRaises((ValueError,OSError)):visual_ui.verify(folder,create=True)
+
+    def test_navigation_motion_evidence_is_mandatory(self):
+        for fault in ("missing", "image", "report"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                folder=root/"ci-browser-receipt-navigation"/"navigation-motion"
+                if fault=="missing":(folder/"manifest.json").unlink()
+                elif fault=="image":
+                    shot=next(folder.glob("*.png"));shot.write_bytes(shot.read_bytes()+b"modified")
+                else:
+                    path=folder/"report.json";rows=json.loads(path.read_text());rows[0]["normalHistory"]["focus"]=False;path.write_text(json.dumps(rows))
+                with self.assertRaises((ValueError,OSError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+                if fault!="missing":
+                    with self.assertRaises((ValueError,OSError)):motion_ui.verify(folder,create=True)
+
     def test_workflow_env_context_without_runner_and_no_case_collisions(self):
         root=Path(__file__).resolve().parents[1]/".github/workflows"
         workflows=sorted([*root.glob("*.yml"),*root.glob("*.yaml")])
@@ -457,7 +495,7 @@ class Shards(unittest.TestCase):
                     elif case=="duplicate":r["tests"][0]=r["tests"][1]
                     elif case=="short":r["tests"].pop()
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),31)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),33)
                 else:
                     with self.assertRaises((ValueError,FileNotFoundError)):ci.validate_receipts(root,IDENTITY,SHA)
 
@@ -485,7 +523,7 @@ class Shards(unittest.TestCase):
                     elif case=="unexpected-engine":denied["core_requests"]=1
                     elif case=="wrong-duration":next(x for x in r["cases"] if x["case"]=="full")["downloads"][0]["duration_seconds"]=1.9
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),31)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),33)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)
@@ -533,7 +571,7 @@ class Shards(unittest.TestCase):
                     elif case=="wrong-error":r["cases"][1]["generic_error"]="Wrong"
                     elif case=="wrong-repeat":en["downloads"][1]["sha256"]="9"*64
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),31)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),33)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)

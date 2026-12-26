@@ -6,6 +6,12 @@ html {
   scroll-behavior: smooth;
 }
 
+/* The native skip link works before hydration. Leave room for the sticky
+   app header, including the device's top safe-area inset. */
+#main-content {
+  scroll-margin-top: calc(3.5rem + env(safe-area-inset-top));
+}
+
 body {
   min-height: 100%;
   display: flex;

@@ -15,7 +15,9 @@ import { buildResultPreviewForSelection } from '@/components/downloader/media-pr
 import { LocalEngineSetupHint } from '@/components/downloader/LocalEngineSetupHint';
 import { BatchWorkbench } from '@/components/downloader/BatchWorkbench';
 import {
+    AlertCircle,
     ArrowUp,
+    CheckCircle2,
     ChevronDown,
     ClipboardPaste,
     Loader2,
@@ -146,6 +148,15 @@ const subscribeToHydration = () => () => {};
 const getClientSnapshot = () => true;
 const getServerSnapshot = () => false;
 
+// All deliberate page navigation uses the same motion policy and moves focus
+// to the visible destination rather than leaving it on the initiating control.
+function focusAndScrollPage(target: HTMLElement | null, top: number) {
+    target?.focus({ preventScroll: true });
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: Math.max(0, top), behavior: reducedMotion ? 'instant' : 'smooth' });
+}
+
+
 export function UnifiedDownloader({
     leftRail,
     rightRail,
@@ -163,6 +174,7 @@ export function UnifiedDownloader({
     const [loading, setLoading] = useState(false);
     const [isCoolingDown, setIsCoolingDown] = useState(false);
     const [error, setError] = useState('');
+    const [inputFeedback, setInputFeedback] = useState<{kind: 'status' | 'alert'; text: string; detail?: string} | null>(null);
     const lastParseTimeRef = useRef<number>(0);
     const [audioToolMounted, setAudioToolMounted] = useState(false);
     const [audioToolOpen, setAudioToolOpen] = useState(false);
@@ -203,6 +215,7 @@ export function UnifiedDownloader({
         }
         setUrl(nextUrl);
         setError('');
+        setInputFeedback(null);
         setParseResult(null);
         setActivePreview(null);
     }, []);
@@ -295,6 +308,7 @@ export function UnifiedDownloader({
 
     const submitParse = async (input: string) => {
         if (!formReady || loading || manualRequest.current) return;
+        setInputFeedback(null);
         if (!input.trim()) {
             setError(dict.errors.emptyUrl);
             return;
@@ -353,12 +367,8 @@ export function UnifiedDownloader({
 
     const handleRedownload = (url: string) => {
         replaceInput(url);
-        setParseResult(null);
-        setActivePreview(null);
-        toast(dict.toast.linkFilledForRedownload, {
-            description: dict.toast.clickToRedownloadDesc,
-        });
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        setInputFeedback({kind: 'status', text: dict.toast.linkFilledForRedownload, detail: dict.toast.clickToRedownloadDesc});
+        focusAndScrollPage(urlInputRef.current, 0);
     };
 
     const sharedPlaySourceUrl = searchParams.get('play')?.trim() ?? '';
@@ -372,10 +382,16 @@ export function UnifiedDownloader({
     const hasDownloadHistory = downloadHistory.length > 0;
     const showHistoryShortcut = historyHydrated && hasDownloadHistory;
     const scrollToHistory = useCallback(() => {
-        if (historyRef.current) {
-            const top = historyRef.current.getBoundingClientRect().top + window.scrollY - 64;
-            window.scrollTo({ top, behavior: 'smooth' });
-        }
+        const section = historyRef.current;
+        if (!section) return;
+        // The actual header height includes the viewport's safe-area padding;
+        // do not bury the destination under an assumed fixed offset. If the
+        // lazy history component has not mounted, the named region is still
+        // a keyboard destination and the next Tab reaches its trigger.
+        const target = section.querySelector<HTMLElement>('[data-recent-parse-trigger]') ?? section;
+        const headerBottom = document.querySelector<HTMLElement>('[data-app-top-bar]')?.getBoundingClientRect().bottom ?? 0;
+        const top = target.getBoundingClientRect().top + window.scrollY - Math.max(0, headerBottom) - 12;
+        focusAndScrollPage(target, top);
     }, []);
 
     useEffect(() => {
@@ -529,9 +545,7 @@ export function UnifiedDownloader({
         // actual visible destination first, then honor the user's motion
         // preference for the scroll itself (CSS alone does not override an
         // explicit smooth scrollTo call).
-        pageHeadingRef.current?.focus({ preventScroll: true });
-        const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        window.scrollTo({ top: 0, behavior: reducedMotion ? 'instant' : 'smooth' });
+        focusAndScrollPage(pageHeadingRef.current, 0);
     }, []);
 
     useEffect(() => {
@@ -575,25 +589,24 @@ export function UnifiedDownloader({
             <main id="main-content" className="flex-1 px-3 py-4 sm:px-6 lg:px-8">
                 <div className="mx-auto grid w-full max-w-[1440px] min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
                     <div className="min-w-0 space-y-4">
-                    <section className="rounded-xl border bg-card p-3 sm:p-5">
-                        <div className="flex min-w-0 flex-col gap-3">
-                            <div className="flex min-w-0 flex-col gap-1">
-                                <h1 ref={pageHeadingRef} tabIndex={-1} className="break-words rounded-sm text-xl font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-2xl">
+                    <section data-link-intake className="rounded-xl border bg-card p-3 sm:p-5">
+                        <div className="flex min-w-0 flex-col gap-2.5">
+                            <div className="flex min-w-0 flex-col gap-1.5">
+                                <h1 ref={pageHeadingRef} tabIndex={-1} className="break-words rounded-sm text-[22px] font-semibold leading-tight tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring sm:text-[28px]">
                                     {dict.unified.pageTitle}
                                 </h1>
-                                <p className="min-w-0 max-w-4xl text-xs leading-5 text-muted-foreground sm:text-sm">
+                                <p className="min-w-0 max-w-3xl text-[13px] leading-5 text-muted-foreground sm:text-sm sm:leading-6">
                                     {workbenchCopy.pageDescription}
                                 </p>
                             </div>
-                            <LocalEngineSetupHint className="border-t pt-3" />
                         </div>
 
-                        <form onSubmit={handleSubmit} aria-busy={!formReady} className="mt-3">
-                            <label htmlFor="url" className="sr-only">
+                        <form onSubmit={handleSubmit} aria-busy={!formReady} className="mt-4">
+                            <label htmlFor="url" className="mb-1.5 block text-[13px] font-medium leading-5">
                                 {workbenchCopy.inputLabel}
                             </label>
-                            <div className="grid gap-2 lg:grid-cols-[minmax(0,1fr)_auto]">
-                                <div className="relative rounded-lg border bg-card transition-[border-color] duration-150 focus-within:border-foreground/40">
+                            <div className="grid items-stretch gap-2 lg:grid-cols-[minmax(0,1fr)_auto]">
+                                <div data-link-input-surface className="relative min-w-0 rounded-lg border border-input bg-background transition-[border-color,box-shadow] duration-120 focus-within:border-ring/60 focus-within:ring-2 focus-within:ring-ring/15 motion-reduce:transition-none">
                                     <Textarea
                                         id="url"
                                         ref={urlInputRef}
@@ -602,13 +615,14 @@ export function UnifiedDownloader({
                                         onChange={(e) => replaceInput(e.target.value)}
                                         placeholder={formReady ? dict.unified.placeholder : dict.form.preparing}
                                         required
-                                        className="min-h-[52px] resize-none border-0 bg-transparent py-2.5 pe-11 ps-3 text-sm leading-5 shadow-none focus-visible:ring-0"
+                                        className="min-h-[56px] resize-none border-0 bg-transparent py-3 pe-14 ps-3 text-base leading-6 shadow-none focus-visible:ring-0 sm:pe-12 sm:text-sm"
                                     />
                                     <Button
                                         type="button"
                                         variant="ghost"
                                         size="icon"
-                                        className="absolute end-1.5 top-1.5 h-8 w-8 rounded-md text-muted-foreground hover:text-foreground"
+                                        data-link-paste
+                                        className="absolute end-1 top-1 h-11 w-11 rounded-md text-muted-foreground hover:text-foreground sm:end-1.5 sm:top-1.5 sm:h-9 sm:w-9"
                                         aria-label={dict.form.pasteButton}
                                         title={dict.form.pasteButton}
                                         disabled={!formReady}
@@ -618,25 +632,24 @@ export function UnifiedDownloader({
                                                 const text = await navigator.clipboard.readText();
                                                 if (revision !== inputRevision.current) return;
                                                 replaceInput(text);
-                                                toast.success(dict.toast.linkFilled);
+                                                setInputFeedback({kind: 'status', text: dict.toast.linkFilled});
                                             } catch (err) {
                                                 if (revision !== inputRevision.current) return;
                                                 console.error('Failed to read clipboard:', err);
-                                                toast.error(dict.errors.clipboardFailed, {
-                                                    description: dict.errors.clipboardPermission,
-                                                });
+                                                setInputFeedback({kind: 'alert', text: dict.errors.clipboardFailed, detail: dict.errors.clipboardPermission});
                                             }
                                         }}
                                     >
                                         <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
                                     </Button>
                                 </div>
-                                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] lg:grid-cols-[auto_auto]">
+                                <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)] gap-2 lg:grid-cols-[auto_auto]">
                                     <Button
                                         type="button"
                                         size="lg"
-                                        variant="outline"
-                                        className="h-[52px] min-w-0 gap-1.5 whitespace-normal rounded-lg px-2"
+                                        variant="ghost"
+                                        data-link-clear
+                                        className="h-auto min-h-12 min-w-0 gap-1.5 whitespace-normal rounded-lg px-2 text-[13px] font-medium leading-4 text-muted-foreground hover:text-foreground lg:min-h-[56px]"
                                         disabled={!formReady || !url.length}
                                         onClick={() => {
                                             replaceInput('');
@@ -649,7 +662,8 @@ export function UnifiedDownloader({
                                     <Button
                                         type="submit"
                                         size="lg"
-                                        className="h-[52px] min-w-0 gap-2 whitespace-normal rounded-lg px-3"
+                                        data-link-parse
+                                        className="h-auto min-h-12 min-w-0 gap-2 whitespace-normal rounded-lg px-3 text-sm font-semibold leading-5 lg:min-h-[56px] lg:px-5"
                                         disabled={!formReady || loading || isCoolingDown || !url.trim()}
                                     >
                                         {(!formReady || loading) ? (
@@ -662,8 +676,20 @@ export function UnifiedDownloader({
                                 </div>
                             </div>
 
-                            <div className="mt-2 flex min-h-5 flex-col gap-1 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-                                <div className="min-w-0 text-[11px] leading-4">
+                            {inputFeedback ? (
+                                <div data-link-paste-status role={inputFeedback.kind} className="mt-2 flex min-w-0 items-start gap-2 text-xs leading-5">
+                                    {inputFeedback.kind === 'status' ? (
+                                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--success))]" aria-hidden="true" />
+                                    ) : (
+                                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                                    )}
+                                    <p className="min-w-0 break-words [overflow-wrap:anywhere]">
+                                        {inputFeedback.text}{inputFeedback.detail ? ` · ${inputFeedback.detail}` : ''}
+                                    </p>
+                                </div>
+                            ) : null}
+                            <div className="mt-2.5 flex min-h-5 flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                                <div className="min-w-0 text-xs leading-[18px]">
                                     {error ? (
                                         <p role="alert" className="font-medium text-destructive">
                                             {error}
@@ -675,12 +701,15 @@ export function UnifiedDownloader({
                                     )}
                                 </div>
                                 {heroMeta ? (
-                                    <div className="min-w-0 text-xs leading-4 text-muted-foreground">
+                                    <div className="min-w-0 text-xs leading-[18px] text-muted-foreground">
                                         {heroMeta}
                                     </div>
                                 ) : null}
                             </div>
                         </form>
+                        {/* The link is the primary task. Keep the secondary engine
+                            options visible, but never require scanning them first. */}
+                        <LocalEngineSetupHint className="mt-3 border-t pt-3" />
 
                         {/* This SSR notice and ordinary anchor are functional even if
                             a critical client chunk failed or JavaScript is disabled.
@@ -704,8 +733,11 @@ export function UnifiedDownloader({
                     {/* Parse success belongs to the result flow, not a floating
                         overlay that conceals the next focusable/mobile control. */}
                     <div data-parse-success-status role="status" aria-live="polite" aria-atomic="true"
-                        className={parseResult ? "min-w-0 px-1 text-[13px] leading-5 text-muted-foreground" : "sr-only"}>
-                        {parseResult ? `${dict.toast.douyinParseSuccess} · ${getPlatformLabel(normalizePlatform(parseResult.platform), dict)}` : ''}
+                        className={parseResult ? "flex min-w-0 items-start gap-2 px-1 text-[13px] font-medium leading-5 text-foreground" : "sr-only"}>
+                        {parseResult ? <>
+                            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--success))]" aria-hidden="true" />
+                            <span className="min-w-0 break-words">{`${dict.toast.douyinParseSuccess} · ${getPlatformLabel(normalizePlatform(parseResult.platform), dict)}`}</span>
+                        </> : ''}
                     </div>
 
                     <UnifiedDownloaderLowerSections

@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { CheckCircle2, HardDriveDownload, Play, RefreshCw } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, HardDriveDownload, Info, Play, RefreshCw } from 'lucide-react'
 import { usePathname } from 'next/navigation'
 
 import { Button } from '@/components/ui/button'
@@ -123,43 +123,46 @@ export function LocalEngineSetupHint({ className }: { className?: string }) {
     void check()
   }
 
-  if (status === 'ready') {
-    return (
-      <div className={cn('flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground', className)}>
-        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-        <span data-engine-setup-status="ready" className="min-w-0 break-words">{copy.ready}{version ? ` · v${version}` : ''}</span>
-      </div>
-    )
-  }
+  const message = status === 'ready' ? `${copy.ready}${version ? ` · v${version}` : ''}`
+    : status === 'checking' ? copy.checking
+      : status === 'limited' ? copy.limited.replace('{version}', LOCAL_ENGINE_REQUIRED_VERSION)
+        : copy.offline
+  const StatusIcon = status === 'ready' ? CheckCircle2 : status === 'limited' ? AlertTriangle : Info
+  const iconTone = status === 'ready' ? 'text-[hsl(var(--success))]'
+    : status === 'limited' ? 'text-[hsl(var(--warning))]' : 'text-muted-foreground'
 
-  const message = status === 'checking' ? copy.checking : status === 'limited' ? copy.limited.replace('{version}', LOCAL_ENGINE_REQUIRED_VERSION) : copy.offline
   return (
-    <div className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px]', className)}>
-      <span data-engine-setup-status={status} className="text-muted-foreground">{message}</span>
-      <div className="flex shrink-0 items-center gap-0.5">
-        <Button size="xs" variant="ghost" className="h-7 px-2" asChild>
-          <a href={LOCAL_ENGINE_RELEASE_URL}>
-            <HardDriveDownload className="h-3.5 w-3.5" aria-hidden="true" />
-            {copy.download}
-          </a>
-        </Button>
-        <Button size="xs" variant="ghost" className="h-7 px-2" type="button" onClick={launch}>
-          <Play className="h-3.5 w-3.5" aria-hidden="true" />
-          {copy.open}
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="h-7 w-7"
-          type="button"
-          onClick={retry}
-          aria-label={copy.retry}
-          title={copy.retry}
-          disabled={status === 'checking'}
-        >
-          <RefreshCw className={cn('h-3.5 w-3.5', status === 'checking' && 'animate-spin')} aria-hidden="true" />
-        </Button>
+    <div data-engine-setup-region className={cn('flex min-w-0 flex-col gap-1.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4', className)}>
+      <div className="flex min-w-0 flex-1 items-start gap-2 text-xs leading-5 text-muted-foreground">
+        <StatusIcon className={cn('mt-0.5 h-4 w-4 shrink-0', iconTone)} aria-hidden="true" />
+        <span data-engine-setup-status={status} role="status" aria-live="polite" className="min-w-0 break-words [overflow-wrap:anywhere]">{message}</span>
       </div>
+      {status !== 'ready' ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-0.5 sm:gap-1">
+          <Button size="sm" variant="ghost" className="h-auto min-h-11 max-w-full whitespace-normal px-2 text-xs leading-4 sm:min-h-9" asChild>
+            <a href={LOCAL_ENGINE_RELEASE_URL}>
+              <HardDriveDownload className="h-4 w-4" aria-hidden="true" />
+              <span className="min-w-0 break-words">{copy.download}</span>
+            </a>
+          </Button>
+          <Button size="sm" variant="ghost" className="h-auto min-h-11 max-w-full whitespace-normal px-2 text-xs leading-4 sm:min-h-9" type="button" onClick={launch}>
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span className="min-w-0 break-words">{copy.open}</span>
+          </Button>
+          <Button
+            size="icon"
+            variant="ghost"
+            className="h-11 w-11 shrink-0 sm:h-9 sm:w-9"
+            type="button"
+            onClick={retry}
+            aria-label={copy.retry}
+            title={copy.retry}
+            disabled={status === 'checking'}
+          >
+            <RefreshCw className={cn('h-4 w-4', status === 'checking' && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
+          </Button>
+        </div>
+      ) : null}
     </div>
   )
 }

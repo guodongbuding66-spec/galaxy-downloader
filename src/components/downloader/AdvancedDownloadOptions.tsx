@@ -239,15 +239,15 @@ function CompactToggle({
     onChange: (value: boolean) => void;
 }) {
     return (
-        <label className={`inline-flex min-h-8 items-center gap-2 text-xs ${disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer text-muted-foreground hover:text-foreground'}`}>
+        <label data-download-toggle className={`flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 py-1.5 text-[13px] leading-5 motion-safe:transition-colors motion-safe:duration-120 sm:min-h-10 ${checked ? 'border-border bg-card font-medium text-foreground' : 'border-transparent text-muted-foreground'} ${disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer hover:bg-card hover:text-foreground'}`}>
             <input
                 type="checkbox"
                 checked={checked}
                 disabled={disabled}
                 onChange={(event) => onChange(event.target.checked)}
-                className="h-3.5 w-3.5 accent-foreground"
+                className="h-4 w-4 shrink-0 accent-foreground"
             />
-            <span>{label}</span>
+            <span className="min-w-0 break-words [overflow-wrap:anywhere]">{label}</span>
         </label>
     );
 }
@@ -421,31 +421,33 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
     ].filter(Boolean).join(' · ');
 
     return (
-        <section className="min-w-0 space-y-3">
-            <div className="flex items-baseline justify-between gap-3">
+        <section data-download-settings className="min-w-0 space-y-3">
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
                 <div className="min-w-0">
-                    <h3 className="text-sm font-medium">{copy.title}</h3>
-                    <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{copy.intro}</p>
+                    <h3 className="text-base font-semibold leading-6 tracking-tight">{copy.title}</h3>
+                    <p className="mt-0.5 text-[13px] leading-5 text-muted-foreground">{copy.intro}</p>
                 </div>
-                <span className="hidden max-w-[55%] truncate text-right text-[10px] text-muted-foreground xl:block" title={planSummary}>
-                    {planSummary}
-                </span>
+                {planSummary ? (
+                    <span data-download-plan-summary className="min-w-0 self-start rounded-md bg-muted px-2 py-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere] sm:max-w-[46%]">
+                        {planSummary}
+                    </span>
+                ) : null}
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
-                <label className="space-y-1.5 text-[11px] font-medium text-muted-foreground">
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                <label data-download-quality-field className="min-w-0 space-y-1.5 text-[13px] font-medium leading-5">
                     <span>{copy.videoQuality}</span>
                     <Select value={videoQuality} onValueChange={setVideoQuality} disabled={running}>
-                        <SelectTrigger className="h-8 bg-background text-xs"><SelectValue placeholder={copy.best} /></SelectTrigger>
+                        <SelectTrigger data-download-quality-trigger className="h-auto min-h-11 min-w-0 whitespace-normal bg-background px-3 text-left text-[13px] leading-5 sm:min-h-10 [&>span]:text-left [&>span]:line-clamp-none [&>span]:min-w-0 [&>span]:break-words [&>span]:[overflow-wrap:anywhere] [&>svg]:shrink-0"><SelectValue placeholder={copy.best} /></SelectTrigger>
                         <SelectContent>
                             {qualityOptions.map((option) => <SelectItem key={option.quality} value={option.quality}>{option.quality === 'best' ? copy.best : qualityLabel(option)}</SelectItem>)}
                         </SelectContent>
                     </Select>
                 </label>
-                <label className="space-y-1.5 text-[11px] font-medium text-muted-foreground">
+                <label data-download-quality-field className="min-w-0 space-y-1.5 text-[13px] font-medium leading-5">
                     <span>{copy.audioQuality}</span>
                     <Select value={keepsOriginalAudio ? 'best' : audioQuality} onValueChange={setAudioQuality} disabled={running || !includeAudio || keepsOriginalAudio}>
-                        <SelectTrigger className="h-8 bg-background text-xs"><SelectValue placeholder={copy.best} /></SelectTrigger>
+                        <SelectTrigger data-download-quality-trigger className="h-auto min-h-11 min-w-0 whitespace-normal bg-background px-3 text-left text-[13px] leading-5 sm:min-h-10 [&>span]:text-left [&>span]:line-clamp-none [&>span]:min-w-0 [&>span]:break-words [&>span]:[overflow-wrap:anywhere] [&>svg]:shrink-0"><SelectValue placeholder={copy.best} /></SelectTrigger>
                         <SelectContent>
                             {AUDIO_QUALITY_PRESETS.map((option) => <SelectItem key={option.quality} value={option.quality}>{option.quality === 'best' ? keepsOriginalAudio ? copy.originalAudio : copy.best : option.label}</SelectItem>)}
                         </SelectContent>
@@ -453,17 +455,17 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 </label>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-y py-1.5">
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/55 p-1 sm:grid-cols-3">
                 <CompactToggle checked={keepsOriginalAudio || includeAudio} disabled={running || keepsOriginalAudio} onChange={setIncludeAudio} label={keepsOriginalAudio ? copy.originalAudio : copy.includeAudio} />
                 <CompactToggle checked={includeSubtitle && subtitles.length > 0} disabled={running || subtitles.length === 0} onChange={setIncludeSubtitle} label={subtitles.length ? copy.includeSubtitle : copy.noSubtitle} />
                 <CompactToggle checked={includeCover && Boolean(capabilities.cover)} disabled={running || !capabilities.cover} onChange={setIncludeCover} label={capabilities.cover ? copy.includeCover : copy.coverUnavailable} />
             </div>
 
             {includeSubtitle && subtitles.length > 0 ? (
-                <label className="block space-y-1.5 text-[11px] font-medium text-muted-foreground">
+                <label data-download-quality-field className="block min-w-0 space-y-1.5 text-[13px] font-medium leading-5">
                     <span>{copy.subtitleTrack}</span>
                     <Select value={effectiveSubtitleId} onValueChange={setSubtitleId} disabled={running}>
-                        <SelectTrigger className="h-8 min-w-0 bg-background text-xs"><SelectValue /></SelectTrigger>
+                        <SelectTrigger data-download-quality-trigger className="h-auto min-h-11 min-w-0 whitespace-normal bg-background px-3 text-left text-[13px] leading-5 sm:min-h-10 [&>span]:text-left [&>span]:line-clamp-none [&>span]:min-w-0 [&>span]:break-words [&>span]:[overflow-wrap:anywhere] [&>svg]:shrink-0"><SelectValue /></SelectTrigger>
                         <SelectContent>
                             {subtitles.map((track, index) => (
                                 <SelectItem key={subtitleKey(track, index)} value={subtitleKey(track, index)}>
@@ -495,11 +497,11 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
 
             <div className="border-t pt-2">
                 {running ? (
-                    <Button type="button" variant="destructive" size="sm" className="w-full" onClick={cancel}>
+                    <Button type="button" variant="destructive" size="sm" className="h-auto min-h-11 w-full whitespace-normal sm:min-h-10" onClick={cancel}>
                         <X className="h-4 w-4" aria-hidden="true" />{copy.cancel}
                     </Button>
                 ) : (
-                    <Button type="button" variant="ghost" size="sm" className="w-full text-muted-foreground hover:text-foreground" onClick={startFinalExport}>
+                    <Button type="button" variant="ghost" size="sm" className="h-auto min-h-11 w-full whitespace-normal text-muted-foreground hover:text-foreground sm:min-h-10" onClick={startFinalExport}>
                         <PackageCheck className="h-4 w-4" aria-hidden="true" />{copy.browserAction}
                     </Button>
                 )}
