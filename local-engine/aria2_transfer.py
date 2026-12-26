@@ -22,6 +22,7 @@ state semantics and bounded retry behavior; no TypeScript runtime code is requir
 
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -165,9 +166,14 @@ def normalize_options(options: Aria2TransferOptions) -> Aria2TransferOptions:
         raise Aria2TransferError("aria2 source 不能为空")
     _reject_fragment_manifest(source)
     destination = Path(options.destination).expanduser()
-    if destination.exists() and destination.is_symlink():
-        raise Aria2TransferError("aria2 下载目录不能是符号链接")
-    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        if destination.is_symlink():
+            raise Aria2TransferError("aria2 下载目录不能是符号链接，请恢复原下载目录后重试。")
+        destination.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # A user may move the folder or disconnect its volume between
+        # admission and resume. Never remove a conflicting user-owned file.
+        raise Aria2TransferError("下载目录不可用。请恢复原下载目录并确认写入权限，再重试。") from exc
     try:
         connections = max(1, min(int(options.connections), 16))
         max_attempts = max(1, min(int(options.max_attempts), 5))
@@ -189,10 +195,25 @@ def normalize_options(options: Aria2TransferOptions) -> Aria2TransferOptions:
     )
 
 
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise Aria2TransferError("下载目录不可用。请恢复原下载目录并确认写入权限，再重试。") from exc
+    if not stat.S_ISDIR(info.st_mode):
+        raise Aria2TransferError("下载目录不可用。请恢复原下载目录后重试。")
+    # Some virtual filesystems do not expose a stable inode. Still require a
+    # real directory on every launch rather than recreating one silently.
+    return (info.st_dev, info.st_ino) if info.st_ino else None
+
+
 def build_aria2_command(executable: Path, options: Aria2TransferOptions) -> list[str]:
     """Build the aria2 command used by both HTTP and torrent sessions."""
 
-    opts = normalize_options(options)
+    return _command_from_options(executable, normalize_options(options))
+
+
+def _command_from_options(executable: Path, opts: Aria2TransferOptions) -> list[str]:
     command = [
         str(executable),
         "--dir",
@@ -249,6 +270,7 @@ class Aria2TransferSession:
     ) -> None:
         self.executable = Path(executable)
         self.options = normalize_options(options)
+        self._output_directory_id = _directory_identity(self.options.destination)
         self._listener = on_update
         self._popen_factory = popen_factory or subprocess.Popen
         self._retry_base_seconds = max(0.0, min(float(retry_base_seconds), 30.0))
@@ -455,9 +477,17 @@ class Aria2TransferSession:
                     self._attempt += 1
                     self._next_attempt = False
                 attempt = self._attempt
+                self._returncode = None  # No child has exited on this attempt yet.
             if self._set_state("running", error="") != "running":
                 return
-            returncode, detail = self._run_once()
+            try:
+                returncode, detail = self._run_once()
+            except Aria2TransferError as exc:
+                # The output directory is rechecked on each launch. A local
+                # preflight rejection has no child exit code and cannot be
+                # cured by automatically retrying the same configuration.
+                self._set_state("failed", error=str(exc))
+                return
 
             controlled = self._controlled_state_after_exit()
             if controlled is not None:
@@ -485,7 +515,10 @@ class Aria2TransferSession:
     def _run_once(self) -> tuple[int, str]:
         if self._controlled_state_after_exit() is not None:
             return -1, ""
-        command = build_aria2_command(self.executable, self.options)
+        current_dir_id = _directory_identity(self.options.destination)
+        if self._output_directory_id is not None and current_dir_id != self._output_directory_id:
+            raise Aria2TransferError("下载目录已更换。请恢复原目录后重试，或在新目录中新建任务。")
+        command = _command_from_options(self.executable, self.options)
         try:
             process = self._popen_factory(
                 command,

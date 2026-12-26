@@ -198,7 +198,6 @@ export function BatchWorkbench() {
   const [receiptReviewReady, setReceiptReviewReady] = useState(false)
   const [receiptStorageFailed, setReceiptStorageFailed] = useState(false)
   const receiptStorageFailedRef = useRef(false)
-  const repeatGuard = receiptReviewNeeded || (guardedInput !== null && guardedInput === input)
   const reviewTicket = useRef<string | null>(null)
   useEffect(() => {
     const restore = () => {
@@ -256,7 +255,9 @@ export function BatchWorkbench() {
   const [planOptions, setPlanOptions] = useState(() => createDefaultLocalEngineBatchPlanOptions())
   const [advancedOptions, setAdvancedOptions] = useState(() => createDefaultLocalEngineAdvancedOptions())
 
-  const preview = useMemo(() => buildBatchWorkbenchPreview(input, format), [format, input])
+  const previewFormat = format === 'auto' && /\.csv$/i.test(fileName) ? 'csv' : format
+  const preview = useMemo(() => buildBatchWorkbenchPreview(input, previewFormat), [previewFormat, input])
+  const repeatGuard = receiptReviewNeeded || (guardedInput !== null && guardedInput === preview.preparedInput)
   const canContinue = batchWorkbenchCanContinue(preview)
   const queueFull = Boolean(bridge?.busy && bridge.queueCapacity > 0 && bridge.queueLength >= bridge.queueCapacity)
 
@@ -341,22 +342,29 @@ export function BatchWorkbench() {
     setSubmissionResult(null)
     try {
       const result = await submitLocalEngineBatchInput({
-        input,
-        format,
+        input: preview.preparedInput,
+        format: preview.resolvedFormat,
         options: buildLocalEngineBatchOptions(
           planOptions,
           advancedOptions,
           Boolean(bridge?.aria2Ready),
         ),
       })
-      setSubmissionResult(result)
+      const sourceRow = (row: number) => preview.sourceRows[row - 1] ?? row
+      setSubmissionResult(preview.resolvedFormat === 'csv' && result.format === 'csv' ? {
+        ...result,
+        // Python csv.Error uses a reader position (not a record ordinal); do
+        // not present an invented physical line for parser-level failures.
+        issues: result.issues.map(item => ({...item, row: item.code === 'INVALID_CSV' ? 0 : sourceRow(item.row)})),
+        outcomes: result.outcomes.map(item => ({...item, row: sourceRow(item.row)})),
+      } : result)
       if (result.stoppedCode === 'ENGINE_HANDOFF_TIMEOUT' || result.stoppedCode === 'INTERNAL_ERROR') {
-        setGuardedInput(input)
+        setGuardedInput(preview.preparedInput)
       } else {
         markReceiptReview(false)
       }
       if (result.acceptedCount > 0) {
-        setGuardedInput(input)
+        setGuardedInput(preview.preparedInput)
         toast.success(submitCopy.sent, { description: `${result.acceptedCount}/${result.inputCount}` })
       } else {
         toast.error(submitCopy.noneAccepted, { description: result.code })
@@ -364,7 +372,7 @@ export function BatchWorkbench() {
       await refreshBridge()
     } catch (error) {
       if (error instanceof LocalEngineBridgeSubmissionError && ['BATCH_RECEIPT_UNKNOWN', 'ENGINE_HANDOFF_TIMEOUT', 'INTERNAL_ERROR'].includes(error.code)) {
-        setGuardedInput(input)
+        setGuardedInput(preview.preparedInput)
       } else {
         // A typed client error is not a complete admission receipt: even
         // malformed 4xx/5xx bodies remain uncertain until the queue is checked.
@@ -383,7 +391,7 @@ export function BatchWorkbench() {
       ? copy.tooManyRows
       : preview.overItemLimit
         ? copy.tooManyItems
-        : ''
+        : preview.inputProblem ? receiptCopy[preview.inputProblem] : ''
 
   const statusText = checkingBridge
     ? copy.checking

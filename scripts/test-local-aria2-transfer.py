@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,7 @@ if str(LOCAL_ENGINE) not in sys.path:
     sys.path.insert(0, str(LOCAL_ENGINE))
 
 from aria2_task_provider import _detail, run_aria2_task_provider_self_test  # noqa: E402
-from aria2_transfer import Aria2TransferOptions, Aria2TransferSession, run_aria2_transfer_self_test
+from aria2_transfer import Aria2TransferError, Aria2TransferOptions, Aria2TransferSession, run_aria2_transfer_self_test
 from desktop_aria2_transfer import torrent_snapshot_text  # noqa: E402
 from task_center import run_task_center_self_test  # noqa: E402
 from transfer_center import run_transfer_center_self_test  # noqa: E402
@@ -114,6 +115,78 @@ class Aria2TransferTests(unittest.TestCase):
                 self.assertEqual(calls,[1,2])
             finally:
                 release.set();session.cancel();session.join(2)
+
+    def test_changed_directory_never_spawns_or_remains_active(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "output"
+            spawns = []
+            def no_spawn(*args, **kwargs):
+                spawns.append(True)
+                self.fail("Preflight must not spawn aria2")
+            session = Aria2TransferSession(Path("aria2c"), Aria2TransferOptions(
+                source="https://fixture.invalid/doc.bin", destination=dest,
+                max_attempts=5), popen_factory=no_spawn, retry_base_seconds=0)
+            dest.rmdir()
+            dest.write_text("existing user file", encoding="utf-8")
+            session.start()
+            session.join(2)
+            state = session.wait(.1)
+            self.assertEqual((state.state,state.attempt,state.returncode), ("failed",1,None))
+            self.assertIn("下载目录",state.error)
+            self.assertEqual(spawns,[])
+            self.assertEqual(dest.read_text(encoding="utf-8"),"existing user file")
+
+    def test_missing_or_replaced_directory_does_not_recreate_or_download(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "output"
+            moved = Path(folder) / "saved"
+            session = Aria2TransferSession(Path("aria2c"), Aria2TransferOptions(
+                source="https://fixture.invalid/doc.bin",destination=dest),
+                popen_factory=lambda *a, **kw: self.fail("Unexpected child process"))
+            dest.rename(moved)
+            session.start()
+            self.assertEqual(session.wait(2).state,"failed")
+            self.assertFalse(dest.exists(),"Preflight must not create a new destination")
+            dest.mkdir()
+            if dest.stat().st_ino and moved.stat().st_ino:
+                self.assertTrue(session.retry())
+                self.assertEqual(session.wait(2).state,"failed")
+                self.assertIn("目录已更换",session.snapshot().error)
+                self.assertEqual(list(dest.iterdir()),[])
+
+    def test_control_during_directory_preflight_wins_over_failure(self):
+        for action, expected in (("pause","paused"),("cancel","cancelled")):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as folder:
+                session = Aria2TransferSession(Path("aria2c"), Aria2TransferOptions(
+                    source="https://fixture.invalid/doc.bin",destination=Path(folder)))
+                entered, release = threading.Event(), threading.Event()
+                def late_error(_path):
+                    entered.set()
+                    release.wait(2)
+                    raise Aria2TransferError("下载目录不可用")
+                with patch("aria2_transfer._directory_identity",side_effect=late_error):
+                    session.start()
+                    try:
+                        self.assertTrue(entered.wait(2))
+                        self.assertTrue(getattr(session, action)())
+                    finally:
+                        release.set()
+                        session.join(2)
+                    self.assertEqual(session.state,expected)
+
+    def test_retry_preflight_does_not_report_previous_child_exit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "output"
+            def move_on_retry(snapshot):
+                if snapshot.state == "retrying":
+                    dest.rename(Path(folder) / "saved")
+            session = Aria2TransferSession(Path(folder) / "missing-aria2c",
+                Aria2TransferOptions(source="https://fixture.invalid/tmp.bin",
+                destination=dest,max_attempts=3),retry_base_seconds=0,on_update=move_on_retry)
+            session.start()
+            final=session.wait(2)
+            self.assertEqual((final.state,final.attempt,final.returncode),("failed",2,None))
+            self.assertIn("下载目录",final.error)
 
     def test_failed_session_retry_resets_both_counters(self):
         with tempfile.TemporaryDirectory() as folder:

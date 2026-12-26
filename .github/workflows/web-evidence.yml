@@ -69,6 +69,7 @@ jobs:
           elif [ "$QA_SUITE" = converter ]; then
             python3 scripts/local-image-layout-smoke.py --origin "$origin"
           elif [ "$QA_SUITE" = batch ]; then
+            python3 scripts/batch-csv-record-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/csv-records"
             python3 scripts/batch-uncertain-receipt-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR"
             for mode in read quota noop; do
               python3 scripts/batch-uncertain-receipt-smoke.py --origin "$origin" --locales zh,en --widths 390 --storage-failure "$mode" --screens "$GALAXY_QA_EVIDENCE_DIR"
