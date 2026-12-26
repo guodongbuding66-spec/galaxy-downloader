@@ -153,19 +153,21 @@
         "metaDescription": "sparkdownloaderへのサポート依頼、不具合報告、機能要望、SEO に関するご連絡はこちら。",
         "title": "お問い合わせ",
         "intro": "不具合報告や新機能のご要望は、以下の方法からご連絡ください。",
-        "feedback": "フィードバック掲示板を開く",
-        "feedbackHint": "公開の機能提案、対応プラットフォームの要望、一般的な質問に適しています。",
-        "github": "GitHub Issue を開く",
-        "githubHint": "不具合報告や機能要望に最適です。"
+        "feedback": "フィードバックガイド",
+        "feedbackHint": "フィードバックの説明を確認し、入力済みのメールテンプレートを利用できます。",
+        "emailHint": "サポートチームに直接メールを送信できます。パスワード、トークン、非公開リンクは送らないでください。",
+        "github": "GitHub の Issue を見る",
+        "githubHint": "公開の不具合報告や機能提案です。パスワード、トークン、非公開リンクは投稿しないでください。"
     },
     "feedbackPage": {
         "metaTitle": "フィードバック | sparkdownloader",
-        "metaDescription": "sparkdownloader への公開フィードバックや機能提案を送信できます。",
+        "metaDescription": "不具合報告、質問、機能提案はメールでお寄せください。メールの内容がこのサイトで公開されることはありません。",
         "title": "フィードバック",
-        "privateFeedbackTitle": "メールでのフィードバック",
-        "privateFeedbackDescription": "メールでフィードバックを送信することもできます。問題の早期解決のため、メールには対象のURL、デバイス情報、または関連するスクリーンショットを含めることをお勧めします。",
+        "privateFeedbackBadge": "メールでの連絡",
+        "privateFeedbackTitle": "メールでサポートに連絡",
+        "privateFeedbackDescription": "問題や提案の内容を記載し、必要に応じて端末の情報やスクリーンショットを添付してください。公開リンクまたは機密情報を除去した例を使用し、パスワード、トークン、非公開リンクは含めないでください。",
         "emailAction": "メールを送信",
-        "emailTemplateBody": "【問題の概要】\n問題または提案を簡潔に説明してください：\n\n【対象URL】\n(該当する場合はリンクを記載してください)\n\n【利用環境】\n(例：Win 11 / Chrome 120 / iOS 17)\n"
+        "emailTemplateBody": "【問題の概要】\n問題または提案を簡潔に説明してください：\n\n【対象URL】\n(該当する場合は公開リンクまたは機密情報を除去した例を記載してください)\n\n【利用環境】\n(例：Win 11 / Chrome 120 / iOS 17)\n"
     },
     "privacyPage": {
         "metaTitle": "プライバシーポリシー | sparkdownloader",

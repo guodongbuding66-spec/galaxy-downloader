@@ -153,19 +153,21 @@
         "metaDescription": "聯絡下載工具團隊，提交問題回報、功能建議或 SEO 反饋。",
         "title": "聯絡我們",
         "intro": "你可以透過以下方式提交問題回報或功能建議。",
-        "feedback": "前往回饋討論區",
-        "feedbackHint": "適合公開討論功能建議、平台支援請求和一般問題。",
-        "github": "前往 GitHub 提交 Issue",
-        "githubHint": "適合回報錯誤與提出功能需求。"
+        "feedback": "查看回饋指南",
+        "feedbackHint": "查看回饋說明，並使用預填的郵件範本。",
+        "emailHint": "直接寄信給支援團隊。請勿寄送密碼、權杖或私人連結。",
+        "github": "查看 GitHub 問題與建議",
+        "githubHint": "公開的錯誤回報與功能建議。請勿公開密碼、權杖或私人連結。"
     },
     "feedbackPage": {
         "metaTitle": "回饋｜sparkdownloader",
-        "metaDescription": "在 sparkdownloader 回饋頁提交公開討論和功能建議。",
+        "metaDescription": "透過電子郵件提交問題、錯誤回報或功能建議。郵件內容不會在本站公開發布。",
         "title": "回饋",
-        "privateFeedbackTitle": "透過郵件回饋",
-        "privateFeedbackDescription": "您也可以選擇透過發送郵件來提交您的回饋。為了讓我們更快定位問題，建議在郵件中提供遇到問題的目標連結、設備資訊或相關截圖。",
+        "privateFeedbackBadge": "郵件回饋",
+        "privateFeedbackTitle": "透過郵件聯絡支援",
+        "privateFeedbackDescription": "請描述問題或建議，必要時附上裝置資訊或螢幕截圖。請使用公開或已移除敏感資訊的範例連結，不要附上密碼、權杖或私人連結。",
         "emailAction": "發送郵件",
-        "emailTemplateBody": "【問題描述】\n請簡要描述遇到的問題或建議：\n\n【目標連結】\n(如涉及解析失敗，請提供原連結)\n\n【設備與環境】\n(例：Win 11 / Chrome 120 / iOS 17)\n"
+        "emailTemplateBody": "【問題描述】\n請簡要描述遇到的問題或建議：\n\n【目標連結】\n(如涉及解析失敗，請提供公開或已移除敏感資訊的範例連結)\n\n【設備與環境】\n(例：Win 11 / Chrome 120 / iOS 17)\n"
     },
     "privacyPage": {
         "metaTitle": "隱私政策｜sparkdownloader",

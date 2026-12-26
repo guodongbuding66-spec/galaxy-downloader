@@ -86,7 +86,7 @@ export default async function ContactPage({
                         <a href={`mailto:${FEEDBACK_CONFIG.supportEmail}`} className="block break-all text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-foreground">
                             {FEEDBACK_CONFIG.supportEmail}
                         </a>
-                        <p className="text-sm leading-6 text-muted-foreground">{copy.feedbackHint}</p>
+                        <p className="text-sm leading-6 text-muted-foreground">{copy.emailHint}</p>
                     </section>
                 </div>
 
@@ -102,7 +102,7 @@ export default async function ContactPage({
                         />
                     </div>
                     <a
-                        href="https://github.com/guodongbuding66-spec/galaxy-downloader"
+                        href="https://github.com/guodongbuding66-spec/galaxy-downloader/issues"
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-foreground"

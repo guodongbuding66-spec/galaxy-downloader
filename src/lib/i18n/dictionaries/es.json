@@ -153,19 +153,21 @@
         "metaDescription": "Contacta con sparkdownloader para soporte, reportes de errores, sugerencias y comentarios de SEO.",
         "title": "Contacto",
         "intro": "Puedes usar los siguientes canales para reportar problemas o proponer funciones.",
-        "feedback": "Abrir debates de feedback",
-        "feedbackHint": "Ideal para ideas públicas, solicitudes de plataformas y preguntas generales.",
-        "github": "Abrir issue en GitHub",
-        "githubHint": "Ideal para reportes de bugs y solicitudes de funciones."
+        "feedback": "Guía de comentarios",
+        "feedbackHint": "Consulta las instrucciones y utiliza la plantilla de correo preparada.",
+        "emailHint": "Escribe directamente al equipo de soporte. No envíes contraseñas, tokens ni enlaces privados.",
+        "github": "Ver incidencias de GitHub",
+        "githubHint": "Informes de errores y sugerencias de funciones públicos. No publiques contraseñas, tokens ni enlaces privados."
     },
     "feedbackPage": {
-        "metaTitle": "Feedback | sparkdownloader",
-        "metaDescription": "Comparte feedback público e ideas de funciones para sparkdownloader.",
-        "title": "Feedback",
-        "privateFeedbackTitle": "Comentarios por correo electrónico",
-        "privateFeedbackDescription": "También puede optar por enviar sus comentarios por correo electrónico. Para ayudarnos a localizar el problema más rápido, recomendamos incluir la URL de destino, los detalles de su dispositivo o capturas de pantalla relevantes.",
+        "metaTitle": "Comentarios | sparkdownloader",
+        "metaDescription": "Envía preguntas, informes de errores o sugerencias de funciones por correo electrónico. El contenido del correo no se publica aquí.",
+        "title": "Comentarios",
+        "privateFeedbackBadge": "Comentarios por correo",
+        "privateFeedbackTitle": "Contactar con soporte por correo",
+        "privateFeedbackDescription": "Describe el problema o la sugerencia e incluye datos del dispositivo o capturas de pantalla si son útiles. Utiliza un enlace público o un ejemplo anonimizado; no incluyas contraseñas, tokens ni enlaces privados.",
         "emailAction": "Enviar Correo",
-        "emailTemplateBody": "[Descripción]\nDescriba brevemente el problema o sugerencia:\n\n[URL de Destino]\n(Si aplica, proporcione el enlace que intenta descargar)\n\n[Entorno]\n(ej. Win 11 / Chrome 120 / iOS 17)\n"
+        "emailTemplateBody": "[Descripción]\nDescriba brevemente el problema o sugerencia:\n\n[URL de Destino]\n(Si corresponde, proporciona un enlace público o un ejemplo anonimizado)\n\n[Entorno]\n(ej. Win 11 / Chrome 120 / iOS 17)\n"
     },
     "privacyPage": {
         "metaTitle": "Política de privacidad | sparkdownloader",
@@ -355,7 +357,7 @@
             },
             "hls": {
                 "name": "Sitios de Video",
-                "summary": "Streaming / Replays",
+                "summary": "En directo y repeticiones",
                 "features": [
                     "Reproducir",
                     "Descargar"
@@ -933,7 +935,7 @@
     },
     "feedback": {
         "title": "Comentarios y sugerencias",
-        "triggerButton": "Feedback",
+        "triggerButton": "Comentarios",
         "typeLabel": "Tipo de comentario",
         "typeRequired": "Selecciona un tipo de comentario",
         "types": {
