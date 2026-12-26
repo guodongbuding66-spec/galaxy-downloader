@@ -1,5 +1,5 @@
 /* Strict bounded clear-VOD support. Never fetch keys, licenses or remote scripts. */
-import { httpUrl, INPUT_LIMIT } from "./download-center-core.js";
+import { httpUrl, INPUT_LIMIT, readWholeParts } from "./download-center-core.js";
 export const MAX_SEGMENTS=800;
 const MAX_MANIFEST=1024*1024;
 function fail(message){throw new Error(message+"；请使用本地引擎处理该资源");}
@@ -176,31 +176,13 @@ export function parseDash(text,base){
   if(!tracks.some(t=>t.kind==="video"))fail("未找到受支持的 DASH 视频轨");
   return {kind:"media",tracks};
 }
-async function readBounded(response,limit,signal){
-  if(!response.ok||!response.body)throw Error("资源读取失败：HTTP "+response.status);
-  if(Number(response.headers.get("content-length"))>limit)throw Error("媒体超过大小限制");
-  const reader=response.body.getReader(),parts=[];let size=0;
-  try{
-    for(;;){
-      if(signal?.aborted)throw new DOMException("Cancelled","AbortError");
-      const {done,value}=await reader.read();
-      if(done)break;
-      size+=value.byteLength;
-      if(size>limit)throw Error("媒体超过大小限制");
-      parts.push(value);
-    }
-  }catch(e){await reader.cancel().catch(()=>{});throw e;}
-  finally{reader.releaseLock();}
-  if(!size)throw Error("空资源");
-  return parts;
-}
 export async function collectStream(value,signal,onProgress=()=>{},fetcher=fetch){
   let url=httpUrl(value).href;
   let plan;
   for(let depth=0;depth<4;depth++){
     const response=await fetcher(url,{credentials:"omit",redirect:"follow",signal});
     const finalUrl=source(response.url||url,url);
-    const bytes=await readBounded(response,MAX_MANIFEST,signal);
+    const bytes=await readWholeParts(response,MAX_MANIFEST,signal);
     const text=new TextDecoder().decode(new Uint8Array(await new Blob(bytes).arrayBuffer())).trim();
     plan=text.startsWith("#EXTM3U")?parseHls(text,finalUrl):parseDash(text,finalUrl);
     if(plan.kind==="media")break;
@@ -217,7 +199,7 @@ export async function collectStream(value,signal,onProgress=()=>{},fetcher=fetch
       const response=await fetcher(target,{credentials:"omit",redirect:"follow",signal});
       source(response.url||target,target);
       if(/^(?:text\/|application\/(?:json|xml|dash\+xml|vnd\.apple\.mpegurl))/i.test(response.headers.get("content-type")||""))throw Error("分段返回了非媒体内容");
-      for(const bytes of await readBounded(response,INPUT_LIMIT-used,signal)){used+=bytes.byteLength;parts.push(bytes);}
+      for(const bytes of await readWholeParts(response,INPUT_LIMIT-used,signal)){used+=bytes.byteLength;parts.push(bytes);}
       onProgress(++done,count,used);
     }
     tracks.push({kind:track.kind,extension:track.extension,data:new Uint8Array(await new Blob(parts).arrayBuffer())});

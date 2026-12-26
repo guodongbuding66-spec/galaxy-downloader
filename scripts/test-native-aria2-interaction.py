@@ -40,6 +40,7 @@ def walk(widget):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screens", type=Path, required=True)
+    parser.add_argument("--only-directory-recovery", action="store_true")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
     assert os.environ.get("GALAXY_HOME"), "Use an isolated runtime home"
@@ -142,10 +143,10 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        def new(name, listener=None, factory=None):
+        def new(name, listener=None, factory=None, *, target=folder, attempts=1):
             session = Aria2TransferSession(Path(executable), Aria2TransferOptions(
-                f"http://127.0.0.1:{server.server_port}/{name}", folder,
-                file_name=name+".bin", connections=1, sha256=DIGEST, max_attempts=1),
+                f"http://127.0.0.1:{server.server_port}/{name}", target,
+                file_name=name+".bin", connections=1, sha256=DIGEST, max_attempts=attempts),
                 on_update=listener,popen_factory=factory)
             task_id = register_aria2_session(session,title="QA "+name)
             sessions.append(session)
@@ -169,6 +170,66 @@ def main():
             app.update()
 
         try:
+            # Pause a live transfer, then move its output directory out of
+            # the way. A conflicting ordinary file must not be overwritten.
+            _show_task_center(app,entrypoint.engine)
+            directory_dialog = app._task_center_window
+            directory_dialog.geometry("1366x860+20+12")
+            directory_dialog.lift()
+            dest = folder / "output"
+            moved = folder / "saved-output"
+            blocked, _ = new("directory-recovery", target=dest, attempts=3)
+            blocked.start()
+            selected(directory_dialog,"directory-recovery")
+            wait(lambda: blocked.snapshot().progress.percent >= 10,"real data before directory move")
+            click(directory_dialog,"暂停任务")
+            wait(lambda: blocked.state == "paused","pause before directory move")
+            visible_status(directory_dialog,"directory-recovery","暂停")
+            shot("12-directory-paused")
+            dest.rename(moved)
+            marker = b"Existing user-owned file; do not overwrite."
+            dest.write_bytes(marker)
+            before = sum(path == "/directory-recovery" for path, _ in requests)
+            click(directory_dialog,"继续任务")
+            wait(lambda: not blocked._thread.is_alive(),"output preflight must settle")
+            assert dest.read_bytes() == marker
+            assert sum(path == "/directory-recovery" for path, _ in requests) == before
+            if blocked.state != "failed":
+                visible_status(directory_dialog,"directory-recovery","进行中")
+                shot("13-directory-incorrect-state")
+            assert blocked.state == "failed",blocked.snapshot()
+            visible_status(directory_dialog,"directory-recovery","失败")
+            assert blocked.snapshot().attempt == 1,blocked.snapshot()
+            assert "下载目录" in blocked.snapshot().error,blocked.snapshot()
+            shot("13-directory-unavailable")
+            dest.unlink()
+            click(directory_dialog,"重试任务")
+            wait(lambda: blocked.state == "failed","missing directory")
+            assert not dest.exists(), "worker must not recreate the output path"
+            dest.mkdir()
+            assert moved.stat().st_ino and dest.stat().st_ino, "Linux fixture requires directory identity"
+            click(directory_dialog,"重试任务")
+            wait(lambda: blocked.state == "failed","replaced directory")
+            assert "目录已更换" in blocked.snapshot().error,blocked.snapshot()
+            assert not list(dest.iterdir())
+            assert sum(path == "/directory-recovery" for path, _ in requests) == before
+            visible_status(directory_dialog,"directory-recovery","失败")
+            shot("13b-directory-replaced")
+            dest.rmdir()
+            moved.rename(dest)
+            click(directory_dialog,"重试任务")
+            wait(lambda: blocked.state == "completed","retry after restoring directory")
+            assert (dest/"directory-recovery.bin").read_bytes() == BODY
+            offsets = [offset for path,offset in requests if path == "/directory-recovery"]
+            assert any(offset > 0 for offset in offsets),offsets
+            visible_status(directory_dialog,"directory-recovery","完成")
+            shot("14-directory-restored")
+            print("REAL Tk directory recovery: preserved foreign file; absent folder not recreated; replacement untouched; zero requests while unavailable;",
+                  "resumed offsets",offsets,"bytes",len(BODY),"sha256",DIGEST,flush=True)
+            if args.only_directory_recovery:
+                assert not result,result
+                return
+            directory_dialog.destroy()
             shot("01-main")
             active, _ = new("resume")
             cancelled, _ = new("cancel")

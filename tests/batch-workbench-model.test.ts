@@ -85,3 +85,56 @@ describe('Batch Workbench preview model', () => {
     expect(batchWorkbenchCanContinue(preview)).toBe(false)
   })
 })
+
+describe('CSV record-based admission preview', () => {
+  const row = 'https://example.invalid/a,"a ""quoted"" title,\r\n# paragraph"'
+  it.each([1,300,500,501])('counts %i multiline records, not physical newlines', n => {
+    const preview = buildBatchWorkbenchPreview('\uFEFFurl,title\r\n'+Array(n).fill(row).join('\r\n')+'\r\n')
+    expect(preview).toMatchObject({resolvedFormat:'csv', estimatedItems:n, overItemLimit:n>500, inputProblem:null})
+    expect(batchWorkbenchCanContinue(preview)).toBe(n<=500)
+    expect(preview.sourceRows.at(-1)).toBe(2*n)
+    expect(preview.preparedInput.split(row)).toHaveLength(n+1)
+  })
+  it('preserves the raw quoted record bytes and maps preamble, CR-only and ignored blanks to physical source rows', () => {
+    const x=buildBatchWorkbenchPreview('\uFEFF# note\r\rtitle,source_url\r , ""\r#chapter,https://example.invalid/1\r', 'auto')
+    // Space before a quoted field is malformed and must not post.
+    expect(batchWorkbenchCanContinue(x)).toBe(false)
+    const v=buildBatchWorkbenchPreview('# header\r\rtitle,source_url\r,""\r#chapter,https://example.invalid/1\r')
+    expect(v).toMatchObject({headerRow:3, estimatedItems:1, ignoredRows:3, sourceRows:[3,5],
+      preparedInput:'title,source_url\n#chapter,https://example.invalid/1'})
+  })
+  it.each([
+    ['title,name\nA,B','missing'], ['url,source_url\na,b','ambiguous'],
+    ['url,title\na,"xx\nb,yy','csv'], ['url,title\na,"title"extra','csv'],
+  ])('rejects an ambiguous or malformed submission before any admission', (input, inputProblem) => {
+    const v=buildBatchWorkbenchPreview(input,'csv')
+    expect(v.inputProblem).toBe(inputProblem)
+    expect(batchWorkbenchCanContinue(v)).toBe(false)
+  })
+  it('leaves a missing URL as an input issue for the native engine, and does not invent tasks for empty records', () => {
+    const v=buildBatchWorkbenchPreview('url,title\n,\n"",""\n,missing\na,\n\n')
+    expect(v).toMatchObject({estimatedItems:2, sourceRows:[1,4,5],preparedInput:'url,title\n,missing\na,'})
+  })
+})
+
+describe('native CSV parser boundary', () => {
+  it.each(['"unused\ncolumn",url\na,https://example.invalid/a','title,bad-url\nhttps://example.invalid/a'])('recognizes a pasted CSV header without accidentally sending TXT', input => {
+    const preview=buildBatchWorkbenchPreview(input)
+    expect(preview.resolvedFormat).toBe('csv')
+    expect(preview.inputProblem).toBe(input.startsWith('"') ? null : 'missing')
+  })
+  it('does not mistake an HTTP URL containing commas for a header', () => {
+    expect(detectBatchWorkbenchFormat('https://example.invalid/a,b\nhttps://example.invalid/2')).toBe('txt')
+  })
+  it.each([131071,131072,131073])('measures the native per-field limit using %i decoded Unicode characters', n => {
+    const valid='😀'.repeat(n-4)+'""\r\nx'
+    const preview=buildBatchWorkbenchPreview('url,title\nhttps://example.invalid/1,ok\nhttps://example.invalid/2,"'+valid+'"')
+    expect(batchWorkbenchCanContinue(preview)).toBe(n<=131072)
+    expect(preview.inputProblem).toBe(n>131072 ? 'fieldLimit' : null)
+  })
+  it('rejects excess data columns rather than silently losing an extra value', () => {
+    const preview=buildBatchWorkbenchPreview('title,url\nfirst,https://example.invalid/1\nsecond,https://example.invalid/2,https://example.invalid/3')
+    expect(batchWorkbenchCanContinue(preview)).toBe(false)
+    expect(preview.inputProblem).toBe('extraColumns')
+  })
+})
