@@ -142,7 +142,7 @@ class Aria2TransferTests(unittest.TestCase):
                 self.assertEqual(calls,[1,1,1,2])
                 for text in (_detail(final),torrent_snapshot_text(final)[1]):
                     self.assertIn("尝试 2/2",text)
-                    self.assertIn("手动续传 2 次",text)
+                    self.assertIn("手动继续 2 次",text)
             finally:
                 for e in release: e.set()
                 session.cancel();session.join(2)
@@ -241,7 +241,7 @@ class Aria2TransferTests(unittest.TestCase):
                     dest.rename(Path(folder) / "saved")
             session = Aria2TransferSession(Path(folder) / "missing-aria2c",
                 Aria2TransferOptions(source="https://fixture.invalid/tmp.bin",
-                destination=dest,max_attempts=3),retry_base_seconds=0,on_update=move_on_retry)
+                destination=dest,max_attempts=3,sha256="a"*64),retry_base_seconds=0,on_update=move_on_retry)
             session.start()
             final=session.wait(2)
             self.assertEqual((final.state,final.attempt,final.returncode),("failed",2,None))

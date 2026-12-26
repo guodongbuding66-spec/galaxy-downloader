@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from aria2_transfer import Aria2Progress, Aria2TransferSnapshot
+from aria2_transfer import Aria2Progress, Aria2TransferSnapshot, direct_integrity_note
 from job_history import record_aria2_terminal_history, register_history_clear_hook
 from local_task_provider import (
     LocalTaskActionResult,
@@ -184,6 +184,15 @@ def aria2_task_location(task_id: str) -> Path | None:
         return None
 
 
+def aria2_task_requires_restart(task_id: str) -> bool:
+    with _LOCK:
+        record = _SESSIONS.get(str(task_id or ""))
+    try:
+        return record is not None and _snapshot(record.session).restart_required
+    except Exception:
+        return False
+
+
 def _detail(snapshot: Aria2TransferSnapshot) -> str:
     progress = snapshot.progress
     parts: list[str] = []
@@ -191,7 +200,9 @@ def _detail(snapshot: Aria2TransferSnapshot) -> str:
     if progress.eta: parts.append(f"剩余 {progress.eta}")
     if progress.connections: parts.append(f"连接 {progress.connections}")
     if snapshot.attempt: parts.append(f"尝试 {snapshot.attempt}/{snapshot.max_attempts}")
-    if snapshot.manual_resumes: parts.append(f"手动续传 {snapshot.manual_resumes} 次")
+    if snapshot.manual_resumes:
+        action = "手动继续" if snapshot.direct_without_sha and not snapshot.strong_etag_verified else "手动续传"
+        parts.append(f"{action} {snapshot.manual_resumes} 次")
     if snapshot.error and snapshot.state in {"failed", "retrying"}: parts.append(snapshot.error[:220])
     return " · ".join(parts) or "aria2c 本机传输"
 
@@ -224,10 +235,16 @@ def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
         progress = max(0.0, min(float(snapshot.progress.percent), 100.0))
         failure = "aria2 传输失败" if snapshot.state == "failed" else ""
         advice = ""
-        if snapshot.state == "failed":
+        note = direct_integrity_note(snapshot)
+        if note:
+            advice = note
+        elif snapshot.state == "failed":
             advice = "可在任务中心重试；仅复用本任务已核验的暂存断点。"
         elif snapshot.state == "paused":
             advice = "可从任务中心继续；取消则保留本任务暂存文件。"
+        if snapshot.retained_checkpoint_directories:
+            previous = "、".join(path.name for path in snapshot.retained_checkpoint_directories)
+            advice += f" 旧暂存位于下载目录：{previous}。"
         if snapshot.checkpoint_directory and snapshot.state in {"paused", "failed", "cancelled"}:
             advice = (advice + " " if advice else "") + "选中任务，点击“暂存目录”查看保留文件。"
         if snapshot.state in _TERMINAL and record.history_status == "failed":
@@ -236,7 +253,7 @@ def _provider_snapshots() -> tuple[LocalTaskSnapshot, ...]:
             task_id=record.task_id,
             state=state,
             title=record.title,
-            provider_label=_PROVIDER_LABEL,
+            provider_label=("HTTP 核验区间" if snapshot.strong_etag_verified else "HTTP 单流") if snapshot.direct_without_sha else _PROVIDER_LABEL,
             task_type=record.task_type,
             progress_percent=progress,
             detail=_detail(snapshot),

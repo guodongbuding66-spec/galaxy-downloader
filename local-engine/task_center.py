@@ -460,6 +460,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         from aria2_task_provider import aria2_task_location
         return aria2_task_location(str(row.get("providerTaskId") or ""))
 
+    def selected_aria2_restart() -> bool:
+        row = selected_provider()
+        if row is None or row.get("providerName") != "aria2":
+            return False
+        from aria2_task_provider import aria2_task_requires_restart
+        return aria2_task_requires_restart(str(row.get("providerTaskId") or ""))
+
     def selected_queue_ids() -> list[str]:
         rows = selected_rows()
         if not rows or any(row.get("kind") != "queued" for row in rows):
@@ -501,6 +508,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if resume_button is not None:
             provider_can_resume = bool(provider and "resume" in provider_actions)
             can_resume = provider_can_resume or bool(resume and not bool(getattr(window, "running", False)))
+            resume_button.configure(text="从头下载" if selected_aria2_restart() else "继续任务")
             resume_button.state(["!disabled"] if can_resume else ["disabled"])
         if discard_resume_button is not None:
             discard_resume_button.state(["!disabled"] if resume and not bool(getattr(window, "running", False)) else ["disabled"])
@@ -522,7 +530,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 reveal_button.state(["!disabled"] if enabled or location else ["disabled"])
         if retry_button is not None:
             if provider and "retry" in provider_actions:
-                retry_button.configure(text="重试任务")
+                retry_button.configure(text="从头重试" if selected_aria2_restart() else "重试任务")
                 retry_button.state(["!disabled"])
             else:
                 retry_button.configure(text="原参数重试")

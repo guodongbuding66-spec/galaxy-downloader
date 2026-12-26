@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 
 import desktop_ui as ui
 from aria2_task_provider import register_aria2_session
-from aria2_transfer import Aria2Progress, Aria2TransferSnapshot
+from aria2_transfer import Aria2Progress, Aria2TransferSnapshot, direct_integrity_note
 from desktop_design_tokens import LAYOUT
 from transfer_center import start_torrent_transfer
 
@@ -28,7 +28,13 @@ def torrent_snapshot_text(snapshot: Aria2TransferSnapshot) -> tuple[str, str]:
     if p.eta: parts.append(f"剩余 {p.eta}")
     if p.connections: parts.append(f"连接 {p.connections}")
     if snapshot.attempt: parts.append(f"尝试 {snapshot.attempt}/{snapshot.max_attempts}")
-    if snapshot.manual_resumes: parts.append(f"手动续传 {snapshot.manual_resumes} 次")
+    if snapshot.manual_resumes:
+        action = "手动继续" if snapshot.direct_without_sha and not snapshot.strong_etag_verified else "手动续传"
+        parts.append(f"{action} {snapshot.manual_resumes} 次")
+    note = direct_integrity_note(snapshot)
+    if note: parts.append(note)
+    if snapshot.retained_checkpoint_directories:
+        parts.append("旧暂存：" + "、".join(str(path) for path in snapshot.retained_checkpoint_directories))
     if snapshot.error and snapshot.state in {"failed", "retrying"}: parts.append(snapshot.error[:180])
     if snapshot.state == "completed": parts.append(str(snapshot.destination))
     elif snapshot.checkpoint_directory and snapshot.state in {"paused", "failed", "cancelled"}:

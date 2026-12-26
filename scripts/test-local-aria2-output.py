@@ -161,7 +161,9 @@ class OutputSafetyTests(unittest.TestCase):
                     build_aria2_command(Path("aria2c"), Aria2TransferOptions(source,self.root,name))
                 self.assertEqual(fixture.read_bytes(),b"external checkpoint")
         fixture.unlink()
-        command=build_aria2_command(Path("aria2c"), Aria2TransferOptions("https://fixture.invalid/opaque",self.root))
+        with self.assertRaisesRegex(Aria2TransferError,"单一完整 HTTP 响应"):
+            build_aria2_command(Path("aria2c"), Aria2TransferOptions("https://fixture.invalid/opaque",self.root))
+        command=build_aria2_command(Path("aria2c"), Aria2TransferOptions("https://fixture.invalid/opaque",self.root,sha256="a"*64))
         self.assertIn("--continue=false",command)
         self.assertIn("--allow-overwrite=false",command)
 
