@@ -22,6 +22,8 @@ import downloader_visual_system_evidence as visual_ui
 import navigation_motion_evidence as motion_ui
 import recent_history_visual_evidence as recent_ui
 import recent_history_variant_evidence as variant_ui
+import feedback_flow_evidence as feedback_ui
+import alert_dialog_motion_evidence as alert_motion_ui
 import subprocess
 import tarfile
 import tempfile
@@ -35,6 +37,8 @@ motion_fixture=import_module("test-navigation-motion-evidence").make_navigation_
 batch_visual_fixture=import_module("test-batch-workbench-visual-evidence").make_batch_visual_fixture
 recent_visual_fixture=import_module("test-recent-history-visual-evidence").make_recent_history_visual_fixture
 variant_fixture=import_module("test-recent-history-variant-evidence").make_fixture
+feedback_fixture=import_module("test-feedback-flow-evidence").make_fixture
+alert_motion_fixture=import_module("test-alert-dialog-motion-evidence").make_fixture
 SHA="3"*64
 IDENTITY={"version":"2.0.0","commit":"1"*40,"tree":"2"*40,"trackedChanges":False}
 
@@ -224,12 +228,16 @@ class Shards(unittest.TestCase):
                     test["evidenceSha256"]=recent_ui.verify(folder,create=True)
                 if test["script"]=="recent-history-variant":
                     test["evidenceSha256"]=variant_ui.verify(variant_fixture(d/"recent-history-variant"),create=True)
+                if test["script"]=="feedback-flow":
+                    test["evidenceSha256"]=feedback_ui.verify(feedback_fixture(d/"feedback-flow"),create=True)
+                if test["script"]=="alert-dialog-motion":
+                    test["evidenceSha256"]=alert_motion_ui.verify(alert_motion_fixture(d/"alert-dialog-motion"),create=True)
             (d/"receipt.json").write_text(json.dumps(row))
 
     def test_no_test_lost_or_duplicated(self):
         ci.validate_plan()
         self.assertEqual(len(ci.ORIGINAL_REQUIRED),24)
-        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),36)
+        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),38)
         for group in ((),ci.SHARDS["navigation"][:-1],ci.SHARDS["navigation"]+("browser-finished-file",),("unknown",)):
             with self.assertRaises(ValueError):
                 ci.validate_plan({**ci.SHARDS,"navigation":group})
@@ -506,7 +514,7 @@ class Shards(unittest.TestCase):
                     elif case=="duplicate":r["tests"][0]=r["tests"][1]
                     elif case=="short":r["tests"].pop()
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),36)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),38)
                 else:
                     with self.assertRaises((ValueError,FileNotFoundError)):ci.validate_receipts(root,IDENTITY,SHA)
 
@@ -549,6 +557,32 @@ class Shards(unittest.TestCase):
                 with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                     ci.validate_receipts(root,IDENTITY,SHA)
 
+    def test_feedback_flow_raw_receipt_is_mandatory(self):
+        for fault in ("missing", "modified-report", "wrong-shard-hash"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                shard=root/"ci-browser-receipt-navigation";folder=shard/"feedback-flow"
+                if fault=="missing":(folder/"manifest.json").unlink()
+                elif fault=="modified-report":(folder/"report.json").write_text("{}")
+                else:
+                    p=shard/"receipt.json";rec=json.loads(p.read_text())
+                    next(r for r in rec["tests"] if r["script"]=="feedback-flow")["evidenceSha256"]="9"*64;p.write_text(json.dumps(rec))
+                with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
+    def test_alert_dialog_motion_raw_receipt_is_mandatory(self):
+        for fault in ("missing", "modified-report", "wrong-shard-hash"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                shard=root/"ci-browser-receipt-navigation";folder=shard/"alert-dialog-motion"
+                if fault=="missing":(folder/"manifest.json").unlink()
+                elif fault=="modified-report":(folder/"report.json").write_text("{}")
+                else:
+                    p=shard/"receipt.json";rec=json.loads(p.read_text())
+                    next(r for r in rec["tests"] if r["script"]=="alert-dialog-motion")["evidenceSha256"]="9"*64;p.write_text(json.dumps(rec))
+                with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
     def test_audio_manifest_and_raw_artifacts_are_mandatory(self):
         for case in ("ok","missing-audio-shard","missing-manifest","missing-png","bad-png","missing-mp3","changed-mp3","duplicate-case","ranged-request","unexpected-engine","wrong-duration","wrong-receipt-hash","missing-evidence-hash"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
@@ -573,7 +607,7 @@ class Shards(unittest.TestCase):
                     elif case=="unexpected-engine":denied["core_requests"]=1
                     elif case=="wrong-duration":next(x for x in r["cases"] if x["case"]=="full")["downloads"][0]["duration_seconds"]=1.9
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),36)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),38)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)
@@ -621,7 +655,7 @@ class Shards(unittest.TestCase):
                     elif case=="wrong-error":r["cases"][1]["generic_error"]="Wrong"
                     elif case=="wrong-repeat":en["downloads"][1]["sha256"]="9"*64
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),36)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),38)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)

@@ -594,8 +594,10 @@ export interface Dictionary {
         githubHint: string;
         feedback: string;
         feedbackHint: string;
+        emailHint: string;
     };
     feedbackPage: Omit<StaticPageMetaDict, "intro"> & {
+        privateFeedbackBadge: string;
         privateFeedbackTitle: string;
         privateFeedbackDescription: string;
         emailAction: string;
