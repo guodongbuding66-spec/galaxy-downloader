@@ -178,6 +178,10 @@ export function SinglePartButtons({
                 />
             )}
 
+            {isVideoResult && result.videoAudioMode === 'separate' && videoAction === 'merge-then-download' &&
+                rawVideoDownloadUrl && rawAudioDownloadUrl && !showVideoPreview && (
+                    <p data-separate-preview-notice className="text-xs leading-relaxed text-muted-foreground">{dict.result.separateTrackPreviewNotice}</p>
+            )}
             {result.directFile?.rangeSupported === false && (
                 <p className="text-xs text-muted-foreground">{dict.result.directFileFullOnly}</p>
             )}

@@ -857,6 +857,7 @@
         "title": "Resultado del análisis",
         "downloadVideo": "Descargar vídeo",
         "directFileFullOnly": "El archivo original solo admite la descarga completa, sin vista previa ni reanudación.",
+        "separateTrackPreviewNotice": "El vídeo y el audio son pistas separadas. La vista previa de audio reproduce solo el sonido; combina el archivo final para reproducir ambos.",
         "browserDownloadVideo": "HLS en navegador",
         "mergeDownloadVideo": "Descargar Vídeo Completo",
         "mergeDownloadVideoHint": "El audio y el vídeo se fusionarán antes de que comience la descarga.",

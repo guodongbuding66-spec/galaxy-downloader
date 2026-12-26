@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import hashlib
+import ipaddress
 import os
 import re
 import socket
@@ -34,7 +36,7 @@ MAX_PROBE_BYTES = 96 * 1024
 MAX_JSON_BYTES = 6 * 1024 * 1024
 MAX_HLS_DEPTH = 4
 MAX_FIXTURE_CANDIDATES = 4
-DENIED_STATUSES = {401, 403, 429}
+DENIED_STATUSES = {401, 403, 429, 451}
 DENIED_CODES = {"AUTH_REQUIRED", "ACCESS_DENIED", "RATE_LIMITED", "CAPTCHA_REQUIRED", "TOO_MANY_REQUESTS", "CONTENT_RESTRICTED", "DRM_PROTECTED", "BROWSER_COOKIE_UNAVAILABLE"}
 
 PLATFORM_ALIASES: dict[str, tuple[str, ...]] = {
@@ -99,6 +101,9 @@ class ProbeResult:
     bytes_read: int = 0
     kind: str | None = None
     error: str | None = None
+    # HLS must preserve the actual leaf prefix/container, not claim that the
+    # manifest or an audio-only MIME/leaf is a video prefix.
+    leaf_kind: str | None = None
 
 
 @dataclass
@@ -306,10 +311,13 @@ def body_access_refused(body: bytes) -> bool:
 def primary_probe_ok(probe: ProbeResult | None, media: str) -> bool:
     if not probe or not probe.ok or probe.status not in (200, 206) or probe.bytes_read <= 0:
         return False
-    kind = str(probe.kind or "")
+    kind = str(probe.leaf_kind or probe.kind or "")
     while kind.startswith("resolver→"):
         kind = kind.removeprefix("resolver→")
-    return kind in {"iso-bmff", "webm", "ogg", "mpeg-ts", "hls"} or (media == "audio" and kind == "audio")
+    if media == "video" and (kind == "audio" or (probe.content_type or "").startswith("audio/")):
+        return False
+    return kind in {"iso-bmff", "webm", "ogg", "mpeg-ts"} or (media == "audio" and kind == "audio")
+
 
 
 def verified_prefix_kind(data: bytes, content_type: str) -> str | None:
@@ -413,27 +421,62 @@ def first_hls_resource(playlist: str, playlist_url: str) -> str | None:
     return None
 
 
+def prefix_length_valid(status: int, headers: dict[str,str], body_length: int) -> bool:
+    if status == 206:
+        match = re.fullmatch(r"bytes 0-(\d+)/(\d+)", headers.get("content-range", ""))
+        if not match:
+            return False
+        end,total=map(int,match.groups())
+        # This runner requests precisely bytes=0..MAX_PROBE_BYTES-1.
+        if total <= end or end >= MAX_PROBE_BYTES or body_length != end+1:
+            return False
+    elif status != 200:
+        return False
+    length=headers.get("content-length")
+    if length is None:
+        return True
+    if not re.fullmatch(r"\d+",length):
+        return False
+    declared=int(length)
+    if status == 206:
+        return declared == body_length
+    return body_length == min(declared, MAX_PROBE_BYTES)
+
+
+def protected_hls(playlist: str) -> bool:
+    # Never follow keys or segments of potentially protected playlists.
+    # This parser observes the declaration only; it is not DRM analysis.
+    for line in playlist.splitlines():
+        if re.match(r"^\s*#EXT-X-(?:SESSION-)?KEY:",line,re.I):
+            attrs=line.split(":",1)[1]
+            if not re.search(r"(?:^|,)\s*METHOD\s*=\s*NONE\s*(?:,|$)",attrs,re.I):
+                return True
+    return False
+
+
 def probe_media_url(url: str, timeout: int, depth: int = 0) -> ProbeResult:
     if depth > MAX_HLS_DEPTH:
         return ProbeResult(False, kind="redirect-depth", error="resolver/HLS nesting too deep")
     try:
         status, headers, data, final_url = request_prefix(url, timeout)
         content_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if status in DENIED_STATUSES:
+            return ProbeResult(False,status,content_type,len(data),"refused",f"HTTP {status}")
+        if not prefix_length_valid(status,headers,len(data)):
+            return ProbeResult(False,status,content_type,len(data),"invalid-range","invalid or incomplete declared prefix")
         text_prefix = data[:4096].decode("utf-8", errors="ignore").lstrip()
 
         if "json" in content_type or text_prefix.startswith("{"):
             try:
                 payload = decode_json_prefix(data)
-            except Exception as exc:
-                return ProbeResult(False, status=status, content_type=content_type, bytes_read=len(data), kind="json", error=f"invalid JSON: {exc}")
+            except Exception:
+                return ProbeResult(False, status=status, content_type=content_type, bytes_read=len(data), kind="json", error="invalid resolver JSON")
             denied = payload_access_refused(payload)
             if denied or not isinstance(payload, dict) or payload.get("success") is False or payload.get("error"):
                 return ProbeResult(False, status, content_type, len(data), "refused" if denied else "json", "resolver did not authorize a media URL")
             resolved = extract_resolved_url(payload)
             if not resolved:
-                success = payload.get("success") if isinstance(payload, dict) else None
-                message = payload.get("error") or payload.get("message") if isinstance(payload, dict) else None
-                return ProbeResult(False, status=status, content_type=content_type, bytes_read=len(data), kind="json", error=f"resolver returned no URL; success={success}; {message or ''}".strip())
+                return ProbeResult(False, status=status, content_type=content_type, bytes_read=len(data), kind="json", error="resolver returned no media URL")
             nested = probe_media_url(resolved, timeout, depth + 1)
             if nested.ok:
                 nested.kind = f"resolver→{nested.kind or 'media'}"
@@ -446,14 +489,26 @@ def probe_media_url(url: str, timeout: int, depth: int = 0) -> ProbeResult:
             or urllib.parse.urlparse(final_url).path.lower().endswith(".m3u8")
         )
         if looks_hls:
-            resource = first_hls_resource(data.decode("utf-8", errors="replace"), final_url)
+            # A bounded prefix cannot establish all key declarations in an
+            # incomplete playlist. Do not request any child of that manifest.
+            if len(data) >= MAX_PROBE_BYTES and (status == 206 or headers.get("content-length") != str(len(data))):
+                return ProbeResult(False,status,content_type,len(data),"incomplete-playlist","playlist exceeds inspected prefix")
+            if status == 206 and not headers["content-range"].endswith("/"+str(len(data))):
+                return ProbeResult(False,status,content_type,len(data),"incomplete-playlist","partial playlist")
+            playlist=data.decode("utf-8",errors="replace")
+            if not playlist.lstrip().startswith("#EXTM3U"):
+                return ProbeResult(False,status,content_type,len(data),"invalid-media","invalid HLS header")
+            if protected_hls(playlist):
+                return ProbeResult(False,status,content_type,len(data),"refused","playlist declares protected or unverified key")
+            resource = first_hls_resource(playlist, final_url)
             if not resource:
                 return ProbeResult(False, status=status, content_type=content_type, bytes_read=len(data), kind="hls", error="playlist has no media/variant URI")
             nested = probe_media_url(resource, timeout, depth + 1)
             if access_refused(nested):
                 return nested
             accepted = primary_probe_ok(nested, "video") or primary_probe_ok(nested, "audio")
-            return ProbeResult(accepted, nested.status, nested.content_type, len(data) + nested.bytes_read, "hls", nested.error)
+            return ProbeResult(accepted, nested.status, nested.content_type, nested.bytes_read, "hls", nested.error,
+                               nested.leaf_kind or (nested.kind or "").removeprefix("resolver→"))
 
         kind = verified_prefix_kind(data, content_type)
         return ProbeResult(status in (200, 206) and kind is not None, status, content_type or None, len(data), kind or "invalid-media", None if kind else "unrecognized media prefix")
@@ -465,9 +520,9 @@ def probe_media_url(url: str, timeout: int, depth: int = 0) -> ProbeResult:
             pass
         return ProbeResult(False, exc.code, exc.headers.get_content_type() if exc.headers else None, len(body), "refused" if body_access_refused(body) else "http", f"HTTP {exc.code}")
     except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
-        return ProbeResult(False, kind="network", error=str(exc))
+        return ProbeResult(False, kind="network", error=type(exc).__name__)
     except Exception as exc:
-        return ProbeResult(False, kind="exception", error=f"{type(exc).__name__}: {exc}")
+        return ProbeResult(False, kind="exception", error=type(exc).__name__)
 
 
 def parse_source(api_base: str, source_url: str, timeout: int) -> tuple[ProbeResult, dict[str, Any] | None]:
@@ -479,8 +534,7 @@ def parse_source(api_base: str, source_url: str, timeout: int) -> tuple[ProbeRes
         if denied:
             return ProbeResult(False, status, content_type, 0, "refused", "source access refused"), None
         if status != 200 or not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(payload.get("data"), dict):
-            message = payload.get("error") or payload.get("message") if isinstance(payload, dict) else None
-            return ProbeResult(False, status, content_type, 0, "json", str(message or "parse returned unsuccessful payload")), payload if isinstance(payload, dict) else None
+            return ProbeResult(False, status, content_type, 0, "json", "parse returned unsuccessful payload"), payload if isinstance(payload, dict) else None
         return ProbeResult(True, status, content_type, 0, "json"), payload
     except urllib.error.HTTPError as exc:
         body = b""
@@ -490,7 +544,7 @@ def parse_source(api_base: str, source_url: str, timeout: int) -> tuple[ProbeRes
             pass
         return ProbeResult(False, exc.code, exc.headers.get_content_type() if exc.headers else None, len(body), "refused" if body_access_refused(body) else "http", f"HTTP {exc.code}"), None
     except Exception as exc:
-        return ProbeResult(False, kind="exception", error=f"{type(exc).__name__}: {exc}"), None
+        return ProbeResult(False, kind="exception", error=type(exc).__name__), None
 
 
 def source_download_url(api_base: str, source_url: str, media_type: str, quality: str = "best") -> str:
@@ -533,6 +587,13 @@ def choose_parsable_fixture(platform: str, candidates: list[FixtureCandidate], a
     for index, candidate in enumerate(candidates):
         probe, payload = parse_source(api_base, candidate.url, timeout)
         if probe.ok and payload:
+            data=payload.get("data") or {}
+            detected=normalize_name(str(data.get("platform") or ""))
+            accepted={normalize_name(platform),*(normalize_name(alias) for alias in PLATFORM_ALIASES.get(platform,()))}
+            if detected not in accepted:
+                probe=ProbeResult(False,probe.status,probe.content_type,kind="platform-mismatch",error="parser did not identify the requested platform")
+                payload=None
+        if probe.ok and payload:
             if index > 0:
                 diagnostics.append(f"fixture fallback selected after {index} failed candidate(s)")
             return candidate, probe, payload, diagnostics
@@ -547,7 +608,7 @@ def choose_parsable_fixture(platform: str, candidates: list[FixtureCandidate], a
 
 def run_platform(platform: str, candidates: list[FixtureCandidate], api_base: str, timeout: int) -> PlatformResult:
     started = time.monotonic()
-    result = PlatformResult(platform=platform, attempted_fixtures=len(candidates))
+    result = PlatformResult(platform=platform)
     if not candidates:
         result.parse = ProbeResult(False, kind="fixture", error="not tested: no reviewed authorized fixture; provide a fixture manifest")
         result.elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -556,9 +617,14 @@ def run_platform(platform: str, candidates: list[FixtureCandidate], api_base: st
     selected, parse_probe, payload, fixture_diagnostics = choose_parsable_fixture(platform, candidates, api_base, timeout)
     result.parse = parse_probe
     result.diagnostics.extend(fixture_diagnostics)
+    # One diagnostic per failed candidate; successful fallback has one
+    # additional informational row. Record the actual attempted candidate.
+    result.attempted_fixtures = candidates.index(selected)+1 if selected else len(fixture_diagnostics)
     if not selected or not payload or not isinstance(payload.get("data"), dict):
-        result.fixture_url = candidates[0].url
-        result.fixture_source = candidates[0].source
+        attempted = candidates[max(0,result.attempted_fixtures-1)]
+        result.fixture_url = attempted.url
+        result.fixture_source = attempted.source
+        result.fixture_media = attempted.media
         result.status = "FAIL"
         result.elapsed_ms = int((time.monotonic() - started) * 1000)
         return result
@@ -621,6 +687,51 @@ def probe_cell(probe: ProbeResult | None) -> str:
     return f"❌ {probe.kind or 'fail'}{status}"
 
 
+def evidence_level(item: PlatformResult) -> str:
+    if item.status == "SKIP":
+        return "NOT_TESTED"
+    if any(access_refused(probe) for probe in (item.parse,item.video,item.audio)):
+        return "SOURCE_REFUSED"
+    if item.status == "PASS":
+        return "PREFIX_ONLY"
+    if item.parse.ok:
+        return "PREFIX_PARTIAL" if any(primary_probe_ok(getattr(item,media),media) for media in item.fixture_media) else "METADATA_ONLY"
+    return "FAILED"
+
+
+def report_row(item: PlatformResult) -> dict[str,Any]:
+    row=asdict(item)
+    if item.fixture_url:
+        # Reviewed operator manifests may still include expiring tokens. The
+        # public build artifacts identify a fixture without publishing tokens.
+        row["fixture_url_sha256"]=hashlib.sha256(item.fixture_url.encode()).hexdigest()
+        if item.fixture_source != "cc0-default":
+            url=urllib.parse.urlsplit(item.fixture_url)
+            row["fixture_url"]=f"{url.scheme}://{url.hostname}/"
+            row["title"]=None
+    row["evidence"]=evidence_level(item)
+    row["complete_file_verified"]=False
+    return row
+
+
+def endpoint_scope(api_base: str) -> str:
+    try:
+        url=urllib.parse.urlsplit(api_base)
+        host=url.hostname
+        if url.scheme not in ("http","https") or not host or url.username or url.password:
+            return "unverified-endpoint"
+        if host == "localhost" or host.endswith((".localhost",".invalid",".test")):
+            return "loopback-or-fixture"
+        try:
+            if not ipaddress.ip_address(host).is_global:
+                return "loopback-or-fixture"
+        except ValueError:
+            pass
+        return "configured-endpoint"
+    except ValueError:
+        return "unverified-endpoint"
+
+
 def write_reports(results: list[PlatformResult], output_dir: Path, api_base: str) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     generated_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -628,8 +739,13 @@ def write_reports(results: list[PlatformResult], output_dir: Path, api_base: str
     payload = {
         "generatedAt": generated_at,
         "apiBase": api_base,
+        "apiScope": endpoint_scope(api_base),
         "summary": summary,
-        "results": [asdict(item) for item in results],
+        "scope": "declared-media-prefix-only",
+        "completeFilesVerified": 0,
+        "evidenceSummary": {level:sum(evidence_level(item)==level for item in results) for level in
+            ("NOT_TESTED","SOURCE_REFUSED","PREFIX_ONLY","PREFIX_PARTIAL","METADATA_ONLY","FAILED")},
+        "results": [report_row(item) for item in results],
     }
     (output_dir / "platform-smoke.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -637,18 +753,18 @@ def write_reports(results: list[PlatformResult], output_dir: Path, api_base: str
         "# Galaxy Downloader platform smoke report",
         "",
         f"Generated: `{generated_at}`  ",
-        f"API: `{api_base}`  ",
+        f"API: `{api_base}` ({endpoint_scope(api_base)})  ",
         f"PASS **{summary['PASS']}** · PARTIAL **{summary['PARTIAL']}** · FAIL **{summary['FAIL']}** · SKIP **{summary['SKIP']}**",
         "",
-        "> PASS means the production API parsed the reviewed fixture and CI recognized a declared media prefix. It is NOT a complete file, decode, hash, or universal platform verification. SKIP means not tested.",
+        "> PASS means the configured API parsed the reviewed fixture and the runner recognized a declared media prefix. It is NOT a complete file, decode, hash, or universal platform verification. SKIP means not tested.",
         "",
-        "| Platform | Status | Parse | Video | Audio | Cover | Subtitle | Fixture |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| Platform | Status | Evidence | Parse | Video | Audio | Cover | Subtitle | Fixture |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for item in results:
         fixture = item.fixture_source or "missing"
         lines.append(
-            f"| {item.platform} | **{item.status}** | {probe_cell(item.parse)} | {probe_cell(item.video)} | {probe_cell(item.audio)} | {probe_cell(item.cover)} | {probe_cell(item.subtitle)} | {fixture} |"
+            f"| {item.platform} | **{item.status}** | {evidence_level(item)} | {probe_cell(item.parse)} | {probe_cell(item.video)} | {probe_cell(item.audio)} | {probe_cell(item.cover)} | {probe_cell(item.subtitle)} | {fixture} |"
         )
     lines.extend(["", "## Diagnostics", ""])
     for item in results:
@@ -664,7 +780,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=int(os.environ.get("PLATFORM_SMOKE_TIMEOUT", DEFAULT_TIMEOUT)))
     parser.add_argument("--workers", type=int, default=int(os.environ.get("PLATFORM_SMOKE_WORKERS", "2")))
     parser.add_argument("--output-dir", default="platform-smoke-artifacts")
-    parser.add_argument("--strict", action="store_true", help="exit non-zero when any platform FAILs")
+    parser.add_argument("--strict", action="store_true", help="exit non-zero unless all registered platforms pass this prefix-only check")
     args = parser.parse_args()
 
     candidates = build_fixture_candidates()
@@ -685,7 +801,7 @@ def main() -> int:
                 result = future.result()
             except Exception as exc:
                 result = PlatformResult(platform=platform, status="FAIL")
-                result.parse = ProbeResult(False, kind="runner", error=f"{type(exc).__name__}: {exc}")
+                result.parse = ProbeResult(False, kind="runner", error=type(exc).__name__)
             results_by_platform[platform] = result
             print(f"[{result.status:7}] {platform:14} parse={probe_cell(result.parse)} video={probe_cell(result.video)} audio={probe_cell(result.audio)} fixture={result.fixture_source or '-'}")
 
@@ -694,7 +810,7 @@ def main() -> int:
 
     counts = {key: sum(1 for item in results if item.status == key) for key in ("PASS", "PARTIAL", "FAIL", "SKIP")}
     print("Summary:", counts)
-    if args.strict and counts["FAIL"]:
+    if args.strict and counts["PASS"] != len(platforms):
         return 1
     return 0
 

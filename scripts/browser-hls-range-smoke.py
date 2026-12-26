@@ -9,6 +9,7 @@ import tempfile
 from urllib.parse import urlsplit, parse_qs
 
 from playwright.async_api import async_playwright
+from qa_evidence import capture, capture_failure
 
 
 def ff(*args):
@@ -64,7 +65,7 @@ async def main(args):
                         if case != 'ignored': headers['Content-Range'] = f'bytes {start}-{start+n-1}/{2*n}'
                         if case != 'hidden': headers['Access-Control-Expose-Headers'] = 'Content-Range'
                         return await route.fulfill(status=200 if case=='ignored' else 206,body=body,headers=headers)
-                    if req.url.startswith(origin+'/') and (bits.path=='/zh' or bits.path.startswith(('/assets/','/ffmpeg-core/','/icons/','/fonts/'))):
+                    if req.url.startswith(origin+'/') and (bits.path in ('/zh', '/zh.rsc') or bits.path.startswith(('/assets/','/ffmpeg-core/','/icons/','/fonts/'))):
                         return await route.continue_()
                     calls.append(bits.path)
                     return await route.abort()
@@ -94,6 +95,13 @@ async def main(args):
                         assert not await page.get_by_text('100%',exact=True).count()
                     assert ranges==([] if case.startswith('malformed') else [f'bytes={n}-{2*n-1}']) and not errors, (calls,ranges,errors)
                     print(case, 'requests',len(ranges),'downloads',len(downloads),flush=True)
+                    if not args.demonstrate_baseline:
+                        proof={'requests':len(ranges),'downloads':len(downloads),'pageErrors':len(errors)}
+                        if case=='right': proof.update(bytes=len(result.read_bytes()),sha256=hashlib.sha256(result.read_bytes()).hexdigest(),firstFrameRgb=rgb,fullDecode=True)
+                        await capture(page,'hls-range',case,outcome='PASS' if case=='right' else 'EXPECTED_REJECTION',checks=proof)
+                except Exception as error:
+                    await capture_failure(page,'hls-range',case,error)
+                    raise
                 finally:
                     await context.close()
             await browser.close()

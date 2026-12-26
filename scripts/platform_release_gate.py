@@ -13,6 +13,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -52,6 +53,12 @@ def evaluate_report(payload: Any, platforms: Iterable[str] | None = None) -> lis
     problems: list[str] = []
     if not isinstance(payload, dict):
         return ["report root is not an object"]
+    smoke_module=_load_smoke_module()
+    if (payload.get("apiScope") != "configured-endpoint"
+        or smoke_module.endpoint_scope(str(payload.get("apiBase") or "")) != "configured-endpoint"):
+        problems.append("loopback/fixture or unverified endpoint cannot pass the live prefix gate")
+    if payload.get("scope") != "declared-media-prefix-only" or payload.get("completeFilesVerified") != 0:
+        problems.append("missing or invalid prefix-only report scope")
     rows = payload.get("results")
     if not isinstance(rows, list):
         return ["report does not contain a results array"]
@@ -76,8 +83,8 @@ def evaluate_report(payload: Any, platforms: Iterable[str] | None = None) -> lis
         problems.append("missing platform rows: " + ", ".join(missing))
     if extra:
         problems.append("unexpected platform rows: " + ", ".join(extra))
-    if len(seen) != EXPECTED_PLATFORM_COUNT:
-        problems.append(f"expected {EXPECTED_PLATFORM_COUNT} unique platform rows; got {len(seen)}")
+    if len(seen) != len(expected):
+        problems.append(f"expected {len(expected)} unique platform rows; got {len(seen)}")
 
     for platform in expected:
         row = seen.get(platform)
@@ -87,25 +94,32 @@ def evaluate_report(payload: Any, platforms: Iterable[str] | None = None) -> lis
         if status != "PASS":
             problems.append(f"{platform}: status={status or 'MISSING'}")
             continue
+        if row.get("evidence") != "PREFIX_ONLY" or row.get("complete_file_verified") is not False:
+            problems.append(f"{platform}: PASS lacks explicit prefix-only evidence scope")
+        detected=str(row.get("detected_platform") or "")
+        if smoke_module.normalize_name(detected) not in {
+            smoke_module.normalize_name(name) for name in (platform,*smoke_module.PLATFORM_ALIASES.get(platform,()))
+        }:
+            problems.append(f"{platform}: detected platform does not match requested platform")
         parse = row.get("parse")
         if not isinstance(parse, dict) or parse.get("ok") is not True:
             problems.append(f"{platform}: PASS row does not contain a successful production parse")
         fixture_url = str(row.get("fixture_url") or row.get("fixtureUrl") or "").strip()
-        if not fixture_url.startswith(("http://", "https://")):
+        if (not fixture_url.startswith(("http://", "https://")) or not re.fullmatch(r"[a-f0-9]{64}",str(row.get("fixture_url_sha256") or ""))):
             problems.append(f"{platform}: PASS row has no live HTTP(S) fixture")
 
         # Covers, subtitles and HTTP headers alone cannot validate primary
         # media. Require recognized media bytes and accepted HTTP status.
-        valid_kinds = {"iso-bmff", "webm", "ogg", "mpeg-ts", "audio", "hls"}
+        valid_kinds = {"iso-bmff", "webm", "ogg", "mpeg-ts", "audio"}
         def positive_primary(key: str) -> bool:
             probe = row.get(key)
             if not isinstance(probe, dict) or probe.get("ok") is not True:
                 return False
-            kind = str(probe.get("kind") or "")
+            kind = str(probe.get("leaf_kind") or probe.get("kind") or "")
             while kind.startswith("resolver→"):
                 kind = kind.removeprefix("resolver→")
             byte_count = probe.get("bytes_read")
-            return (kind in valid_kinds and not (key == "video" and kind == "audio")
+            return (kind in valid_kinds and not (key == "video" and (kind == "audio" or str(probe.get("content_type") or "").startswith("audio/")))
                     and probe.get("status") in (200, 206)
                     and type(byte_count) is int and byte_count > 0)
         declared = row.get("fixture_media")
@@ -160,7 +174,7 @@ def run_live_gate(
         for problem in problems:
             print(f"- {problem}", file=sys.stderr)
         return 1
-    print(f"33-platform media-prefix release gate PASSED ({EXPECTED_PLATFORM_COUNT}/{EXPECTED_PLATFORM_COUNT}).")
+    print(f"33-platform configured-API media-prefix gate PASSED ({EXPECTED_PLATFORM_COUNT}/{EXPECTED_PLATFORM_COUNT}).")
     return 0
 
 

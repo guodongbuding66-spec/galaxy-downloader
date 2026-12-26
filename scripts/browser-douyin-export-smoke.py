@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.async_api import async_playwright
+from qa_evidence import capture, capture_failure
 
 
 def run(*args):
@@ -144,7 +145,7 @@ async def smoke(args):
                             return await r.abort()
                         if (u.scheme, u.netloc) != (site.scheme, site.netloc):
                             return await r.abort()
-                        if u.path == '/zh' or u.path.startswith(('/assets/', '/ffmpeg-core/', '/icons/', '/fonts/')):
+                        if u.path in ('/zh', '/zh.rsc') or u.path.startswith(('/assets/', '/ffmpeg-core/', '/icons/', '/fonts/')):
                             return await r.continue_()
                         return await r.abort()
 
@@ -161,6 +162,7 @@ async def smoke(args):
                         assert await page.get_by_text('最佳可用', exact=True).count()
                         if not separate:
                             assert await page.get_by_text('保留视频原音轨', exact=True).count()
+                        proof = {}
                         bad_file = case in ['partial-206','partial-200','opaque-range','corrupt-200','error-document','retry-complete']
                         if bad_file:
                             await start.click()
@@ -189,6 +191,7 @@ async def smoke(args):
                             run('ffmpeg', '-nostdin', '-v', 'error', '-xerror', '-i', str(file), '-f', 'null', '-')
                             assert len(downloads) == 1 and not errors
                             print('Verified complete output', file.stat().st_size, hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
+                            proof={'bytes':file.stat().st_size,'sha256':hashlib.sha256(file.read_bytes()).hexdigest(),'fullDecode':True,'streams':info['streams']}
                             file.unlink()
                         resolvers = [x for x in calls if isinstance(x, tuple)]
                         assert not any(x[2] != [source] or x[3] != ['video'] for x in resolvers), calls
@@ -200,6 +203,10 @@ async def smoke(args):
                         else:
                             assert not resolvers, calls
                         print(json.dumps({'case': case, 'passed': True, 'calls': calls, 'downloads': len(downloads)}, ensure_ascii=False), flush=True)
+                        await capture(page,'video-export',case,outcome='PASS' if downloads else 'EXPECTED_REJECTION',checks={**proof,'downloads':len(downloads),'requestCount':len(calls),'pageErrors':len(errors)})
+                    except Exception as error:
+                        await capture_failure(page,'video-export',case,error)
+                        raise
                     finally:
                         await context.close()
             finally:

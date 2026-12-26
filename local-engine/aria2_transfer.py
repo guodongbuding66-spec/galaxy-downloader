@@ -74,6 +74,7 @@ class Aria2TransferSnapshot:
     destination: Path
     error: str = ""
     returncode: int | None = None
+    manual_resumes: int = 0
 
 
 @dataclass(frozen=True)
@@ -258,7 +259,10 @@ class Aria2TransferSession:
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[str] | None = None
         self._state = "queued"
+        # Budget measures failed-transfer attempts, not physical launches.
         self._attempt = 0
+        self._next_attempt = False
+        self._manual_resumes = 0
         self._progress = Aria2Progress()
         self._error = ""
         self._returncode: int | None = None
@@ -287,6 +291,7 @@ class Aria2TransferSession:
                 destination=self.options.destination,
                 error=self._error,
                 returncode=self._returncode,
+                manual_resumes=self._manual_resumes,
             )
 
     def _emit(self) -> None:
@@ -299,8 +304,22 @@ class Aria2TransferSession:
             except Exception:
                 pass
 
-    def _set_state(self, state: str, *, error: str | None = None, returncode: int | None = None) -> None:
+    def _set_state(self, state: str, *, error: str | None = None, returncode: int | None = None) -> str:
         with self._lock:
+            # Recheck control flags while publishing state; a cancel accepted
+            # between process exit and state publication must not be overwritten.
+            controlled = self._controlled_state_after_exit()
+            if controlled is not None:
+                state = controlled
+            if state == "retrying":
+                # The preceding attempt genuinely failed. If the user pauses
+                # during backoff, remember to admit the next attempt on resume.
+                self._next_attempt = True
+            if state == "completed" and self._progress.percent < 100:
+                self._progress = Aria2Progress(
+                    percent=100, speed=self._progress.speed,
+                    eta="", connections=self._progress.connections,
+                )
             self._state = state
             if error is not None:
                 self._error = error[:4000]
@@ -309,29 +328,38 @@ class Aria2TransferSession:
             if state in TERMINAL_STATES:
                 self._terminal_event.set()
         self._emit()
+        return state
+
+    def _launch_locked(self) -> None:
+        """Start the next worker before releasing the admission lock."""
+        self._stop_event.clear()
+        self._pause_event.clear()
+        self._terminal_event.clear()
+        self._error = ""
+        self._returncode = None
+        self._state = "queued"
+        self._thread = threading.Thread(target=self._run, name="GalaxyAria2Transfer", daemon=True)
+        self._thread.start()
 
     def start(self) -> "Aria2TransferSession":
         with self._lock:
-            if self._thread is not None and self._thread.is_alive():
+            # A terminal worker may still be unwinding its final notification,
+            # although its aria2 child has already exited.
+            if self._state == "completed":
                 return self
-            if self._state in TERMINAL_STATES:
-                if self._state == "completed":
-                    return self
-                self._terminal_event.clear()
-            self._stop_event.clear()
-            self._pause_event.clear()
-            self._error = ""
-            self._returncode = None
-            self._state = "queued"
-            self._thread = threading.Thread(target=self._run, name="GalaxyAria2Transfer", daemon=True)
-            thread = self._thread
+            if (self._thread is not None and self._thread.is_alive()
+                    and self._state not in TERMINAL_STATES and self._state != "paused"):
+                return self
+            if self._state == "paused":
+                self._manual_resumes += 1
+            elif self._state in TERMINAL_STATES:
+                self._reset_budget_locked()
+            self._launch_locked()
         self._emit()
-        thread.start()
         return self
 
-    def _terminate_process(self) -> None:
-        with self._lock:
-            process = self._process
+    @staticmethod
+    def _terminate_process(process: subprocess.Popen[str] | None) -> None:
         if process is None or process.poll() is not None:
             return
         try:
@@ -345,33 +373,38 @@ class Aria2TransferSession:
                 return False
             self._pause_event.set()
             self._state = "pausing"
+            process = self._process
         self._emit()
-        self._terminate_process()
+        # The listener can yield until after a resume has launched a new
+        # child. Terminate only the process owned by this pause request.
+        self._terminate_process(process)
         return True
 
     def resume(self) -> bool:
         with self._lock:
             if self._state != "paused":
                 return False
-            self._pause_event.clear()
-            self._stop_event.clear()
-            self._state = "queued"
-            self._error = ""
-            self._returncode = None
-            self._thread = threading.Thread(target=self._run, name="GalaxyAria2Transfer", daemon=True)
-            thread = self._thread
+            self._manual_resumes += 1
+            self._launch_locked()
         self._emit()
-        thread.start()
         return True
+
+    def _reset_budget_locked(self) -> None:
+        self._attempt = 0
+        self._next_attempt = False
+        self._manual_resumes = 0
+        self._progress = Aria2Progress()
 
     def retry(self) -> bool:
         with self._lock:
             if self._state != "failed":
                 return False
-            self._attempt = 0
-            self._progress = Aria2Progress()
-            self._terminal_event.clear()
-        return bool(self.start())
+            self._reset_budget_locked()
+            # Atomically admit exactly one replacement worker, even while the
+            # old worker is still returning from its failed-state listener.
+            self._launch_locked()
+        self._emit()
+        return True
 
     def cancel(self) -> bool:
         with self._lock:
@@ -387,9 +420,10 @@ class Aria2TransferSession:
             else:
                 self._state = "cancelling"
                 immediate = False
+            process = self._process
         self._emit()
         if not immediate:
-            self._terminate_process()
+            self._terminate_process(process)
         return True
 
     def wait(self, timeout: float | None = None) -> Aria2TransferSnapshot:
@@ -417,9 +451,12 @@ class Aria2TransferSession:
                 return
 
             with self._lock:
-                self._attempt += 1
+                if self._attempt == 0 or self._next_attempt:
+                    self._attempt += 1
+                    self._next_attempt = False
                 attempt = self._attempt
-            self._set_state("running", error="")
+            if self._set_state("running", error="") != "running":
+                return
             returncode, detail = self._run_once()
 
             controlled = self._controlled_state_after_exit()
@@ -427,14 +464,6 @@ class Aria2TransferSession:
                 self._set_state(controlled, returncode=returncode)
                 return
             if returncode == 0:
-                with self._lock:
-                    if self._progress.percent < 100:
-                        self._progress = Aria2Progress(
-                            percent=100,
-                            speed=self._progress.speed,
-                            eta="",
-                            connections=self._progress.connections,
-                        )
                 self._set_state("completed", returncode=0)
                 return
 
@@ -442,7 +471,8 @@ class Aria2TransferSession:
                 self._set_state("failed", error=detail or f"aria2c exited with {returncode}", returncode=returncode)
                 return
 
-            self._set_state("retrying", error=detail or f"aria2c exited with {returncode}", returncode=returncode)
+            if self._set_state("retrying", error=detail or f"aria2c exited with {returncode}", returncode=returncode) != "retrying":
+                return
             delay = min(30.0, self._retry_base_seconds * (2 ** max(0, attempt - 1)))
             deadline = time.monotonic() + delay
             while time.monotonic() < deadline:
@@ -453,6 +483,8 @@ class Aria2TransferSession:
                 time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
     def _run_once(self) -> tuple[int, str]:
+        if self._controlled_state_after_exit() is not None:
+            return -1, ""
         command = build_aria2_command(self.executable, self.options)
         try:
             process = self._popen_factory(
@@ -471,6 +503,10 @@ class Aria2TransferSession:
             return 127, str(exc)
         with self._lock:
             self._process = process
+        # A pause/cancel can land while Popen is publishing its child.
+        # Don't wait for a silent child to produce a line before stopping it.
+        if self._controlled_state_after_exit() is not None:
+            self._terminate_process(process)
         last_line = ""
         try:
             stream = process.stdout
@@ -485,7 +521,7 @@ class Aria2TransferSession:
                             self._progress = progress
                         self._emit()
                     if self._stop_event.is_set() or self._pause_event.is_set():
-                        self._terminate_process()
+                        self._terminate_process(process)
             try:
                 returncode = int(process.wait())
             except (OSError, ValueError):

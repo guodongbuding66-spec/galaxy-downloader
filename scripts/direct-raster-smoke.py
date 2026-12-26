@@ -29,7 +29,10 @@ FIXTURES = {
     ),
 }
 
-async def smoke(origin, chromium):
+async def smoke(origin, chromium, evidence_dir=None):
+    if evidence_dir:
+        evidence_dir.mkdir(parents=True,exist_ok=True)
+    evidence=[]
     async with async_playwright() as playwright:
         launch = {"args": ["--disable-dev-shm-usage"]}
         if chromium:
@@ -126,6 +129,15 @@ async def smoke(origin, chromium):
                     print(json.dumps({"type": mime, "bytes": len(body), "sha256": expected,
                                       "single": "exact", "zipMember": "exact",
                                       "oldEngineSubmissions": 0, "pageErrors": errors}), flush=True)
+                    if evidence_dir:
+                        name=f"raster-{extension}.png"
+                        await page.screenshot(path=evidence_dir/name,full_page=True,animations="disabled")
+                        evidence.append({"fixtureScope":"self-created; local app/route interception",
+                            "evidence":"COMPLETE_FILE_FIXTURE", "realUiDownload":True,
+                            "type":mime,"bytes":len(body),"sourceSha256":expected,
+                            "downloadSha256":hashlib.sha256(single_path.read_bytes()).hexdigest(),
+                            "zipMemberSha256":expected,"screenshot":name})
+                        (evidence_dir/"raster-evidence.json").write_text(json.dumps(evidence,indent=2),encoding="utf-8")
                 finally:
                     await context.close()
         finally:
@@ -135,8 +147,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", required=True)
     parser.add_argument("--chromium")
+    parser.add_argument("--evidence-dir", type=Path)
     args = parser.parse_args()
     u=urlsplit(args.origin)
     if u.scheme not in ("http","https") or u.hostname not in ("127.0.0.1","localhost","::1") or u.path not in ("","/") or u.query or u.fragment or u.username or u.password:
         parser.error("Only a local loopback production build is permitted")
-    asyncio.run(smoke(args.origin.rstrip("/"),args.chromium))
+    asyncio.run(smoke(args.origin.rstrip("/"),args.chromium,args.evidence_dir))

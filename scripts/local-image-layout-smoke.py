@@ -13,6 +13,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.async_api import async_playwright, expect
+from qa_evidence import capture, capture_failure
 
 RGBA0=(0,0,0,0)
 RED=(255,0,0,255)
@@ -125,7 +126,9 @@ async def run(origin,chromium):
             await page.goto(origin+'/'+locale+'/image-converter',wait_until='domcontentloaded')
             await expect(page.locator('input[type=file]')).to_be_enabled()
             return context,page,uploads,errors,disallowed
+        download_index=0
         async def save(page,name,keyboard=False):
+            nonlocal download_index
             link=page.locator('main a[download="'+name+'"]')
             await expect(link).to_be_visible()
             await expect(link).to_have_attribute('aria-disabled','false')
@@ -139,6 +142,8 @@ async def run(origin,chromium):
             assert f.suggested_filename==name,(name,f.suggested_filename)
             body=Path(await f.path()).read_bytes()
             assert len(body)==expected['length'] and hashlib.sha256(body).hexdigest()==expected['sha']
+            download_index+=1
+            await capture(page,'image-layout-downloads',f'download-{download_index:02d}',checks={'actualDownload':True,'filename':name,'bytes':len(body),'sha256':hashlib.sha256(body).hexdigest(),'keyboard':keyboard,'matchesBrowserBlob':True})
             return body
         async def actual_pixels(page,body,mime):
             return await page.evaluate("""async ([b64,mime])=>{
@@ -287,6 +292,10 @@ async def run(origin,chromium):
                 assert not uploads and not errors and not disallowed,(uploads,errors,disallowed)
                 assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 print(json.dumps({'desktopDownloads':count,'queueOrder':'keyboard arrows/buttons, remove, rejected drop preserves queue and output, valid edit revokes','exactPixels':'contain PNG/BMP, white JPEG, transparent WebP, center crops and opt-in enlargement','limits':True,'cancelRetry':True,'externalFixtureRequests':len(disallowed),'pageErrors':errors},ensure_ascii=False),flush=True)
+                await capture(page,'image-layout','desktop-downloads',checks={'desktopDownloads':count,'actualPixelChecks':True,'cancelRetry':True,'uploads':len(uploads),'pageErrors':len(errors)})
+            except Exception as error:
+                await capture_failure(page,'image-layout','desktop-downloads',error)
+                raise
             finally:await context.close()
             for locale,labels in LABELS.items():
                 context,page,uploads,errors,disallowed=await context_for(locale,320)
@@ -307,6 +316,10 @@ async def run(origin,chromium):
                     assert read_png(saved)==centered(TINY,8,7)
                     assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth') and not uploads and not errors and not disallowed
                     print(json.dumps({'locale':locale,'width':320,'pixelSha256':hashlib.sha256(saved).hexdigest(),'actualDownload':True,'pageErrors':errors,'uploads':len(uploads)},ensure_ascii=False),flush=True)
+                    await capture(page,'image-layout',locale+'-320',checks={'actualDownload':True,'pixelSha256':hashlib.sha256(saved).hexdigest(),'uploads':len(uploads),'pageErrors':len(errors)})
+                except Exception as error:
+                    await capture_failure(page,'image-layout',locale+'-320',error)
+                    raise
                 finally:await context.close()
         finally:await browser.close()
 

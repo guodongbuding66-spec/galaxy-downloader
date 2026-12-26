@@ -851,6 +851,7 @@
         "title": "解析結果",
         "downloadVideo": "動画をダウンロード",
         "directFileFullOnly": "この元ファイルは全体のダウンロードのみ対応し、プレビューや再開には対応していません。",
+        "separateTrackPreviewNotice": "映像と音声は別々のトラックです。音声プレビューでは音声のみ再生し、最終ファイルを結合すると映像と音声を一緒に再生できます。",
         "browserDownloadVideo": "ブラウザ HLS ダウンロード",
         "mergeDownloadVideo": "完全な動画をダウンロード",
         "mergeDownloadVideoHint": "ダウンロード前に音声と動画を結合します。",

@@ -83,3 +83,30 @@ a cover or subtitle alone cannot satisfy the primary media gate. The
 33-platform gate demands an identified primary media prefix for every
 platform, not a complete decode or download. The earlier complete-file
 sample evidence above remains separately scoped.
+
+### Report contract (R12)
+
+The automated 33-platform report is a **prefix-only** check of the configured
+parser API, distinct from the website directory (which also includes image
+catalogs, document sources, and extractor entries). `scope` is explicitly
+`declared-media-prefix-only`, and `completeFilesVerified` is always zero. `apiScope` separates controlled
+loopback fixtures from configured external endpoints; the live prefix gate
+rejects loopback/fixture reports, and a configured endpoint is not a build attestation.
+Rows separately identify `NOT_TESTED`, `SOURCE_REFUSED`, `METADATA_ONLY`,
+`PREFIX_PARTIAL`, `PREFIX_ONLY`, and `FAILED`. Even a `PASS` only means
+a matching platform and recognized declared primary-media prefix; it does not
+establish video/audio track presence, full stream integrity, or download
+completion. HTTP 206 requires a valid range beginning at byte zero and
+matching the received bytes. An incomplete/protected HLS playlist cannot
+authorize a child probe. Recorded media bytes are leaf-prefix bytes, not
+manifest lengths. Operator fixture reports identify the source by origin
+and a SHA-256 digest of the reviewed URL (not a published signed URL).
+
+To collect independent real Chromium *fixture* evidence against a loopback
+production build, use the optional `--evidence-dir` argument on
+`scripts/direct-raster-smoke.py` and `scripts/browser-finished-file-smoke.py`.
+The former tests exact single-file and ZIP-member hashes. The latter
+generates silent color and digital silence, then verifies the actual
+downloaded MP4 by FFprobe and full FFmpeg decoding. Evidence includes
+output sizes, hashes and screenshots, not claims of third-party platform
+downloads. Save the served `/build-info.json` beside the reports.
