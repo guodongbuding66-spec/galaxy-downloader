@@ -7,7 +7,7 @@
 
   const pageMeta = {
     dashboard: ['快速下载', '粘贴媒体链接，选择质量与登录状态，然后交给本地引擎处理。'],
-    downloads: ['下载队列', '集中查看进度、速度、失败任务和批量控制。'],
+    downloads: ['下载队列', '查看当前任务、真实进度与批量控制。'],
     library: ['媒体库', '检索已完成的本地媒体，并同步文件可用状态。'],
     transcript: ['字幕与转写', '搜索、整理并导出已索引的字幕与转写内容。'],
     ai: ['AI 工具', '管理本地 AI 任务、Provider 与提示词。'],
@@ -236,15 +236,20 @@
     }
 
     const plugin = nav.querySelector('[data-plugin-view="plugins"]');
-    if (plugin) {
+    if (plugin && !plugin.dataset.gleOrganized) {
+      plugin.dataset.gleOrganized = "true";
       plugin.innerHTML = `<svg aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M9 3h6v4h4v6h-4v4H9v-4H5V7h4V3Z"/><path d="M9 7h6v6H9z"/></svg><span class="nav-text">插件</span>`;
-      nav.appendChild(plugin);
     }
     const settings = nav.querySelector('[data-settings-view="settings"]');
-    if (settings) {
+    if (settings && !settings.dataset.gleOrganized) {
+      settings.dataset.gleOrganized = "true";
       settings.innerHTML = `<svg aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.6v-.1A1.7 1.7 0 0 0 8.2 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 3.8 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H2V9.6h.1A1.7 1.7 0 0 0 3.8 8.2a1.7 1.7 0 0 0-.34-1.88L3.4 6.26l2.83-2.83.06.06A1.7 1.7 0 0 0 8.2 3.8a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V2h4v.1A1.7 1.7 0 0 0 15 3.8a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 8.2a1.7 1.7 0 0 0 .6 1 1.7 1.7 0 0 0 1.1.4h.1v4h-.1A1.7 1.7 0 0 0 19.4 15Z"/></svg><span class="nav-text">设置</span>`;
-      nav.appendChild(settings);
     }
+    // Move the system group only when its order actually changes. Re-appending
+    // existing nodes inside the child-list observer otherwise starves the UI.
+    const group = [systemLabel, plugin, settings].filter(Boolean);
+    const tail = Array.from(nav.children).slice(-group.length);
+    if (group.some((node, index) => tail[index] !== node)) nav.append(...group);
   }
 
   function dynamicPageMeta() {
@@ -367,34 +372,6 @@
     return String(value).replace(/[&<>'"]/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[ch]));
   }
 
-  function installDownloadFilter() {
-    const body = $('downloadsBody');
-    const search = $('downloadFilterSearch');
-    const status = $('downloadFilterStatus');
-    const meta = $('downloadFilterMeta');
-    if (!body || !search || !status) return;
-
-    const apply = () => {
-      const q = search.value.trim().toLowerCase();
-      const s = status.value;
-      const rows = Array.from(body.querySelectorAll('tr'));
-      let visible = 0;
-      for (const row of rows) {
-        if (row.querySelector('.empty')) { row.hidden = false; continue; }
-        const state = row.querySelector('.state')?.dataset.state || '';
-        const text = row.textContent.toLowerCase();
-        const show = (!q || text.includes(q)) && (!s || state === s);
-        row.hidden = !show;
-        if (show) visible += 1;
-      }
-      if (meta) meta.textContent = q || s ? `显示 ${visible} 项` : `${rows.filter((r) => !r.querySelector('.empty')).length} 项`;
-    };
-    search.addEventListener('input', apply);
-    status.addEventListener('change', apply);
-    new MutationObserver(apply).observe(body, { childList: true, subtree: true });
-    apply();
-  }
-
   function translateResidualEnglish() {
     const replacements = [
       ['#aiProviderReady', (el) => { if (/ready/i.test(el.textContent)) el.textContent = el.textContent.replace(/ready/ig, '可用'); }],
@@ -420,7 +397,6 @@
     }
     ['quickVideoQuality','quickBrowser','quickIncludeAudio','quickSubtitle','quickCover'].forEach((id) => $(id)?.addEventListener('change', () => updatePlan()));
     $('quickSourceGallery')?.addEventListener('click', () => $('quickOpenGallery')?.click());
-    installDownloadFilter();
     translateResidualEnglish();
     updateSourceInsight();
     updatePlan();
@@ -543,6 +519,12 @@
   };
 
   const PRESETS = [
+    {
+      id: 'workbench-light', name: 'Workbench Light', subtitle: '工作台 · 浅灰', category: 'neutral', base: 'titanium',
+      accent: '#2455B5', canvas: '#EEF1F4', surface: '#FCFDFE', text: '#182331', brand: '#2455B5',
+      radius: 8, density: 'compact', surfaceOpacity: 1, blur: 0, fontScale: 1, sidebarWidth: 214,
+      fontFamily: 'system', background: { type: 'none', value: '', opacity: 0, blur: 0, zoom: 100, position: 'center' }
+    },
     {
       id: 'studio-graphite', name: 'Workbench', subtitle: '工作台 · 石墨', category: 'neutral', base: 'obsidian',
       accent: '#6F8FFF', canvas: '#121315', surface: '#161719', text: '#F1F2F4', brand: '#A7ACB5',
@@ -670,7 +652,9 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) return normalizeState(JSON.parse(raw));
       const legacy = localStorage.getItem(LEGACY_THEME_KEY);
-      const preset = PRESETS.find(p => p.base === legacy) || PRESETS[0];
+      // Preserve a previously-selected legacy dark theme; new profiles start
+      // with the approved, quiet light workbench.
+      const preset = legacy ? PRESETS.find(p => p.base === legacy && p.id!=='workbench-light') || PRESETS[0] : PRESETS[0];
       return normalizeState(preset);
     } catch { return normalizeState(DEFAULT_STATE); }
   }
@@ -695,13 +679,16 @@
     root.dataset.gleSkin = state.id || 'custom';
     root.dataset.gleDensity = state.density;
     root.dataset.gleFont = state.fontFamily;
+    const lightSurface = luminance(state.surface) > 0.5;
+    root.dataset.gleTone = lightSurface ? 'light' : 'dark';
+    root.style.colorScheme = lightSurface ? 'light' : 'dark';
 
     const border = mixHex(state.surface, state.text, 0.12);
     const borderStrong = mixHex(state.surface, state.text, 0.22);
     const surface2 = mixHex(state.surface, state.text, 0.035);
     const surface3 = mixHex(state.surface, state.text, 0.07);
     const field = mixHex(state.canvas, state.surface, 0.48);
-    const accentInk = luminance(state.accent) > 0.43 ? '#101413' : '#F3F5F4';
+    const accentInk = contrast(state.accent, '#101413') > contrast(state.accent, '#FFFFFF') ? '#101413' : '#FFFFFF';
     const text2 = mixHex(state.text, state.surface, 0.22);
     const text3 = mixHex(state.text, state.surface, 0.43);
     const muted = mixHex(state.text, state.surface, 0.58);
@@ -1137,9 +1124,9 @@
     return main.toUpperCase();
   }
   function qualityLabel(f) {
-    if (f.kind === 'audio') return 'Audio';
+    if (f.kind === 'audio') return '音频';
     if (f.kind === 'image') return '原图';
-    const h=Number(f.height)||0; if(h>=2160)return '4K'; if(h>=1440)return '2K'; if(h>=1080)return '1080p'; if(h>=720)return '720p'; if(h>=480)return '480p'; return h?`${h}p`:'Video';
+    const h=Number(f.height)||0; if(h>=2160)return '4K'; if(h>=1440)return '2K'; if(h>=1080)return '1080p'; if(h>=720)return '720p'; if(h>=480)return '480p'; return h?`${h}p`:'视频';
   }
   function qualityPreset(f) {
     const h=Number(f.height)||0; if(h>=2160)return '2160'; if(h>=1440)return '1440'; if(h>=1080)return '1080'; if(h>=720)return '720'; return 'best';
@@ -1151,7 +1138,7 @@
       const kind=String(f.kind||f.media_type||'').toLowerCase()==='image'||vcodec==='image'?'image':((vcodec==='none' && acodec!=='none')?'audio':'video');
       const size=Number(f.filesize)||Number(f.filesize_approx)||0;
       const hdr=String(f.dynamic_range||f.hdr||'').toUpperCase();
-      return {...f,_key:String(f.format_id||f.id||i),kind,width,height,fps,vcodec,acodec,size,hdr};
+      return {...f,_key:String(f.format_id||f.id||i),kind,width,height,fps,vcodec,acodec,size,hdr,estimatedSize:!Number(f.filesize)&&Number(f.filesize_approx)>0};
     }).filter((f)=>['audio','video','image'].includes(f.kind)&&(f.kind==='audio'||f.height||f.width));
     const seen=new Set();
     return list.sort((a,b)=>{
@@ -1181,20 +1168,26 @@
     if(filter==='1080') return list.filter(f=>f.kind==='video'&&f.height>=1080&&f.height<1440);
     return list;
   }
+  function displayedSize(f) {return (f.estimatedSize?'约 ':'')+formatBytes(f.size);}
+  function syncFormatSelection(){
+    for(const row of $('previewFormatList').querySelectorAll('[data-preview-format]')){
+      const active=selected?._key===row.dataset.previewFormat;row.classList.toggle('is-selected',active);row.setAttribute('aria-pressed',String(active));
+    }
+  }
   function renderFormats() {
     const list=filteredFormats(); const host=$('previewFormatList'); if(!host)return;
     $('previewFormatCount').textContent=`${list.length} 个可选项`;
-    document.querySelectorAll('[data-preview-filter]').forEach((b)=>b.classList.toggle('is-active',b.dataset.previewFilter===filter));
+    document.querySelectorAll('[data-preview-filter]').forEach(b=>{const active=b.dataset.previewFilter===filter;b.classList.toggle('is-active',active);b.setAttribute('aria-pressed',String(active));});
     if(!list.length){host.innerHTML='<div class="preview-format-empty">当前筛选条件下没有可用格式。</div>';return;}
     host.innerHTML=list.map((f)=>{
       const selectedClass=(selected && selected._key===f._key) ? ' is-selected' : '';
       const detail=f.kind==='audio'?`${Math.round(f.abr||f.tbr||0)||'—'} kbps`:`${f.width||'—'}×${f.height||'—'}`;
       const fps=f.kind!=='video'?'—':(f.fps?`${Math.round(f.fps)} fps`:'—');
-      const hdr=f.kind==='image'?'—':(f.hdr&&f.hdr!=='SDR'?esc(f.hdr):'SDR');
+      const hdr=f.kind!=='video'?'—':(f.hdr||'未知');
       return `<button type="button" class="preview-format-row${selectedClass}" data-preview-format="${esc(f._key)}" aria-pressed="${selectedClass?'true':'false'}">
         <span class="preview-radio" aria-hidden="true"></span><span class="preview-quality"><strong>${esc(qualityLabel(f))}</strong><small>${esc(detail)}</small></span>
         <span class="preview-codec"><strong>${esc(f.kind==='image'?codecLabel(f):`${codecLabel(f)} · ${(f.ext||'').toUpperCase()}`)}</strong><small>${f.kind==='image'?'图片资源':(f.kind==='audio'?'音频流':(f.acodec&&f.acodec!=='none'?'含音频':'视频流'))}</small></span>
-        <span class="preview-cell preview-fps">${esc(fps)}</span><span class="preview-cell${hdr!=='SDR'?' is-hdr':''}">${esc(hdr)}</span><span class="preview-cell preview-size">${esc(formatBytes(f.size))}</span>
+        <span class="preview-cell preview-fps">${esc(fps)}</span><span class="preview-cell preview-hdr${hdr!=='SDR'&&hdr!=='未知'&&hdr!=='—'?' is-hdr':''}">${esc(hdr)}</span><span class="preview-cell preview-size">${esc(displayedSize(f))}</span>
       </button>`;
     }).join('');
   }
@@ -1202,7 +1195,7 @@
     const target=$('previewSelectionCopy'); if(!target)return;
     if(!selected){target.innerHTML='选择一个清晰度后，可同步到下方下载设置。'; $('previewApplyButton').disabled=true; return;}
     const desc=selected.kind==='image'?`原图 · ${selected.width||'—'}×${selected.height||'—'}`:(selected.kind==='audio'?'音频':`${qualityLabel(selected)} · ${selected.height||'—'}p${selected.fps?` · ${Math.round(selected.fps)}fps`:''}`);
-    target.innerHTML=`已选择 <strong>${esc(desc)}</strong> · ${esc(codecLabel(selected))} · ${esc(formatBytes(selected.size))}`;
+    target.innerHTML=`已选择 <strong>${esc(desc)}</strong> · ${esc(codecLabel(selected))} · ${esc(displayedSize(selected))}`;
     $('previewApplyButton').disabled=selected.kind!=='video';
   }
   function render(data) {
@@ -1215,11 +1208,11 @@
     const mediaType=String(data.media_type||'').toLowerCase(); const maxVideo=formats.find(f=>f.kind==='video'); const maxImage=formats.find(f=>f.kind==='image'); const bestH=Number(data.height)||maxVideo?.height||maxImage?.height||0; const bestW=Number(data.width)||maxImage?.width||0; const bestFps=Number(data.fps)||maxVideo?.fps||0;
     $('previewBest').textContent=mediaType==='image'||maxImage&&!maxVideo?`${bestW||'—'}×${bestH||'—'}`:(bestH?`${bestH}p${bestFps?` · ${Math.round(bestFps)}fps`:''}`:'格式已解析');
     const imageCount=formats.filter(f=>f.kind==='image').length, videoCount=formats.filter(f=>f.kind==='video').length;
-    $('previewFormatSummary').textContent=imageCount||videoCount;
-    $('previewFormatSummaryLabel').textContent=imageCount&&!videoCount?'个图片资源':'个视频格式';
+    $('previewFormatSummary').textContent=formats.length;
+    $('previewFormatSummaryLabel').textContent=imageCount&&!videoCount?'个图片格式':'个格式';
     const imageOnly=imageCount>0&&videoCount===0;
-    if($('previewMetaNote')) $('previewMetaNote').textContent=imageOnly?'已读取直接图片的真实像素尺寸；商品页包含多张图片时，建议使用“原图 / 图集”批量抓取。':'选择下方清晰度只会同步“质量档位”；最终封装与音视频合并仍由本地 yt-dlp + FFmpeg 完成。';
-    if($('previewAccuracyNote')) $('previewAccuracyNote').innerHTML=imageOnly?'<strong>说明：</strong>图片资源不会映射为视频质量；直接图片可按当前链接下载，多图商品页建议使用“原图 / 图集”。':'<strong>说明：</strong>V1.5 不伪造“精确格式下载”。现有 Galaxy 协议仍按质量档位工作，因此格式预览用于决策，应用后映射到 4K / 2K / 1080p / 720p / 最高质量。';
+    if($('previewMetaNote')) $('previewMetaNote').textContent=imageOnly?'已读取直接图片的真实像素尺寸；商品页包含多张图片时，建议使用“原图 / 图集”批量抓取。':'大小为单个源格式的预计值；合并后的总大小可能不同。';
+    if($('previewAccuracyNote')) $('previewAccuracyNote').innerHTML=imageOnly?'<strong>说明：</strong>图片资源不会映射为视频质量；直接图片可按当前链接下载，多图商品页建议使用“原图 / 图集”。':'<strong>说明：</strong>此处只同步质量档位，不锁定编码、帧率或音轨；引擎将选择符合档位的可用格式。';
     filter='recommended'; renderFormats(); updateSelection(); showState('previewResult');
   }
   async function helperHealth() {
@@ -1278,7 +1271,7 @@
   function boot() {
     $('quickInspectButton')?.addEventListener('click',inspect);
     $('quickSourceUrl')?.addEventListener('input',clearForUrlChange);
-    $('previewFormatList')?.addEventListener('click',(event)=>{const row=event.target.closest('[data-preview-format]');if(!row||!current)return;selected=current.formats.find(f=>f._key===row.dataset.previewFormat)||null;renderFormats();updateSelection();});
+    $('previewFormatList')?.addEventListener('click',(event)=>{const row=event.target.closest('[data-preview-format]');if(!row||!current)return;selected=current.formats.find(f=>f._key===row.dataset.previewFormat)||null;syncFormatSelection();updateSelection();});
     document.querySelectorAll('[data-preview-filter]').forEach((b)=>b.addEventListener('click',()=>{filter=b.dataset.previewFilter;renderFormats();}));
     $('previewApplyButton')?.addEventListener('click',applySelected);
     $('previewDownloadButton')?.addEventListener('click',()=>{$('quickDownloadButton')?.click();});

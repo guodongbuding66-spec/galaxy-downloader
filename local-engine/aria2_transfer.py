@@ -34,6 +34,8 @@ from aria2_output_guard import (
     Aria2OutputGuard, Aria2TransferError,
     directory_identity as _directory_identity, safe_output_basename,
 )
+from direct_http_stream import SingleHttpResponseTransfer
+from verified_http_ranges import RangeCheckpoint, VerifiedETagTransfer
 
 ARIA2_PROGRESS_RE = re.compile(
     r"\((?P<percent>\d+)%\).*?DL:(?P<speed>[^\s\]]+)",
@@ -64,6 +66,7 @@ class Aria2TransferOptions:
     headers: tuple[str, ...] = ()
     seed_time_minutes: int = 0
     max_attempts: int = 3
+    enable_strong_etag: bool = True
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,45 @@ class Aria2TransferSnapshot:
     returncode: int | None = None
     manual_resumes: int = 0
     checkpoint_directory: Path | None = None
+    direct_without_sha: bool = False
+    restart_required: bool = False
+    publication_pending: bool = False
+    strong_etag_verified: bool = False
+    verified_range_bytes: int = 0
+    verified_range_total: int = 0
+    restarts_without_sha: int = 0
+    retained_checkpoint_directories: tuple[Path, ...] = ()
+
+
+def direct_integrity_note(snapshot: Aria2TransferSnapshot) -> str:
+    """Shared live UI wording; never turn retained bytes into resume claims."""
+    if not snapshot.direct_without_sha:
+        return ""
+    if snapshot.state == "cancelled":
+        return "已取消；旧暂存不会自动用于续传。"
+    if snapshot.publication_pending and snapshot.state in {"paused", "failed", "queued"}:
+        return "完整响应已暂存；核验通过并处理目标冲突后，重试发布无需联网。"
+    if snapshot.strong_etag_verified:
+        if snapshot.state == "completed":
+            return "强 ETag 同版本区间下载完成；已核验全部区间及本地字节，非可信文件 SHA-256 摘要保证。"
+        if snapshot.state in {"paused","failed","retrying","queued"}:
+            return f"已核验 {snapshot.verified_range_bytes:,}/{snapshot.verified_range_total:,} 字节；继续须重新核验本地字节和服务端强 ETag。"
+        if snapshot.verified_range_total and snapshot.verified_range_bytes==snapshot.verified_range_total:
+            return "全部区间已到齐，正在复核本地字节并安全发布；尚未完成。"
+        return f"强 ETag 同版本核验区间：{snapshot.verified_range_bytes:,}/{snapshot.verified_range_total:,} 字节。"
+    if snapshot.restart_required and snapshot.state in {"paused", "failed", "retrying", "queued"}:
+        return "未提供 SHA-256；继续或重试将从零重新下载，旧暂存保留，不拼接不同版本。"
+    if snapshot.restarts_without_sha:
+        if snapshot.state == "completed":
+            return f"已从零重新下载 {snapshot.restarts_without_sha} 次；旧暂存未自动删除。"
+        if snapshot.state in {"running", "queued", "retrying", "pausing"}:
+            return f"正在从零重新下载（第 {snapshot.restarts_without_sha} 次）；旧暂存保留。"
+        return f"已尝试从零重新下载 {snapshot.restarts_without_sha} 次，任务尚未完成；旧暂存保留。"
+    if snapshot.state == "completed":
+        return "本机 HTTP 单响应下载完成；未提供 SHA-256，未执行文件摘要比对。"
+    if snapshot.state == "failed":
+        return "本机 HTTP 单响应未完成；未发布成品。"
+    return "未提供 SHA-256，使用本机 HTTP 单响应下载；部分文件不作断点拼接。"
 
 
 @dataclass(frozen=True)
@@ -201,6 +243,7 @@ def normalize_options(options: Aria2TransferOptions) -> Aria2TransferOptions:
         headers=_safe_headers(options.headers),
         seed_time_minutes=seed_time,
         max_attempts=max_attempts,
+        enable_strong_etag=bool(options.enable_strong_etag),
     )
 
 
@@ -223,14 +266,18 @@ def build_aria2_command(executable: Path, options: Aria2TransferOptions) -> list
 
 
 def _command_from_options(executable: Path, opts: Aria2TransferOptions, *, continuing: bool = False) -> list[str]:
+    torrent = _is_torrent_source(opts.source)
+    if not torrent and not opts.sha256:
+        raise Aria2TransferError("无 SHA-256 的直接下载必须使用受保护的单一完整 HTTP 响应任务。")
+    connections = opts.connections
     command = [
         str(executable),
         "--dir",
         str(opts.destination),
         "-x",
-        str(opts.connections),
+        str(connections),
         "-s",
-        str(opts.connections),
+        str(connections),
         "-k",
         "1M",
         f"--continue={'true' if continuing else 'false'}",
@@ -241,7 +288,7 @@ def _command_from_options(executable: Path, opts: Aria2TransferOptions, *, conti
         "--download-result=hide",
         "--file-allocation=none",
     ]
-    if _is_torrent_source(opts.source):
+    if torrent:
         command.extend(("--bt-seed-unverified=false", "--check-integrity=true", f"--seed-time={opts.seed_time_minutes}"))
     else:
         # A direct URL must not silently turn into a torrent or metalink
@@ -266,10 +313,11 @@ def _creation_flags() -> int:
 class Aria2TransferSession:
     """One controllable aria2 transfer with bounded retry and resumable pause.
 
-    Pause intentionally terminates the current aria2 process while leaving its
-    partial file / ``.aria2`` control file in a private per-session output
-    directory. Resume is permitted only for its verified checkpoint, not any
-    pre-existing output in the user's download folder.
+    Pause terminates the current transport and preserves private partial data.
+    A direct partial may resume only with a trusted expected SHA-256 or a
+    strictly bound strong HTTP ETag and rehashed completed ranges. Otherwise
+    continue/retry starts a fresh single response, retaining the prior partial.
+    Torrent pieces remain on aria2's separate integrity-checked path.
     """
 
     def __init__(
@@ -288,6 +336,9 @@ class Aria2TransferSession:
             self.options.destination, self._output_directory_id,
             self.options.file_name, direct=not _is_torrent_source(self.options.source),
         )
+        self._direct_without_sha = self._output_guard.direct and not self.options.sha256
+        self._range_checkpoint: RangeCheckpoint | None = None
+        self._range_disabled = not self.options.enable_strong_etag
         self._listener = on_update
         self._terminal_listener: Callable[[Aria2TransferSnapshot], None] | None = None
         self._popen_factory = popen_factory or subprocess.Popen
@@ -297,7 +348,7 @@ class Aria2TransferSession:
         self._pause_event = threading.Event()
         self._terminal_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._process: subprocess.Popen[str] | None = None
+        self._process: subprocess.Popen[str] | SingleHttpResponseTransfer | None = None
         self._state = "queued"
         # Budget measures failed-transfer attempts, not physical launches.
         self._attempt = 0
@@ -358,8 +409,15 @@ class Aria2TransferSession:
                 return self._output_guard.recovery_directory()
             return None
 
+    def _current_range_checkpoint(self) -> RangeCheckpoint | None:
+        if isinstance(self._process, VerifiedETagTransfer):
+            return self._process.checkpoint
+        return self._range_checkpoint
+
     def snapshot(self) -> Aria2TransferSnapshot:
         with self._lock:
+            checkpoint=self._current_range_checkpoint()
+            strong=checkpoint is not None and checkpoint.valid
             return Aria2TransferSnapshot(
                 state=self._state,
                 attempt=self._attempt,
@@ -372,6 +430,15 @@ class Aria2TransferSession:
                 returncode=self._returncode,
                 manual_resumes=self._manual_resumes,
                 checkpoint_directory=self._output_guard.stage if self._state != "completed" else None,
+                direct_without_sha=self._direct_without_sha,
+                restart_required=(self._direct_without_sha and not strong and bool(self._output_guard.manifest)
+                                  and not self._output_guard.ready),
+                publication_pending=self._output_guard.ready and self._state != "completed",
+                strong_etag_verified=strong,
+                verified_range_bytes=checkpoint.verified_bytes if strong else 0,
+                verified_range_total=checkpoint.total if strong else 0,
+                restarts_without_sha=self._output_guard.restarts_without_sha,
+                retained_checkpoint_directories=self._output_guard.retained_checkpoint_directories(),
             )
 
     def _emit(self) -> None:
@@ -427,6 +494,12 @@ class Aria2TransferSession:
         self._terminal_event.clear()
         self._error = ""
         self._returncode = None
+        checkpoint=self._range_checkpoint
+        if self._direct_without_sha and self._output_guard.manifest and not self._output_guard.ready:
+            if checkpoint and checkpoint.valid:
+                self._progress=Aria2Progress(min(99,int(100*checkpoint.verified_bytes/checkpoint.total)))
+            else:
+                self._progress = Aria2Progress()  # No verified version to resume.
         self._state = "queued"
         self._thread = threading.Thread(target=self._run, name="GalaxyAria2Transfer", daemon=True)
         self._thread.start()
@@ -449,7 +522,7 @@ class Aria2TransferSession:
         return self
 
     @staticmethod
-    def _terminate_process(process: subprocess.Popen[str] | None) -> None:
+    def _terminate_process(process: subprocess.Popen[str] | SingleHttpResponseTransfer | None) -> None:
         if process is None or process.poll() is not None:
             return
         try:
@@ -581,19 +654,75 @@ class Aria2TransferSession:
                     return
                 time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
+    def _run_single_response(self, stage: Path, file_name: str) -> tuple[int, str]:
+        def progress(percent: int, speed: str, eta: str) -> None:
+            with self._lock:
+                connections=transfer.range_active_connections if transfer.checkpoint else 1
+                self._progress = Aria2Progress(percent, speed, eta, connections)
+            self._emit()
+
+        transfer = VerifiedETagTransfer(self.options.source, stage, file_name,
+                                       self.options.headers, progress,
+                                       connections=self.options.connections,
+                                       checkpoint=self._range_checkpoint,
+                                       enable_ranges=not self._range_disabled)
+        with self._lock:
+            self._process = transfer
+        if self._controlled_state_after_exit() is not None:
+            transfer.terminate()
+        try:
+            try:
+                code, detail = transfer.run()
+            except Aria2TransferError:
+                self._output_guard.child_exited(2)
+                raise
+            self._output_guard.child_exited(code)
+            checkpoint=transfer.checkpoint
+            if code==0 and checkpoint is not None:
+                # Worker hashes and coverage were verified before returning;
+                # require the exact file stamp captured by that verification
+                # to be the artifact captured for no-replace publication.
+                if (not checkpoint.valid or checkpoint.final_stamp is None or
+                        self._output_guard.manifest!=((checkpoint.name,checkpoint.final_stamp),)):
+                    checkpoint.valid=False
+                    self._output_guard.ready=False
+                    raise Aria2TransferError("已核验分段文件在发布前变化，停止发布。")
+            return code, detail
+        finally:
+            with self._lock:
+                self._range_checkpoint=transfer.checkpoint
+                if self._process is transfer:
+                    self._process = None
+
     def _run_once(self) -> tuple[int, str]:
         if self._controlled_state_after_exit() is not None:
             return -1, ""
         current_dir_id = _directory_identity(self.options.destination)
         if self._output_directory_id is not None and current_dir_id != self._output_directory_id:
             raise Aria2TransferError("下载目录已更换。请恢复原目录后重试，或在新目录中新建任务。")
-        stage, file_name, continuing = self._output_guard.prepare()
+        prior_restarts = self._output_guard.restarts_without_sha
+        if self._range_checkpoint is not None and not self._range_checkpoint.valid:
+            # A protocol/version mismatch must not silently try another
+            # validator. Only the user's explicit subsequent restart uses
+            # the R19 single-response path in a fresh independent stage.
+            self._range_checkpoint=None
+            self._range_disabled=True
+        native=self._range_checkpoint
+        stage, file_name, continuing = self._output_guard.prepare(
+            allow_direct_resume=not self._direct_without_sha or native is not None,
+            native_checkpoint_name=native.name if native is not None else None)
+        if self._output_guard.restarts_without_sha != prior_restarts:
+            with self._lock:
+                self._progress = Aria2Progress()
+            self._emit()
         if self._controlled_state_after_exit() is not None:
             return -1, ""
         if self._output_guard.ready:
             # A previous child finished; a failed no-replace publication may
             # be retried from the confirmed staged artifact without networking.
             return 0, ""
+        if self._direct_without_sha:
+            return self._run_single_response(stage, file_name)
         command = _command_from_options(self.executable, replace(self.options, destination=stage, file_name=file_name), continuing=continuing)
         try:
             process = self._popen_factory(
@@ -732,6 +861,7 @@ def _self_test_in(download_dir: Path) -> None:
             source="https://example.com/file.zip",
             destination=download_dir,
             file_name="file.zip",
+            sha256="a" * 64,  # Synthetic child exercises the aria2 backend only.
             max_attempts=2,
         ),
         popen_factory=fake_popen,

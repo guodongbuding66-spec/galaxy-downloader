@@ -2,14 +2,73 @@
   'use strict'
 
   const $ = (id) => document.getElementById(id)
+  const TOKEN_KEY = 'galaxy.headless.token'
+  const PENDING_TOKEN_KEY = 'galaxy.headless.pending-token'
+  const CONTEXT_KEY = 'galaxy.headless.connection-context'
+  function loadCredentialContext() {
+    try {
+      // Only a newly initialized document promotes the pending credential.
+      // The outgoing document retains its old credential until destruction.
+      const pending = sessionStorage.getItem(PENDING_TOKEN_KEY)
+      if (pending !== null) {
+        sessionStorage.removeItem(TOKEN_KEY)
+        sessionStorage.removeItem(PENDING_TOKEN_KEY)
+        if (pending) sessionStorage.setItem(TOKEN_KEY, pending)
+        sessionStorage.setItem(CONTEXT_KEY, globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`)
+      }
+      if (!sessionStorage.getItem(CONTEXT_KEY)) sessionStorage.setItem(CONTEXT_KEY, globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`)
+      return { token: sessionStorage.getItem(TOKEN_KEY) || '', id: sessionStorage.getItem(CONTEXT_KEY), failed: false }
+    } catch {
+      // If promotion fails, never issue requests using an uncertain credential.
+      return { token: '', id: null, failed: true }
+    }
+  }
+  const credentialContext = loadCredentialContext()
+  const credentialLifetime = new AbortController()
+  let credentialSwitching = credentialContext.failed
+  function credentialContextMatches() {
+    try {
+      return !credentialContext.failed &&
+        sessionStorage.getItem(CONTEXT_KEY) === credentialContext.id &&
+        (sessionStorage.getItem(TOKEN_KEY) || '') === credentialContext.token &&
+        sessionStorage.getItem(PENDING_TOKEN_KEY) === null
+    } catch { return false }
+  }
+  const browserFetch = window.fetch.bind(window)
+  window.fetch = (input, init) => {
+    // All first-party workbench API modules use this same-origin /v1/ surface,
+    // including unload/keepalive writers. External public preview requests
+    // and the static asset loader keep their existing behavior.
+    let url
+    try { url = new URL(input instanceof Request ? input.url : String(input), location.href) }
+    catch { return browserFetch(input, init) }
+    if (url.origin !== location.origin || !url.pathname.startsWith('/v1/')) return browserFetch(input, init)
+    if (credentialSwitching) return Promise.reject(new DOMException('Connection context changed', 'AbortError'))
+    // Check live context at dispatch, not just on navigation events. A
+    // restored/cached document or changed sessionStorage must never send old
+    // module state using a newer bearer, even before pageshow is handled.
+    if (!credentialContextMatches()) {
+      freezeCredentialContext()
+      location.reload()
+      return Promise.reject(new DOMException('Connection context changed', 'AbortError'))
+    }
+    const callerSignal = init?.signal || (input instanceof Request ? input.signal : null)
+    const signal = callerSignal && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([callerSignal, credentialLifetime.signal])
+      : callerSignal || credentialLifetime.signal
+    return browserFetch(input, { ...init, signal })
+  }
   const state = {
     status: null,
     jobs: [],
-    token: sessionStorage.getItem('galaxy.headless.token') || '',
+    token: credentialContext.token,
     view: 'dashboard',
     sortKey: 'createdAt',
     sortDirection: 'desc',
     refreshTimer: 0,
+    refreshGeneration: 0,
+    appliedRefreshGeneration: 0,
+    authGeneration: 0,
     eventController: null,
     mediaSummary: null,
     mediaItems: [],
@@ -20,12 +79,23 @@
     transcriptMediaItems: [],
     selectedMediaId: '',
     transcriptRows: [],
+    selectedDownloadId: '',
+    downloadSignature: '',
+    pendingJobs: new Set(),
+    batchPending: false,
   }
 
   const terminal = new Set(['completed', 'failed', 'cancelled'])
-  const active = new Set(['preparing', 'downloading', 'merging', 'postprocessing'])
+  const active = new Set(['running', 'pausing', 'cancelling'])
+  const pauseable = new Set(['queued', 'running'])
+  const resumable = new Set(['paused', 'pausing'])
+  const retryable = new Set(['failed', 'cancelled'])
+  const cancellable = new Set(['queued', 'running', 'pausing', 'paused'])
+  const stateLabels = { running:'进行中',queued:'等待中',pausing:'正在暂停',paused:'已暂停',cancelling:'正在取消',cancelled:'已取消',completed:'已完成',failed:'失败' }
+  const actionLabels = {pause:'暂停',resume:'继续',retry:'重试',cancel:'取消'}
+  const detailLabels = {downloading:'正在下载',queued:'等待调度',paused:'已暂停',pausing:'正在暂停',cancelled:'已取消',cancelling:'正在取消',completed:'已完成'}
   const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]))
-  const jobTitle = (job) => job.fileName || job.sourceHost || `Job ${String(job.id || '').slice(0, 8)}`
+  const jobTitle = (job) => job.fileName || job.sourceHost || `任务 ${String(job.id || '').slice(0, 8)}`
   const progressValue = (job) => Math.max(0, Math.min(Number(job.progress) || 0, 100))
 
   function requestHeaders(extra = {}) {
@@ -34,11 +104,16 @@
     return headers
   }
 
-  async function api(path, options = {}) {
+  async function api(path, options = {}, isCurrent = () => true) {
+    const authGeneration = state.authGeneration
     const response = await fetch(path, { ...options, headers: requestHeaders(options.headers || {}), cache: 'no-store' })
     if (response.status === 401) {
-      showCredentials(true)
-      setConnection(false, 'Authentication required')
+      // An obsolete request must not reopen the credential panel or change
+      // the connection indicator after the user connected successfully.
+      if (authGeneration === state.authGeneration && isCurrent()) {
+        showCredentials(true)
+        setConnection(false, 'Authentication required')
+      }
       throw new Error('Headless API requires a valid Bearer token')
     }
     const payload = await response.json().catch(() => ({}))
@@ -53,7 +128,7 @@
   function setConnection(ok, label) {
     $('connectionDot').classList.toggle('online', ok)
     $('connectionDot').classList.toggle('offline', !ok)
-    $('connectionLabel').textContent = label
+    $('connectionLabel').textContent = ({Connected:'已连接',Disconnected:'未连接','Authentication required':'需要凭证'})[label] || label
   }
 
   function showCredentials(force) {
@@ -74,7 +149,7 @@
   function formatDate(value) {
     if (!value) return '—'
     const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat(undefined, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date)
+    return Number.isNaN(date.getTime()) ? '—' : new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle:'h23' }).format(date)
   }
 
   function formatDuration(value) {
@@ -107,22 +182,21 @@
 
   function badge(job) {
     const value = String(job.state || 'unknown')
-    return `<span class="state" data-state="${esc(value)}">${esc(value)}</span>`
+    return `<span class="state queue-state" data-state="${esc(value)}"><i aria-hidden="true"></i>${esc(stateLabels[value] || '未知状态')}</span>`
   }
 
   function progress(job) {
+    const meaningful = typeof job.progress === 'number' && Number.isFinite(job.progress) && !(job.state === 'queued' && job.progress === 0)
+    if (!meaningful) return '<span class="queue-progress-unknown">暂无进度</span>'
     const value = progressValue(job)
-    return `<div class="progress-cell"><div class="progress-track" aria-hidden="true"><div class="progress-bar" style="width:${value}%"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
+    return `<div class="progress-cell" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><div class="progress-track" aria-hidden="true"><div class="progress-bar" style="width:${value}%"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
   }
 
+  function allowedActions(job) {
+    return Object.entries({pause:pauseable,resume:resumable,retry:retryable,cancel:cancellable}).filter(([,set])=>set.has(job.state)).map(([action])=>action)
+  }
   function jobActions(job) {
-    const id = esc(job.id)
-    const actions = []
-    if (['queued', 'preparing', 'downloading'].includes(job.state)) actions.push(`<button class="action" data-action="pause" data-id="${id}" type="button">Pause</button>`)
-    if (job.state === 'paused') actions.push(`<button class="action" data-action="resume" data-id="${id}" type="button">Resume</button>`)
-    if (job.state === 'failed') actions.push(`<button class="action" data-action="retry" data-id="${id}" type="button">Retry</button>`)
-    if (!terminal.has(job.state)) actions.push(`<button class="action" data-action="cancel" data-id="${id}" type="button">Cancel</button>`)
-    return actions.join('') || '<span class="muted">—</span>'
+    return allowedActions(job).map(action=>`<button class="action queue-action${action==='cancel'?' danger-action':''}" data-action="${action}" data-id="${esc(job.id)}" type="button" ${state.pendingJobs.has(job.id)||state.batchPending?'disabled':''}>${actionLabels[action]}</button>`).join('') || '<span class="queue-progress-unknown">—</span>'
   }
 
   function sortedJobs() {
@@ -146,8 +220,8 @@
 
   function renderMetrics() {
     const count = (name) => state.jobs.filter((job) => job.state === name).length
-    $('metricEngine').textContent = state.status ? 'Online' : '—'
-    $('metricEngineDetail').textContent = state.status ? (state.status.version || state.status.service || 'Headless API v2') : 'Checking'
+    $('metricEngine').textContent = state.status ? '在线' : '—'
+    $('metricEngineDetail').textContent = state.status ? (state.status.version || state.status.service || '本地引擎 v2') : '正在检查'
     $('metricActive').textContent = state.jobs.filter((job) => active.has(job.state)).length
     $('metricQueued').textContent = count('queued')
     $('metricFailed').textContent = count('failed')
@@ -159,14 +233,72 @@
     $('recentJobs').innerHTML = jobs.length ? jobs.map((job) => `<div class="recent-row">${badge(job)}<div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.sourceHost || '')}</div></div>${progress(job)}<time class="numeric">${esc(formatDate(job.createdAt))}</time></div>`).join('') : '<div class="empty">No download jobs yet.</div>'
   }
 
+  function visibleDownloads() {
+    const query = $('downloadFilterSearch').value.trim().toLowerCase()
+    const status = $('downloadFilterStatus').value
+    return sortedJobs().filter(job => (!status || job.state === status) && (!query || [job.fileName,job.sourceHost,job.id,job.detail,stateLabels[job.state]].some(value=>String(value||'').toLowerCase().includes(query))))
+  }
+
+  function setDetailText(id, value) { const node=$(id); const text=String(value ?? '—'); if(node.textContent!==text)node.textContent=text }
+  function detailButtonFor(id) { return Array.from($('downloadsBody').querySelectorAll('[data-job-detail]')).find(button=>button.dataset.jobDetail===id) }
+  function updateDetail() {
+    const panel=$('downloadDetailsPanel'),job=visibleDownloads().find(item=>item.id===state.selectedDownloadId)
+    if (!job) state.selectedDownloadId=''
+    panel.hidden=!job
+    $('downloadsWorkbench').classList.toggle('has-details',Boolean(job))
+    for (const button of $('downloadsBody').querySelectorAll('[data-job-detail]')) {
+      const selected=!!job && button.dataset.jobDetail===job.id
+      button.setAttribute('aria-expanded',String(selected));button.closest('tr').classList.toggle('is-selected',selected)
+    }
+    if(!job)return
+    setDetailText('downloadDetailTitle',jobTitle(job))
+    setDetailText('downloadDetailNameHint',job.fileName?'引擎报告的文件名':'引擎尚未报告文件名')
+    const status=badge(job),bar=progress(job)
+    if($('downloadDetailState').innerHTML!==status)$('downloadDetailState').innerHTML=status
+    if($('downloadDetailProgress').innerHTML!==bar)$('downloadDetailProgress').innerHTML=bar
+    if($('downloadFullFilename').value!==String(job.fileName||''))$('downloadFullFilename').value=job.fileName||''
+    if($('downloadFullId').value!==String(job.id||''))$('downloadFullId').value=job.id||''
+    $('downloadCopyFilename').disabled=!job.fileName
+    $('downloadCopyId').disabled=!job.id
+    setDetailText('downloadDetailSource',job.sourceHost||'—')
+    setDetailText('downloadDetailAttempt',job.attempt??'—')
+    setDetailText('downloadDetailCreated',job.createdAt?new Date(job.createdAt).toLocaleString('zh-CN'):'—')
+    setDetailText('downloadDetailUpdated',job.updatedAt?new Date(job.updatedAt).toLocaleString('zh-CN'):'—')
+    setDetailText('downloadDetailMessage',detailLabels[job.detail]||job.detail||'—')
+  }
+  function selectDownload(id) {
+    if(!visibleDownloads().some(job=>job.id===id))return
+    if(state.selectedDownloadId!==id){$('downloadFilenameDisclosure').open=false;setDetailText('downloadCopyStatus','')}
+    state.selectedDownloadId=id;updateDetail();$('downloadDetailsHeading').focus({preventScroll:true})
+    if(matchMedia('(max-width: 1120px)').matches)$('downloadDetailsPanel').scrollIntoView({block:'start',behavior:'auto'})
+  }
+  function closeDownloadDetail() {
+    const previous=state.selectedDownloadId;state.selectedDownloadId='';updateDetail();detailButtonFor(previous)?.focus()
+  }
+  async function copyDownloadField(field) {
+    const job=state.jobs.find(item=>item.id===state.selectedDownloadId)
+    const value=field==='fileName'?job?.fileName:job?.id
+    if(!value)return
+    const currentId=job.id
+    try{await navigator.clipboard.writeText(value);if(state.selectedDownloadId===currentId)setDetailText('downloadCopyStatus',field==='fileName'?'已复制完整文件名。':'已复制任务 ID。')}
+    catch{if(state.selectedDownloadId!==currentId)return;$('downloadFilenameDisclosure').open=true;const control=$(field==='fileName'?'downloadFullFilename':'downloadFullId');control.focus();control.select();setDetailText('downloadCopyStatus','剪贴板不可用，已选中文本，请手动复制。') }
+  }
+
   function renderDownloads() {
-    $('downloadCount').textContent = `${state.jobs.length} job${state.jobs.length === 1 ? '' : 's'}`
-    const jobs = sortedJobs()
-    $('downloadsBody').innerHTML = jobs.length ? jobs.map((job) => `<tr><td>${badge(job)}</td><td><div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.detail || job.id)}</div></div></td><td>${progress(job)}</td><td class="numeric muted">—</td><td class="numeric muted">—</td><td class="numeric muted">—</td><td>${esc(job.sourceHost || '—')}</td><td class="numeric">${esc(formatDate(job.createdAt))}</td><td><div class="table-actions">${jobActions(job)}</div></td></tr>`).join('') : '<tr><td colspan="9"><div class="empty">No downloads. Submit a job through the API or Desktop handoff to see it here.</div></td></tr>'
-    $('pauseAllButton').disabled = !state.jobs.some((job) => ['queued', 'preparing', 'downloading'].includes(job.state))
-    $('resumeAllButton').disabled = !state.jobs.some((job) => job.state === 'paused')
-    $('retryFailedButton').disabled = !state.jobs.some((job) => job.state === 'failed')
-    renderDownloadSort()
+    const jobs=visibleDownloads(),body=$('downloadsBody')
+    $('downloadCount').textContent=`${state.jobs.length} 个任务 · 当前快照`
+    $('downloadFilterMeta').textContent=`${jobs.length} / ${state.jobs.length} 项`
+    const signature=JSON.stringify([jobs,state.batchPending,[...state.pendingJobs]])
+    if(signature!==state.downloadSignature){
+      const focus=document.activeElement?.closest('#downloadsBody button'),focusId=focus?.dataset.id||focus?.dataset.jobDetail,action=focus?.dataset.action
+      state.downloadSignature=signature
+      body.innerHTML=jobs.length?jobs.map(job=>`<tr data-job-row="${esc(job.id)}"><td class="queue-title-cell"><button class="queue-title-button" data-job-detail="${esc(job.id)}" aria-controls="downloadDetailsPanel" aria-expanded="false" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg><span class="queue-title-copy"><strong>${esc(jobTitle(job))}</strong><small>${esc(detailLabels[job.detail]||job.detail||'—')}</small></span><svg class="queue-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m9 6 6 6-6 6"/></svg></button></td><td class="queue-state-cell">${badge(job)}</td><td class="queue-progress-cell">${progress(job)}</td><td class="queue-source-cell" title="${esc(job.sourceHost||'')}">${esc(job.sourceHost||'—')}</td><td class="queue-date-cell">${esc(formatDate(job.createdAt))}</td><td class="queue-action-cell"><div class="table-actions">${jobActions(job)}</div></td></tr>`).join(''):`<tr class="queue-empty-row"><td colspan="6"><div class="empty">${state.jobs.length?'没有符合筛选条件的任务。':'暂无任务。前往“快速下载”新建任务。'}</div></td></tr>`
+      if(focusId){const next=Array.from(body.querySelectorAll('[data-action]')).find(button=>button.dataset.id===focusId&&button.dataset.action===action&&!button.disabled)||detailButtonFor(focusId);(next||$('downloadFilterSearch')).focus({preventScroll:true})}
+    }
+    $('pauseAllButton').disabled=state.batchPending||!state.jobs.some(job=>pauseable.has(job.state)&&!state.pendingJobs.has(job.id))
+    $('resumeAllButton').disabled=state.batchPending||!state.jobs.some(job=>resumable.has(job.state)&&!state.pendingJobs.has(job.id))
+    $('retryFailedButton').disabled=state.batchPending||!state.jobs.some(job=>retryable.has(job.state)&&!state.pendingJobs.has(job.id))
+    renderDownloadSort();updateDetail()
   }
 
   function renderCore() {
@@ -176,21 +308,55 @@
   }
 
   async function refreshCore({ quiet = false } = {}) {
+    // Manual refresh, SSE and post-action refresh may overlap. Only the
+    // newest request in the same credential context may change the UI.
+    const generation = ++state.refreshGeneration
+    const authGeneration = state.authGeneration
+    const current = () => generation === state.refreshGeneration && authGeneration === state.authGeneration
     if (!quiet) $('refreshButton').disabled = true
     try {
-      const [status, jobs] = await Promise.all([api('/v1/status'), api('/v1/jobs')])
+      const [status, jobs] = await Promise.all([api('/v1/status', {}, current), api('/v1/jobs', {}, current)])
+      if (!current()) return
       state.status = status
       state.jobs = Array.isArray(jobs.jobs) ? jobs.jobs : []
+      state.appliedRefreshGeneration = generation
       renderCore()
       setConnection(true, 'Connected')
       showError('')
       if (!$('credentialsPanel').classList.contains('is-hidden') && state.token) showCredentials(false)
     } catch (error) {
+      if (!current()) return
+      // Preserve last acknowledged job states; current engine connectivity
+      // is no longer confirmed. A failed GET must not roll back a POST.
+      state.status = null
+      renderMetrics()
       showError(error instanceof Error ? error.message : 'Unable to load Headless API')
       if (!String(error).includes('Bearer token')) setConnection(false, 'Disconnected')
     } finally {
-      $('refreshButton').disabled = false
+      if (current()) $('refreshButton').disabled = false
     }
+  }
+
+  function acknowledgeJobAction(id, payload, requestGeneration) {
+    // The engine returns its job snapshot with each successful POST. Reflect
+    // it immediately, invalidate earlier GETs, and then reconcile. Missing or
+    // mismatched snapshots fail closed: no unconfirmed job action is offered.
+    ++state.refreshGeneration
+    $('refreshButton').disabled = false
+    const snapshot = payload?.job
+    state.jobs = state.jobs.map(job => {
+      if(job.id!==id)return job
+      const unknown = () => ({ ...job, state:'unknown', detail:'状态待同步', progress:null })
+      if(!snapshot || snapshot.id!==id || typeof snapshot.state!=='string' || !Object.hasOwn(stateLabels, snapshot.state))return unknown()
+      // A GET started after this POST may have seen a newer worker state,
+      // or may have preceded the server's write. Seconds-only timestamps
+      // cannot resolve that ordering. Fail closed on conflicting snapshots
+      // until the post-action reconciliation completes.
+      if(state.appliedRefreshGeneration>requestGeneration &&
+         ['state','detail','progress','attempt','fileName','updatedAt'].some(key=>job[key]!==snapshot[key]))return unknown()
+      return snapshot
+    })
+    renderCore()
   }
 
   function renderLibrarySummary() {
@@ -397,26 +563,52 @@
   }
 
   async function runJobAction(id, action) {
+    const job=state.jobs.find(item=>item.id===id)
+    if(!job||!allowedActions(job).includes(action)||state.pendingJobs.has(id)||state.batchPending)return
+    const authGeneration = state.authGeneration
+    state.pendingJobs.add(id);renderDownloads()
     try {
-      await api(`/v1/jobs/${encodeURIComponent(id)}/${action}`, { method: 'POST' })
-      await refreshCore({ quiet: true })
-    } catch (error) {
-      showError(error instanceof Error ? error.message : 'Action failed')
+      const requestGeneration = state.refreshGeneration
+      const result=await api(`/v1/jobs/${encodeURIComponent(id)}/${action}`, { method:'POST' })
+      if(authGeneration!==state.authGeneration)return
+      acknowledgeJobAction(id,result,requestGeneration)
+      await refreshCore({quiet:true})
+    } catch(error) {
+      if(authGeneration===state.authGeneration)showError(error instanceof Error?error.message:'操作失败')
+    } finally {
+      if(authGeneration===state.authGeneration){state.pendingJobs.delete(id);renderDownloads()}
     }
   }
 
-  async function batchJobAction(action, predicate) {
-    for (const job of state.jobs.filter(predicate)) {
-      try { await api(`/v1/jobs/${encodeURIComponent(job.id)}/${action}`, { method: 'POST' }) }
-      catch (error) { showError(error instanceof Error ? error.message : 'Batch action failed'); break }
+  async function batchJobAction(action,predicate) {
+    if(state.batchPending)return
+    const jobs=state.jobs.filter(job=>predicate(job)&&!state.pendingJobs.has(job.id))
+    if(!jobs.length)return
+    const authGeneration = state.authGeneration
+    state.batchPending=true;renderDownloads();let message=''
+    try {
+      for(const job of jobs){
+        // Never send subsequent batch requests under changed credentials.
+        if(authGeneration!==state.authGeneration)return
+        try{
+          const requestGeneration = state.refreshGeneration
+          const result=await api(`/v1/jobs/${encodeURIComponent(job.id)}/${action}`,{method:'POST'})
+          if(authGeneration!==state.authGeneration)return
+          acknowledgeJobAction(job.id,result,requestGeneration)
+        }catch(error){message=error instanceof Error?error.message:'批量操作失败';break}
+      }
+      if(authGeneration!==state.authGeneration)return
+      await refreshCore({quiet:true})
+      if(message&&authGeneration===state.authGeneration)showError(message)
+    } finally {
+      if(authGeneration===state.authGeneration){state.batchPending=false;renderDownloads()}
     }
-    await refreshCore({ quiet: true })
   }
 
   function switchView(view) {
     const allowed = new Set(['dashboard', 'downloads', 'library', 'transcript'])
     state.view = allowed.has(view) ? view : 'dashboard'
-    const titles = { dashboard: 'Dashboard', downloads: 'Downloads', library: 'Library', transcript: 'Transcript' }
+    const titles = { dashboard: '快速下载', downloads: '下载队列', library: '媒体库', transcript: '字幕与转写' }
     for (const name of allowed) $(`${name}View`).classList.toggle('is-hidden', state.view !== name)
     $('viewTitle').textContent = titles[state.view]
     document.querySelectorAll('[data-view]').forEach((button) => button.classList.toggle('is-active', button.dataset.view === state.view))
@@ -435,6 +627,7 @@
     state.eventController = controller
     try {
       const response = await fetch('/v1/events', { headers: requestHeaders(), cache: 'no-store', signal: controller.signal })
+      if (controller.signal.aborted || state.eventController !== controller) return
       if (response.status === 401) { showCredentials(true); return }
       if (!response.ok || !response.body) throw new Error(`Events unavailable (${response.status})`)
       const reader = response.body.getReader()
@@ -461,7 +654,9 @@
     const jump = event.target.closest('[data-view-jump]')
     if (jump) switchView(jump.dataset.viewJump)
     const action = event.target.closest('[data-action]')
-    if (action) runJobAction(action.dataset.id, action.dataset.action)
+    if (action && !action.disabled) runJobAction(action.dataset.id, action.dataset.action)
+    const detail=event.target.closest('[data-job-detail]')
+    if(detail)selectDownload(detail.dataset.jobDetail)
     const sort = event.target.closest('[data-sort]')
     if (sort) {
       const key = sort.dataset.sort
@@ -486,26 +681,89 @@
   $('refreshButton').addEventListener('click', refreshCurrent)
   $('retryButton').addEventListener('click', refreshCurrent)
   $('credentialsButton').addEventListener('click', () => showCredentials())
+  function freezeCredentialContext(message = '正在切换连接…') {
+    credentialSwitching = true
+    ++state.authGeneration
+    ++state.refreshGeneration
+    // Mask every outgoing module (including a dynamically inserted dialog)
+    // before changing the document. No private cached UI remains interactive.
+    document.documentElement.classList.remove('credential-cache-suspended')
+    document.body.classList.add('credential-context-switching')
+    for (const child of document.body.children) child.inert = true
+    let overlay = $('credentialSwitchStatus')
+    if (!overlay) {
+      overlay = document.createElement('section')
+      overlay.id = 'credentialSwitchStatus'
+      const text = document.createElement('p')
+      text.id = 'credentialSwitchMessage'
+      text.setAttribute('role','status')
+      overlay.append(text)
+      const retry = document.createElement('button')
+      retry.type='button';retry.className='button secondary';retry.textContent='重新连接'
+      retry.addEventListener('click',()=>location.reload())
+      overlay.append(retry)
+      document.body.append(overlay)
+    }
+    overlay.inert=false
+    $('credentialSwitchMessage').textContent=message
+    state.eventController?.abort()
+    credentialLifetime.abort()
+    // These controls may have queued progress writes on pause/unload; the
+    // shared API gate is already closed, so none can use another credential.
+    for (const media of document.querySelectorAll('audio,video')) {
+      try { media.pause();media.removeAttribute('src');for(const source of media.querySelectorAll('source'))source.removeAttribute('src');media.load() } catch {}
+    }
+  }
+
+  function changeCredentialContext(token) {
+    if (credentialSwitching) return
+    if (token === state.token) {
+      // Same credential reconnect: no navigation, keep the user's form state.
+      showCredentials(false)
+      refreshCurrent()
+      connectEvents()
+      return
+    }
+    try { sessionStorage.setItem(PENDING_TOKEN_KEY, token) }
+    catch { showError('无法保存新的连接凭证；仍保留当前连接。');return }
+    freezeCredentialContext()
+    location.reload()
+  }
+
   $('credentialsForm').addEventListener('submit', (event) => {
     event.preventDefault()
-    state.token = $('tokenInput').value.trim()
-    if (state.token) sessionStorage.setItem('galaxy.headless.token', state.token)
-    else sessionStorage.removeItem('galaxy.headless.token')
-    showCredentials(false)
-    refreshCurrent()
-    connectEvents()
+    changeCredentialContext($('tokenInput').value.trim())
   })
   $('clearTokenButton').addEventListener('click', () => {
-    state.token = ''
-    sessionStorage.removeItem('galaxy.headless.token')
     $('tokenInput').value = ''
-    refreshCurrent()
-    connectEvents()
+    changeCredentialContext('')
   })
 
-  $('pauseAllButton').addEventListener('click', () => batchJobAction('pause', (job) => ['queued', 'preparing', 'downloading'].includes(job.state)))
-  $('resumeAllButton').addEventListener('click', () => batchJobAction('resume', (job) => job.state === 'paused'))
-  $('retryFailedButton').addEventListener('click', () => batchJobAction('retry', (job) => job.state === 'failed'))
+  // Back/forward cache may restore a previous document in the same tab.
+  // Hide its contents while cached; only the matching context may reappear.
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) document.documentElement.classList.add('credential-cache-suspended')
+  })
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return
+    if (!credentialContextMatches() || credentialSwitching) {
+      freezeCredentialContext()
+      location.reload()
+    } else {
+      document.documentElement.classList.remove('credential-cache-suspended')
+    }
+  })
+
+  $('pauseAllButton').addEventListener('click', () => batchJobAction('pause',job=>pauseable.has(job.state)))
+  $('resumeAllButton').addEventListener('click', () => batchJobAction('resume',job=>resumable.has(job.state)))
+  $('retryFailedButton').addEventListener('click', () => batchJobAction('retry',job=>retryable.has(job.state)))
+
+  $('downloadFilterSearch').addEventListener('input',renderDownloads)
+  $('downloadFilterStatus').addEventListener('change',renderDownloads)
+  $('downloadDetailClose').addEventListener('click',closeDownloadDetail)
+  $('downloadCopyFilename').addEventListener('click',()=>copyDownloadField('fileName'))
+  $('downloadCopyId').addEventListener('click',()=>copyDownloadField('id'))
+  $('downloadDetailsPanel').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeDownloadDetail()}})
 
   $('libraryFilterForm').addEventListener('submit', (event) => {
     event.preventDefault()
@@ -536,6 +794,7 @@
   $('speakerRelabelForm').addEventListener('submit', (event) => { event.preventDefault(); relabelSpeaker() })
 
   switchView('dashboard')
+  if (credentialContext.failed) { freezeCredentialContext('无法恢复连接，请重新连接。');return }
   refreshCore()
   connectEvents()
   setInterval(() => refreshCore({ quiet: true }), 15000)

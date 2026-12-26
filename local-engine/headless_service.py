@@ -316,6 +316,8 @@ class HeadlessRuntime:
         job_id = uuid.uuid4().hex
         job = HeadlessJob(job_id=job_id, source_host=_safe_host(source))
         with self._lock:
+            if self._stopping.is_set():
+                raise HeadlessServiceError("headless service is shutting down")
             if self._logical_queued_locked() >= self._capacity:
                 raise HeadlessServiceError("download queue is full")
             self._jobs[job_id] = job
@@ -327,8 +329,9 @@ class HeadlessRuntime:
                 self._specs.pop(job_id, None)
                 raise
             self._prune_locked()
-            snapshot = job.public_payload()
-        self.events.publish({"event": "job.queued", "job": snapshot})
+            # The broker is bounded/nonblocking. Publish within the mutation
+            # lock so a dequeued worker cannot emit running before queued.
+            self.events.publish({"event": "job.queued", "job": job.public_payload()})
         return job
 
     def get(self, job_id: object) -> HeadlessJob | None:
@@ -361,7 +364,7 @@ class HeadlessRuntime:
                 snapshot = self._touch_locked(job, state="pausing", detail="pausing")
             else:
                 raise HeadlessConflict(f"job cannot be paused from state {job.state}")
-        self.events.publish({"event": "job.pause-requested", "job": snapshot})
+            self.events.publish({"event": "job.pause-requested", "job": snapshot})
         return job
 
     def resume(self, job_id: object) -> HeadlessJob:
@@ -369,6 +372,8 @@ class HeadlessRuntime:
         if job is None:
             raise HeadlessServiceError("job not found")
         with self._lock:
+            if self._stopping.is_set():
+                raise HeadlessServiceError("headless service is shutting down")
             if job.state not in {"paused", "pausing"}:
                 raise HeadlessConflict(f"job cannot be resumed from state {job.state}")
             active = self._active_job == (job.job_id, job.generation)
@@ -383,7 +388,7 @@ class HeadlessRuntime:
                 job.resume_event.set()
                 snapshot = self._touch_locked(job, state="queued", detail="queued")
                 self._put_token_locked(job)
-        self.events.publish({"event": "job.resumed", "job": snapshot})
+            self.events.publish({"event": "job.resumed", "job": snapshot})
         return job
 
     def cancel(self, job_id: object) -> HeadlessJob:
@@ -393,15 +398,19 @@ class HeadlessRuntime:
         with self._lock:
             if job.state in TERMINAL_STATES:
                 return job
-            active = self._active_job == (job.job_id, job.generation)
+            # A worker may have dequeued a token while its job is still
+            # queued. Invalidate that generation rather than treating a mere
+            # reserved token as an admitted/running transfer.
+            active = self._active_job == (job.job_id, job.generation) and job.state != "queued"
             job.cancel_event.set()
             job.resume_event.set()
             if active:
                 snapshot = self._touch_locked(job, state="cancelling", detail="cancelling")
             else:
                 job.generation += 1
+                job.file_name = ""
                 snapshot = self._touch_locked(job, state="cancelled", detail="cancelled")
-        self.events.publish({"event": "job.cancel-requested", "job": snapshot})
+            self.events.publish({"event": "job.cancel-requested", "job": snapshot})
         return job
 
     def retry(self, job_id: object) -> HeadlessJob:
@@ -409,6 +418,8 @@ class HeadlessRuntime:
         if job is None:
             raise HeadlessServiceError("job not found")
         with self._lock:
+            if self._stopping.is_set():
+                raise HeadlessServiceError("headless service is shutting down")
             if job.state not in {"failed", "cancelled"}:
                 raise HeadlessConflict(f"job cannot be retried from state {job.state}")
             if job.job_id not in self._specs:
@@ -425,76 +436,131 @@ class HeadlessRuntime:
             job.resume_event = _set_event()
             snapshot = self._touch_locked(job, state="queued", detail="queued")
             self._put_token_locked(job)
-        self.events.publish({"event": "job.retried", "job": snapshot})
+            self.events.publish({"event": "job.retried", "job": snapshot})
         return job
 
-    def status(self) -> dict[str, Any]:
-        rows = self.list_jobs(limit=50)
-        with self._lock:
-            active = 1 if self._active_job is not None else 0
-        queued = sum(1 for item in rows if item["state"] == "queued")
-        paused = sum(1 for item in rows if item["state"] in {"paused", "pausing"})
+    def _status_locked(self) -> dict[str, Any]:
+        rows = [item.public_payload() for item in self._jobs.values()]
+        rows.sort(key=lambda item: item["createdAt"], reverse=True)
+        active = None if self._active_job is None else self._owned_worker_locked(*self._active_job)
         return {
             "service": "Galaxy Headless API",
             "protocol": 2,
-            "active": active,
-            "queued": queued,
-            "paused": paused,
+            "active": int(active is not None and active.state != "queued"),
+            "queued": sum(1 for item in rows if item["state"] == "queued"),
+            "paused": sum(1 for item in rows if item["state"] in {"paused", "pausing"}),
             "capacity": self._capacity,
-            "jobs": rows,
+            "jobs": rows[:50],
         }
 
-    def _update(self, job_id: str, **changes: object) -> None:
+    def status(self) -> dict[str, Any]:
         with self._lock:
-            job = self._jobs.get(job_id)
-            if job is None:
-                return
-            for key, value in changes.items():
-                if hasattr(job, key):
-                    setattr(job, key, value)
-            job.updated_at = _utc_now()
-            snapshot = job.public_payload()
-        self.events.publish({"event": "job.updated", "job": snapshot})
+            return self._status_locked()
+
+    def subscribe_status(self) -> tuple[str, queue.Queue[dict[str, Any]], dict[str, Any]]:
+        # No mutation can publish an event between subscription and this
+        # initial status. The stream therefore cannot replay an older queued
+        # event after an initial completed snapshot.
+        with self._lock:
+            subscriber_id, channel = self.events.subscribe()
+            return subscriber_id, channel, self._status_locked()
+
+    def job_snapshot(self, job_id: object) -> dict[str, Any] | None:
+        with self._lock:
+            job = self.get(job_id)
+            return job.public_payload() if job is not None else None
+
+    def _owned_worker_locked(self, job_id: str, generation: int) -> HeadlessJob | None:
+        job = self._jobs.get(job_id)
+        if (job is None or job.generation != generation or
+                self._active_job != (job_id, generation) or job.state in TERMINAL_STATES):
+            return None
+        return job
+
+    def _claim_queued(self, task: _QueuedDownload) -> bool:
+        """Atomically admit the dequeued generation; stale tokens cannot start I/O."""
+        with self._lock:
+            job = self._owned_worker_locked(task.job_id, task.generation)
+            if (job is None or job.state != "queued" or self._stopping.is_set() or
+                    job.cancel_event.is_set() or not job.resume_event.is_set()):
+                return False
+            snapshot = self._touch_locked(job, state="running", detail="downloading")
+            self.events.publish({"event": "job.updated", "job": snapshot})
+            return True
 
     def _wait_if_paused(self, job_id: str, generation: int) -> bool:
         while not self._stopping.is_set():
-            transition: dict[str, Any] | None = None
             with self._lock:
-                job = self._jobs.get(job_id)
-                if job is None or job.generation != generation:
+                job = self._owned_worker_locked(job_id, generation)
+                if job is None:
                     return False
                 if job.cancel_event.is_set():
                     raise HeadlessCancelled("download cancelled")
-                if job.resume_event.is_set():
+                if job.resume_event.is_set() and job.state == "running":
                     return True
                 if job.state != "paused":
-                    transition = self._touch_locked(job, state="paused", detail="paused")
+                    snapshot = self._touch_locked(job, state="paused", detail="paused")
+                    self.events.publish({"event": "job.paused", "job": snapshot})
                 resume_event = job.resume_event
-            if transition is not None:
-                self.events.publish({"event": "job.paused", "job": transition})
             resume_event.wait(timeout=0.2)
         raise HeadlessCancelled("headless service is shutting down")
 
+    def _commit_progress(self, task: _QueuedDownload, *, progress: float, detail: str, file_name: str) -> None:
+        while True:
+            if not self._wait_if_paused(task.job_id, task.generation):
+                raise HeadlessCancelled("download superseded")
+            with self._lock:
+                job = self._owned_worker_locked(task.job_id, task.generation)
+                if job is None or job.cancel_event.is_set() or self._stopping.is_set():
+                    raise HeadlessCancelled("download cancelled or superseded")
+                # A new pause may have been accepted after the wait returned.
+                # Stay in the hook until the owner really resumes.
+                if job.state != "running" or not job.resume_event.is_set():
+                    continue
+                job.progress = max(0.0, min(progress, 99.0))
+                job.file_name = file_name
+                snapshot = self._touch_locked(job, detail=detail)
+                self.events.publish({"event": "job.updated", "job": snapshot})
+                return
+
+    def _commit_terminal(self, task: _QueuedDownload, state: str, detail: str, file_name: str = "") -> None:
+        """Check control and ownership under the lock that commits the terminal state."""
+        while True:
+            with self._lock:
+                job = self._owned_worker_locked(task.job_id, task.generation)
+                if job is None:
+                    return
+                cancelled = job.cancel_event.is_set() or self._stopping.is_set() or state == "cancelled"
+                if cancelled:
+                    job.file_name = ""
+                    cancelled_detail = ("cancelled before completion; received files preserved"
+                                        if state == "completed" else "cancelled")
+                    snapshot = self._touch_locked(job, state="cancelled", detail=cancelled_detail)
+                elif state == "completed" and (job.state != "running" or not job.resume_event.is_set()):
+                    # Completion is not published while a pause is accepted.
+                    # A later resume or cancel determines the terminal result.
+                    if job.state != "paused":
+                        paused = self._touch_locked(job, state="paused", detail="paused after download; files retained; resume to finalize status")
+                        self.events.publish({"event": "job.paused", "job": paused})
+                    resume_event = job.resume_event
+                    snapshot = None
+                else:
+                    if state == "completed":
+                        job.progress = 100.0
+                        job.file_name = file_name
+                    else:
+                        job.file_name = ""
+                    snapshot = self._touch_locked(job, state=state, detail=detail)
+                if snapshot is not None:
+                    self.events.publish({"event": "job.updated", "job": snapshot})
+                    return
+            resume_event.wait(timeout=0.2)
+
     def _execute(self, task: _QueuedDownload) -> None:
-        with self._lock:
-            job = self._jobs.get(task.job_id)
-            spec = self._specs.get(task.job_id)
-            if job is None or spec is None or job.generation != task.generation:
-                return
-            if job.cancel_event.is_set() or job.state == "cancelled":
-                return
-        if not self._wait_if_paused(task.job_id, task.generation):
-            return
-        self._update(task.job_id, state="running", detail="downloading")
         last_name = ""
 
         def progress_hook(event: dict[str, Any]) -> None:
             nonlocal last_name
-            if not self._wait_if_paused(task.job_id, task.generation):
-                raise HeadlessCancelled("download superseded")
-            current = self.get(task.job_id)
-            if current is None or current.cancel_event.is_set():
-                raise HeadlessCancelled("download cancelled")
             status = str(event.get("status") or "")
             filename = str(event.get("filename") or "")
             if filename:
@@ -511,11 +577,26 @@ class HeadlessRuntime:
             downloaded = _bounded_float(event.get("downloaded_bytes"), 0.0, 0.0, 10**15)
             progress = downloaded * 100.0 / total if total > 0 else 0.0
             detail = "merging" if status == "finished" else "downloading"
-            self._update(task.job_id, progress=progress, detail=detail, file_name=last_name)
+            self._commit_progress(task, progress=progress, detail=detail, file_name=last_name)
 
+        # Admission and every control checkpoint, including the first one,
+        # belong inside the exception path. An early cancel must not kill the
+        # sole queue worker and strand future downloads.
         try:
+            with self._lock:
+                spec = self._specs.get(task.job_id)
+            if spec is None or not self._claim_queued(task):
+                return
+            if not self._wait_if_paused(task.job_id, task.generation):
+                return
             options = _download_options(spec.payload, self.download_root, progress_hook)
+            if not self._wait_if_paused(task.job_id, task.generation):
+                return
             with YoutubeDL(options) as ydl:
+                if not self._wait_if_paused(task.job_id, task.generation):
+                    return
+                # Once admitted, provider I/O is cooperatively controlled by
+                # hooks; do not hold the runtime lock over network work.
                 info = ydl.extract_info(spec.source_url, download=True)
                 if isinstance(info, dict):
                     with suppress(OSError, RuntimeError, ValueError):
@@ -524,30 +605,11 @@ class HeadlessRuntime:
                             path = Path(prepared).resolve(strict=False)
                             path.relative_to(self.download_root)
                             last_name = path.name[:240]
-            if not self._wait_if_paused(task.job_id, task.generation):
-                return
-            current = self.get(task.job_id)
-            if current is not None and current.cancel_event.is_set():
-                self._update(task.job_id, state="cancelled", detail="cancelled", file_name="")
-            else:
-                self._update(
-                    task.job_id,
-                    state="completed",
-                    progress=100.0,
-                    detail="completed",
-                    file_name=last_name,
-                )
+            self._commit_terminal(task, "completed", "completed", last_name)
         except HeadlessCancelled:
-            current = self.get(task.job_id)
-            if current is not None and current.generation == task.generation:
-                self._update(task.job_id, state="cancelled", detail="cancelled", file_name="")
+            self._commit_terminal(task, "cancelled", "cancelled")
         except Exception as exc:
-            current = self.get(task.job_id)
-            if current is not None and current.generation == task.generation:
-                if current.cancel_event.is_set():
-                    self._update(task.job_id, state="cancelled", detail="cancelled", file_name="")
-                else:
-                    self._update(task.job_id, state="failed", detail=_safe_detail(exc), file_name="")
+            self._commit_terminal(task, "failed", _safe_detail(exc))
 
     def _run(self) -> None:
         while not self._stopping.is_set():
@@ -573,13 +635,19 @@ class HeadlessRuntime:
                 self._queue.task_done()
 
     def stop(self) -> None:
-        self._stopping.set()
         with self._lock:
+            # Serialize shutdown with token admission; an old reserved token
+            # must not cancel a newer generation queued under the same ID.
+            self._stopping.set()
             if self._active_job is not None:
-                job = self._jobs.get(self._active_job[0])
+                job = self._owned_worker_locked(*self._active_job)
                 if job is not None:
                     job.cancel_event.set()
                     job.resume_event.set()
+                    if job.state == "queued":
+                        job.generation += 1
+                        snapshot = self._touch_locked(job, state="cancelled", detail="cancelled")
+                        self.events.publish({"event": "job.updated", "job": snapshot})
         with suppress(queue.Full):
             self._queue.put_nowait(None)
         if self._worker.is_alive():
@@ -671,7 +739,7 @@ class HeadlessRequestHandler(BaseHTTPRequestHandler):
 
     def _sse(self) -> None:
         try:
-            subscriber_id, channel = self.runtime.events.subscribe()
+            subscriber_id, channel, initial_status = self.runtime.subscribe_status()
         except HeadlessServiceError as exc:
             self._json(429, {"ok": False, "error": str(exc)})
             return
@@ -684,7 +752,7 @@ class HeadlessRequestHandler(BaseHTTPRequestHandler):
         deadline = time.monotonic() + 60
         try:
             initial = json.dumps(
-                {"event": "status", "status": self.runtime.status()},
+                {"event": "status", "status": initial_status},
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
@@ -721,11 +789,11 @@ class HeadlessRequestHandler(BaseHTTPRequestHandler):
             self._sse()
             return
         if path.startswith("/v1/jobs/"):
-            job = self.runtime.get(path.split("/", 3)[-1])
+            job = self.runtime.job_snapshot(path.split("/", 3)[-1])
             if job is None:
                 self._json(404, {"ok": False, "error": "job not found"})
             else:
-                self._json(200, {"ok": True, "job": job.public_payload()})
+                self._json(200, {"ok": True, "job": job})
             return
         self._json(404, {"ok": False, "error": "not found"})
 
@@ -751,7 +819,7 @@ class HeadlessRequestHandler(BaseHTTPRequestHandler):
                 else:
                     job = self.runtime.retry(job_id)
                     status = 202
-                self._json(status, {"ok": True, "job": job.public_payload()})
+                self._json(status, {"ok": True, "job": self.runtime.job_snapshot(job.job_id) or job.public_payload()})
                 return
 
             payload = self._read_json()
@@ -761,7 +829,7 @@ class HeadlessRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/v1/download":
                 job = self.runtime.submit(payload)
-                self._json(202, {"ok": True, "job": job.public_payload()})
+                self._json(202, {"ok": True, "job": self.runtime.job_snapshot(job.job_id) or job.public_payload()})
                 return
             self._json(404, {"ok": False, "error": "not found"})
         except HeadlessConflict as exc:

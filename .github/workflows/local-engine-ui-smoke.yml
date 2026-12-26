@@ -6,6 +6,8 @@ on:
     paths:
       - 'local-engine/**'
       - 'scripts/test-local-desktop-hooks.py'
+      - 'scripts/test-native-dialog-accessibility.py'
+      - 'scripts/test-local-desktop-epub-reader.py'
       - 'src/lib/local-engine.ts'
       - '.github/workflows/local-engine-ui-smoke.yml'
   push:
@@ -14,6 +16,8 @@ on:
     paths:
       - 'local-engine/**'
       - 'scripts/test-local-desktop-hooks.py'
+      - 'scripts/test-native-dialog-accessibility.py'
+      - 'scripts/test-local-desktop-epub-reader.py'
       - 'src/lib/local-engine.ts'
       - '.github/workflows/local-engine-ui-smoke.yml'
 
@@ -113,3 +117,40 @@ jobs:
             throw "Packaged GalaxyLocalEngine.exe UI smoke exited with $($process.ExitCode)"
           }
           Write-Host 'Packaged desktop UI constructed and closed cleanly.'
+
+  linux-dialog-keyboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - name: Install native keyboard fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth python3-tk libxtst6
+          python -m pip install -r local-engine/requirements.txt
+      - name: Actual focused-child Escape and modal accessibility
+        env:
+          GALAXY_HOME: ${{ runner.temp }}/galaxy-dialog-fixture
+          GALAXY_PORTABLE: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          mkdir -p "$GALAXY_HOME"
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-local-desktop-hooks.py --native-hook-bindings
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-native-dialog-accessibility.py --screens "${{ runner.temp }}/galaxy-dialog-screens"
+      - name: Upload native keyboard evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-native-dialog-keyboard
+          path: ${{ runner.temp }}/galaxy-dialog-screens/
+          if-no-files-found: warn
+          retention-days: 7

@@ -77,7 +77,9 @@ def _with_learning_assets(body: bytes, file_name: str) -> bytes:
         _TRANSCRIPT_PLAYER_STYLE_TAG,
         _GALLERY_STYLE_TAG,
     ):
-        if style_tag not in html:
+        # The static HTML may use a different order of equivalent attributes.
+        # Never load a feature script or stylesheet twice by comparing markup.
+        if style_tag.split('href="', 1)[1].split('"', 1)[0] not in html:
             html = html.replace("</head>", f"  {style_tag}\n</head>", 1)
     for script_tag in (
         _LEARNING_SCRIPT_TAG,
@@ -90,7 +92,7 @@ def _with_learning_assets(body: bytes, file_name: str) -> bytes:
         _TRANSCRIPT_PLAYER_SCRIPT_TAG,
         _GALLERY_SCRIPT_TAG,
     ):
-        if script_tag not in html:
+        if script_tag.split('src="', 1)[1].split('"', 1)[0] not in html:
             html = html.replace("</body>", f"  {script_tag}\n</body>", 1)
     # Workbench overrides must follow all optional feature styles.
     if "/dashboard/workbench-v18.css" not in html:
