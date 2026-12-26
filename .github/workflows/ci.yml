@@ -198,6 +198,8 @@ jobs:
         run: python3 scripts/test-feedback-flow-evidence.py
       - name: Verify alert-dialog motion and physical-target evidence
         run: python3 scripts/test-alert-dialog-motion-evidence.py
+      - name: Verify support layout interaction and raw evidence
+        run: python3 scripts/test-support-layout-evidence.py
 
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.

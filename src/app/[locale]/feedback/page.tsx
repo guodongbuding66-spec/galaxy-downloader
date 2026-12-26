@@ -1,7 +1,8 @@
 import type { Metadata } from "next"
 import { getMessages } from "next-intl/server"
-import { Mail, ShieldCheck } from "lucide-react"
+import { AtSign, Mail, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { SupportEmailText } from "@/components/support-email-text"
 import { PageStructuredData } from "@/components/page-structured-data"
 import { Footer } from "@/components/layout/footer"
 import { FEEDBACK_CONFIG } from "@/lib/feedback-config"
@@ -72,45 +73,50 @@ export default async function FeedbackPage({
     const feedbackMailto = `mailto:${FEEDBACK_CONFIG.supportEmail}?subject=${emailSubject}&body=${emailBody}`
 
     return (
-        <main id="main-content" className="min-h-screen bg-background flex flex-col">
-            <div className="flex-1 w-full mx-auto max-w-4xl px-4 py-10 sm:px-6 md:px-8 md:py-14">
-                <div className="max-w-2xl space-y-3">
-                    <div className="inline-flex items-center gap-2 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground">
-                        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                        {copy.privateFeedbackBadge}
-                    </div>
+        <main id="main-content" className="flex min-h-[calc(100dvh_-_2.75rem_-_1px_-_env(safe-area-inset-top))] flex-col bg-background">
+            <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 px-4 py-8 sm:px-6 sm:py-12 md:px-8">
+                <div className="max-w-2xl space-y-2.5">
                     <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">{copy.title}</h1>
-                    <p className="text-sm leading-6 text-muted-foreground text-pretty">{copy.metaDescription}</p>
+                    <p className="text-[15px] leading-6 text-muted-foreground text-pretty">{copy.metaDescription}</p>
+                    <div className="inline-flex max-w-full items-center gap-1.5 text-xs font-medium leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+                        <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
+                        <span>{copy.privateFeedbackBadge}</span>
+                    </div>
                 </div>
 
-                <section className="mt-8 overflow-hidden rounded-2xl border bg-card shadow-sm">
-                    <div className="p-5 sm:p-7">
-                        <div className="flex flex-col gap-6 md:flex-row md:items-center md:justify-between">
-                            <div className="min-w-0 space-y-3">
-                                <h2 className="text-lg font-semibold tracking-tight">{copy.privateFeedbackTitle}</h2>
-                                <p className="max-w-2xl text-sm leading-6 text-muted-foreground whitespace-pre-wrap text-pretty">
-                                    {copy.privateFeedbackDescription}
-                                </p>
-                                <a
-                                    href={`mailto:${FEEDBACK_CONFIG.supportEmail}`}
-                                    className="inline-flex max-w-full items-center gap-2 break-all text-sm font-medium underline decoration-border underline-offset-4 hover:decoration-foreground"
-                                >
-                                    <Mail className="h-4 w-4 shrink-0" aria-hidden="true" />
-                                    {FEEDBACK_CONFIG.supportEmail}
-                                </a>
-                            </div>
-                            <Button asChild size="lg" className="min-h-11 shrink-0">
-                                <a href={feedbackMailto}>
-                                    <Mail className="h-4 w-4" aria-hidden="true" />
-                                    {copy.emailAction}
-                                </a>
-                            </Button>
+                <section className="min-w-0 rounded-xl border bg-card p-4 sm:p-5" aria-labelledby="feedback-email-title">
+                    <div className="grid min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-start gap-3">
+                        <span className="flex size-8 items-center justify-center rounded-md bg-muted/65" aria-hidden="true">
+                            <Mail className="size-5" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0 space-y-1.5">
+                            <h2 id="feedback-email-title" className="text-lg font-semibold tracking-tight leading-snug [overflow-wrap:anywhere]">{copy.privateFeedbackTitle}</h2>
+                            <p className="text-[15px] leading-6 text-muted-foreground whitespace-pre-wrap text-pretty [overflow-wrap:anywhere]">
+                                {copy.privateFeedbackDescription}
+                            </p>
                         </div>
+                    </div>
+
+                    <div className="mt-4 flex min-w-0 flex-col items-stretch gap-2 border-t pt-4 sm:flex-row sm:flex-wrap sm:items-center">
+                        <Button asChild size="lg" className="h-auto min-h-11 min-w-11 max-w-full whitespace-normal rounded-lg px-4 py-2.5 text-[15px] leading-snug sm:w-auto">
+                            <a href={feedbackMailto} data-feedback-template>
+                                <Mail className="size-4 shrink-0" aria-hidden="true" />
+                                <span className="min-w-0 [overflow-wrap:anywhere]">{copy.emailAction}</span>
+                            </a>
+                        </Button>
+                        <a
+                            href={`mailto:${FEEDBACK_CONFIG.supportEmail}`}
+                            data-feedback-direct
+                            className="ui-pressable inline-flex min-h-11 min-w-11 max-w-full items-center justify-center gap-2 rounded-lg border border-input px-3 py-2 text-sm font-medium leading-snug text-foreground underline-offset-4 hover:bg-muted hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:w-auto"
+                        >
+                            <AtSign className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span className="min-w-0 [overflow-wrap:anywhere]"><SupportEmailText /></span>
+                        </a>
                     </div>
                 </section>
             </div>
 
-            <Footer locale={locale} dict={dict} />
+            <Footer locale={locale} dict={dict} comfortable />
 
             <PageStructuredData
                 locale={locale}
