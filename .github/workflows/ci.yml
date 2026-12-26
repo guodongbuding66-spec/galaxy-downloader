@@ -187,6 +187,9 @@ jobs:
       - name: Verify navigation motion evidence contract
         run: python3 scripts/test-navigation-motion-evidence.py
 
+      - name: Verify batch workbench raw visual evidence contract
+        run: python3 scripts/test-batch-workbench-visual-evidence.py
+
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
       - name: Typecheck web application, Worker and tests

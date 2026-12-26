@@ -62,7 +62,7 @@ export function BatchWorkbenchResultPanel({ result }: { result: LocalEngineBatch
   const copy = copyFor(pathname)
   if (!result) return null
 
-  const successful = result.acceptedCount > 0
+  const tone = result.code === 'BATCH_ACCEPTED' ? 'success' : result.code === 'BATCH_PARTIAL' || result.code === 'BATCH_STOPPED' ? 'warning' : 'error'
   const metrics = [
     [copy.acceptedCount, result.acceptedCount],
     [copy.startedCount, result.startedCount],
@@ -74,31 +74,31 @@ export function BatchWorkbenchResultPanel({ result }: { result: LocalEngineBatch
 
   return (
     <div className="mt-3 min-w-0 border-t pt-3">
-      <div role="status" className="flex items-start gap-2">
-        {successful ? (
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+      <div role="status" data-batch-receipt-tone={tone} className="flex items-start gap-2">
+        {tone === 'success' ? (
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[hsl(var(--success))]" aria-hidden="true" />
         ) : (
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <AlertTriangle className={`mt-0.5 h-4 w-4 shrink-0 ${tone === 'warning' ? 'text-[hsl(var(--warning))]' : 'text-destructive'}`} aria-hidden="true" />
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-sm font-medium">{statusTitle(result, copy)}</span>
-            <span className="rounded border px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">{receiptCode(result.code)}</span>
-            <span className="text-[10px] uppercase text-muted-foreground">{result.format}</span>
+            <span className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{statusTitle(result, copy)}</span>
+            <span className="rounded border px-1.5 py-0.5 text-xs font-medium text-muted-foreground break-all">{receiptCode(result.code)}</span>
+            <span className="text-xs uppercase text-muted-foreground">{result.format}</span>
           </div>
           {result.stoppedCode ? (
-            <div className="mt-1 text-[10px] text-muted-foreground">
+            <div className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
               {copy.stoppedCode.replace('{code}', receiptCode(result.stoppedCode))}
             </div>
           ) : null}
         </div>
       </div>
 
-      <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 border-y py-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="mt-2 grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 border-y py-3 @min-[520px]/batch:grid-cols-3 @min-[840px]/batch:grid-cols-6">
         {metrics.map(([label, value]) => (
           <div key={label} className="min-w-0 px-1">
-            <div className="text-[10px] text-muted-foreground">{label}</div>
-            <div className="mt-0.5 text-sm font-medium tabular-nums">{value}</div>
+            <div className="text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{label}</div>
+            <div className="mt-1 text-sm font-semibold tabular-nums">{value}</div>
           </div>
         ))}
       </div>
@@ -130,19 +130,19 @@ function Receipt({result, pathname}: {result: LocalEngineBatchSubmissionResult; 
     <section aria-labelledby={titleId} className="mt-3 min-w-0 space-y-2">
       <h3 id={titleId} className="text-sm font-medium">{copy.title}</h3>
       <p className="text-xs text-muted-foreground">{copy.note}</p>
-      <div className="grid gap-2 sm:grid-cols-2">
-        <label className="grid min-w-0 gap-1 text-xs">
+      <div className="grid min-w-0 gap-3 @min-[440px]/batch:grid-cols-2">
+        <label className="grid min-w-0 gap-1.5 text-[13px] font-medium">
           {copy.filter}
-          <select value={filter} className="h-9 min-w-0 rounded-md border bg-background px-2" onChange={event => {setFilter(event.target.value as ReceiptFilter); setPageIndex(0)}}>
+          <select value={filter} className="h-11 w-full min-w-0 rounded-md border bg-background px-2 text-[13px]" onChange={event => {setFilter(event.target.value as ReceiptFilter); setPageIndex(0)}}>
             {(['all', 'issue', 'rejected', 'accepted'] as const).map(kind => <option key={kind} value={kind}>{copy[kind]}</option>)}
           </select>
         </label>
-        <label className="grid min-w-0 gap-1 text-xs">
+        <label className="grid min-w-0 gap-1.5 text-[13px] font-medium">
           {copy.search}
-          <input type="search" maxLength={64} value={query} className="h-9 min-w-0 rounded-md border bg-background px-2" onChange={event => {setQuery(event.target.value); setPageIndex(0)}} />
+          <input type="search" maxLength={64} value={query} className="h-11 w-full min-w-0 rounded-md border bg-background px-2 text-[13px]" onChange={event => {setQuery(event.target.value); setPageIndex(0)}} />
         </label>
       </div>
-      <table className="w-full table-fixed text-start text-xs">
+      <table className="w-full table-fixed text-start text-xs [overflow-wrap:anywhere]">
         <caption className="sr-only">{copy.title}</caption>
         <thead className="border-y text-muted-foreground"><tr>
           <th scope="col" className="w-1/5 px-1 py-1.5 text-start font-medium">{copy.row}</th>
@@ -163,10 +163,10 @@ function Receipt({result, pathname}: {result: LocalEngineBatchSubmissionResult; 
       <p role="status" className="text-xs tabular-nums text-muted-foreground">
         {matching.length ? copy.range.replace('{first}', String(first)).replace('{last}', String(last)).replace('{total}', String(matching.length)) : copy.empty}
       </p>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" type="button" variant="outline" disabled={page === 0} onClick={() => setPageIndex(page-1)}>{copy.prev}</Button>
-        <Button size="sm" type="button" variant="outline" disabled={page+1 >= pages} onClick={() => setPageIndex(page+1)}>{copy.next}</Button>
-        <Button size="sm" type="button" variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal" disabled={!matching.length} onClick={exportRows}>{copy.export}</Button>
+      <div className="flex min-w-0 flex-wrap gap-2">
+        <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal px-3 text-[13px] leading-snug" disabled={page === 0} onClick={() => setPageIndex(page-1)}>{copy.prev}</Button>
+        <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal px-3 text-[13px] leading-snug" disabled={page+1 >= pages} onClick={() => setPageIndex(page+1)}>{copy.next}</Button>
+        <Button type="button" variant="outline" className="h-auto min-h-11 max-w-full whitespace-normal px-3 text-[13px] leading-snug" disabled={!matching.length} onClick={exportRows}>{copy.export}</Button>
       </div>
     </section>
   )
