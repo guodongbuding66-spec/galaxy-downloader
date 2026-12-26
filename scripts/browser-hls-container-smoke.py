@@ -9,6 +9,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
+from qa_evidence import capture, capture_failure
 
 
 def ff(*args):
@@ -75,7 +76,7 @@ async def main(args):
                             headers.update({'Content-Range':f'bytes 0-{len(ts)-1}/{len(ts)*2}',
                                             'Access-Control-Expose-Headers':'Content-Range'})
                         return await r.fulfill(status=206 if case=='wrong-range' else 200,body=payload,headers=headers)
-                    if url.startswith(origin+'/') and (bits.path=='/zh' or bits.path.startswith(('/assets/','/ffmpeg-core/','/icons/','/fonts/'))):
+                    if url.startswith(origin+'/') and (bits.path in ('/zh', '/zh.rsc') or bits.path.startswith(('/assets/','/ffmpeg-core/','/icons/','/fonts/'))):
                         return await r.continue_()
                     return await r.abort()
                 await context.route('**/*',intercept)
@@ -97,6 +98,7 @@ async def main(args):
                         assert not await page.get_by_text('100%',exact=True).count()
                         assert await page.get_by_role('button',name='重试',exact=True).is_enabled()
                         print(case,'no download','requests',len(requests),flush=True)
+                        await capture(page, 'hls-container', case, outcome='EXPECTED_REJECTION', checks={'downloads':0,'requests':len(requests),'pageErrors':len(errors),'retryAvailable':True})
                     else:
                         async with page.expect_download(timeout=40000) as pending:
                             await start.click()
@@ -112,6 +114,10 @@ async def main(args):
                         assert ('video/mp4' if mp4_expected else 'video/mp2t') in await page.evaluate('window.qaBlobTypes')
                         assert len(downloads)==1 and len(requests)==(2 if mp4_expected else 1) and not errors
                         print(case,d.suggested_filename,len(expected),hashlib.sha256(expected).hexdigest(),probe['format'],flush=True)
+                        await capture(page, 'hls-container', case, checks={'actualDownload':True,'bytes':len(expected),'sha256':hashlib.sha256(expected).hexdigest(),'container':probe['format']['format_name'],'fullDecode':True,'filename':d.suggested_filename,'pageErrors':len(errors)})
+                except Exception as error:
+                    await capture_failure(page,'hls-container',case,error)
+                    raise
                 finally:
                     await context.close()
             await browser.close()

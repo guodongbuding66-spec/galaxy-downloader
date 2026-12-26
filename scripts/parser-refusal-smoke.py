@@ -4,6 +4,7 @@ Usage: python scripts/parser-refusal-smoke.py http://127.0.0.1:8817 GREEN [/path
 import asyncio,sys
 from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
+from qa_evidence import capture
 origin=sys.argv[1].rstrip('/')
 assert urlsplit(origin).hostname in ('localhost','127.0.0.1')
 mode=sys.argv[2]
@@ -44,6 +45,8 @@ async def main():
    fake=await pg.get_by_role('heading',name='refusal',exact=True).count()
    good=(('next-parser' in calls)==should_fallback and not fake and calls[:1]==['document'])
    print(name, 'PASS' if good else 'DEFECT',calls,'fakeResult=',fake,flush=True)
+   if mode=='GREEN':
+    await capture(pg,'parser-refusal',name,outcome=('PASS' if should_fallback else 'EXPECTED_REJECTION') if good else 'FAIL',checks={'parserCalls':calls,'fakeResult':fake,'expectedFallback':should_fallback})
    if not good:failed.append(name)
    await ctx.close()
   await b.close()

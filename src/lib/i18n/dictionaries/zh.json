@@ -855,6 +855,7 @@
         "title": "解析结果",
         "downloadVideo": "下载视频",
         "directFileFullOnly": "此原始媒体只能完整下载，暂不支持在线播放或断点续传。",
+        "separateTrackPreviewNotice": "视频和音频是独立轨道。音频预览仅播放音轨；合成最终文件后可完整播放音画。",
         "browserDownloadVideo": "浏览器下载",
         "mergeDownloadVideo": "下载完整视频",
         "mergeDownloadVideoHint": "当前视频需要先合并音频后再下载",

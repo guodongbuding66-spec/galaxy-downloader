@@ -857,6 +857,7 @@
         "title": "Parse Result",
         "downloadVideo": "Download Video",
         "directFileFullOnly": "This original file supports full download only, not preview or resume.",
+        "separateTrackPreviewNotice": "Video and audio are separate tracks. Audio preview plays only the audio track; merge the final file for full video and sound.",
         "browserDownloadVideo": "Browser HLS",
         "mergeDownloadVideo": "Download Complete Video",
         "mergeDownloadVideoHint": "Audio and video will be merged before the download starts.",

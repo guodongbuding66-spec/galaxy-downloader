@@ -168,6 +168,14 @@ function submitCopyFor(pathname: string | null): SubmitCopy {
   return SUBMIT_COPY[locale] || SUBMIT_COPY.en
 }
 
+// A lost admission response is about the engine queue, not the exact input
+// string. Preserve only a tab-local opaque marker, never the links or receipt data.
+const REVIEW_STORAGE_KEY = 'galaxy.batch.queue-review-required'
+
+function createReviewTicket(): string {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, '0')).join('')
+}
+
 export function BatchWorkbench() {
   const pathname = usePathname()
   const copy = copyFor(pathname)
@@ -186,7 +194,63 @@ export function BatchWorkbench() {
   const inputEdit = useRef(0)
   const [guardedInput, setGuardedInput] = useState<string | null>(null)
   const [repeatConfirmed, setRepeatConfirmed] = useState(false)
-  const repeatGuard = guardedInput !== null && guardedInput === input
+  const [receiptReviewNeeded, setReceiptReviewNeeded] = useState(false)
+  const [receiptReviewReady, setReceiptReviewReady] = useState(false)
+  const [receiptStorageFailed, setReceiptStorageFailed] = useState(false)
+  const receiptStorageFailedRef = useRef(false)
+  const repeatGuard = receiptReviewNeeded || (guardedInput !== null && guardedInput === input)
+  const reviewTicket = useRef<string | null>(null)
+  useEffect(() => {
+    const restore = () => {
+      try {
+        if (receiptStorageFailedRef.current) return
+        const pending = Boolean(sessionStorage.getItem(REVIEW_STORAGE_KEY))
+        setReceiptReviewNeeded(pending || reviewTicket.current !== null)
+        setRepeatConfirmed(false)
+      } catch {
+        receiptStorageFailedRef.current = true
+        setReceiptStorageFailed(true)
+        setReceiptReviewNeeded(true)
+      } finally {
+        setReceiptReviewReady(true)
+      }
+    }
+    restore()
+    // A document restored from the back/forward cache may have an old view
+    // of the tab's session marker and a stale confirmation checkbox.
+    const restoreFromCache = (event: PageTransitionEvent) => { if (event.persisted) restore() }
+    window.addEventListener('pageshow', restoreFromCache)
+    return () => window.removeEventListener('pageshow', restoreFromCache)
+  }, [])
+  function markReceiptReview(needed: boolean): boolean {
+    if (receiptStorageFailedRef.current) return false
+    setReceiptReviewNeeded(needed)
+    try {
+      if (needed) {
+        const ticket = createReviewTicket()
+        reviewTicket.current = ticket
+        sessionStorage.setItem(REVIEW_STORAGE_KEY, ticket)
+        // A silent no-op storage implementation is not a durable marker.
+        if (sessionStorage.getItem(REVIEW_STORAGE_KEY) !== ticket) throw new Error('Queue review marker not verified')
+      } else {
+        const current = sessionStorage.getItem(REVIEW_STORAGE_KEY)
+        // A previously unmounted workbench's reply must not erase the review
+        // marker of a newer submission started after navigating back.
+        if (current === reviewTicket.current) {
+          sessionStorage.removeItem(REVIEW_STORAGE_KEY)
+          if (sessionStorage.getItem(REVIEW_STORAGE_KEY) === current) throw new Error('Queue review marker not cleared')
+        } else if (current) setReceiptReviewNeeded(true)
+        reviewTicket.current = null
+      }
+      return true
+    } catch {
+      // No mutation is dispatched without a verified tab-session marker.
+      receiptStorageFailedRef.current = true
+      setReceiptStorageFailed(true)
+      setReceiptReviewNeeded(true)
+      return false
+    }
+  }
   const [submissionError, setSubmissionError] = useState('')
   const [submissionResult, setSubmissionResult] = useState<LocalEngineBatchSubmissionResult | null>(null)
   const [planOptions, setPlanOptions] = useState(() => createDefaultLocalEngineBatchPlanOptions())
@@ -266,7 +330,9 @@ export function BatchWorkbench() {
   }
 
   const handleSubmitBatch = async () => {
-    if (!canContinue || !bridge?.batchDownloadReady || queueFull || inputError || inFlight.current || (repeatGuard && !repeatConfirmed)) return
+    if (!receiptReviewReady || receiptStorageFailedRef.current || !canContinue || !bridge?.batchDownloadReady || queueFull || inputError || inFlight.current || (repeatGuard && !repeatConfirmed)) return
+    // Write BEFORE admission starts; no POST without a verified marker.
+    if (!markReceiptReview(true)) return
     inFlight.current = true
     ++inputEdit.current
     setRepeatConfirmed(false)
@@ -286,7 +352,8 @@ export function BatchWorkbench() {
       setSubmissionResult(result)
       if (result.stoppedCode === 'ENGINE_HANDOFF_TIMEOUT' || result.stoppedCode === 'INTERNAL_ERROR') {
         setGuardedInput(input)
-        setSubmissionError(receiptCopy.uncertain)
+      } else {
+        markReceiptReview(false)
       }
       if (result.acceptedCount > 0) {
         setGuardedInput(input)
@@ -296,10 +363,11 @@ export function BatchWorkbench() {
       }
       await refreshBridge()
     } catch (error) {
-      if (error instanceof LocalEngineBridgeSubmissionError && error.code === 'BATCH_RECEIPT_UNKNOWN') {
+      if (error instanceof LocalEngineBridgeSubmissionError && ['BATCH_RECEIPT_UNKNOWN', 'ENGINE_HANDOFF_TIMEOUT', 'INTERNAL_ERROR'].includes(error.code)) {
         setGuardedInput(input)
-        setSubmissionError(receiptCopy.uncertain)
       } else {
+        // A typed client error is not a complete admission receipt: even
+        // malformed 4xx/5xx bodies remain uncertain until the queue is checked.
         setSubmissionError(error instanceof Error ? error.message : String(error))
       }
       await refreshBridge()
@@ -503,10 +571,10 @@ export function BatchWorkbench() {
           }}
         />
 
-        {repeatGuard && !submitting ? (
+        {repeatGuard && !receiptStorageFailed && !submitting ? (
           <label className="mt-3 flex items-start gap-2 text-xs">
-            <input type="checkbox" className="mt-0.5" checked={repeatConfirmed} onChange={e => setRepeatConfirmed(e.target.checked)} />
-            <span>{receiptCopy.repeat}</span>
+            <input id="batch-reviewed-queue" type="checkbox" className="mt-0.5" checked={repeatConfirmed} onChange={e => setRepeatConfirmed(e.target.checked)} />
+            <span>{receiptReviewNeeded ? receiptCopy.review : receiptCopy.repeat}</span>
           </label>
         ) : null}
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -515,7 +583,7 @@ export function BatchWorkbench() {
             type="button"
             size="sm"
             className="shrink-0 sm:min-w-56"
-            disabled={!canContinue || !bridge?.batchDownloadReady || queueFull || submitting || (repeatGuard && !repeatConfirmed) || Boolean(inputError || limitError)}
+            disabled={!receiptReviewReady || receiptStorageFailed || !canContinue || !bridge?.batchDownloadReady || queueFull || submitting || (repeatGuard && !repeatConfirmed) || Boolean(inputError || limitError)}
             onClick={() => void handleSubmitBatch()}
           >
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}
@@ -529,6 +597,11 @@ export function BatchWorkbench() {
           </Button>
         </div>
 
+        {receiptStorageFailed ? (
+          <p data-batch-review-storage role="alert" className="mt-2 text-[11px] font-medium text-destructive">{receiptCopy.storageUnavailable}</p>
+        ) : receiptReviewNeeded && !submitting ? (
+          <p data-batch-review-required role="alert" className="mt-2 text-[11px] font-medium text-destructive">{receiptCopy.uncertain} {receiptCopy.reviewScope}</p>
+        ) : null}
         {submissionError ? (
           <p role="alert" className="mt-2 text-[11px] font-medium text-destructive">{submissionError}</p>
         ) : null}

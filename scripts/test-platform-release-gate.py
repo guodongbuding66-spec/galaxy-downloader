@@ -25,7 +25,9 @@ def passing_row(platform: str) -> dict[str, object]:
     return {
         "platform": platform,
         "status": "PASS",
+        "evidence":"PREFIX_ONLY","complete_file_verified":False,"detected_platform":platform,
         "fixture_url": f"https://fixtures.example/{platform}",
+        "fixture_url_sha256":"a"*64,
         "fixture_media": ["video"],
         "parse": {"ok": True, "status": 200, "kind": "json"},
         "video": {"ok": True, "status": 206, "kind": "iso-bmff", "bytes_read": 512},
@@ -42,10 +44,15 @@ class PlatformReleaseGateTests(unittest.TestCase):
         self.assertTrue(CRITICAL_PLATFORMS.issubset(self.platforms))
 
     def report(self) -> dict[str, object]:
-        return {"results": [passing_row(platform) for platform in self.platforms]}
+        return {"apiBase":"https://configured-api.example.org","apiScope":"configured-endpoint","scope":"declared-media-prefix-only","completeFilesVerified":0,"results": [passing_row(platform) for platform in self.platforms]}
 
     def test_all_33_pass(self) -> None:
         self.assertEqual(evaluate_report(self.report(), self.platforms), [])
+
+    def test_loopback_report_cannot_satisfy_live_gate(self):
+        payload=self.report()
+        payload["apiBase"]="http://127.0.0.1:4567"
+        self.assertTrue(any("loopback" in problem for problem in evaluate_report(payload,self.platforms)))
 
     def test_partial_skip_and_fail_are_blocking(self) -> None:
         for status in ("PARTIAL", "SKIP", "FAIL"):
@@ -125,6 +132,69 @@ class PlatformSmokeEvidenceTests(unittest.TestCase):
         self.assertEqual(len(fixtures["vimeo"]), 1)
         self.assertEqual(fixtures["vimeo"][0].source, "reviewed-override")
 
+    def test_prefix_is_not_wrong_platform_or_invalid_range(self) -> None:
+        smoke = self.smoke
+        wrong = (smoke.ProbeResult(True, 200, "application/json", kind="json"),
+                 {"success": True, "data": {"platform": "generic", "kind": "video"}})
+        fixture = smoke.FixtureCandidate("https://fixture.invalid/approved", "fixture")
+        with patch.object(smoke, "parse_source", return_value=wrong), patch.object(smoke, "probe_media_url") as download:
+            result = smoke.run_platform("youtube", [fixture], "http://127.0.0.1:9", 3)
+        self.assertNotEqual(result.status, "PASS")
+        download.assert_not_called()
+        data = b"RIFF"+bytes(4)+b"WAVE"+bytes(32)
+        generic = "https://fixture.invalid/asset"
+        for status, headers in [
+            (206, {"content-type":"audio/wav","content-range":"bytes 200-243/444"}),
+            (206, {"content-type":"audio/wav","content-range":"bytes 0-999/1000"}),
+            (206, {"content-type":"audio/wav"}),
+            (200, {"content-type":"audio/wav","content-length":"123"}),
+        ]:
+            with patch.object(smoke,"request_prefix",return_value=(status,headers,data,generic)):
+                self.assertFalse(smoke.probe_media_url(generic,3).ok,headers)
+
+    def test_hls_denial_and_wrong_primary_type(self) -> None:
+        smoke=self.smoke
+        url="https://fixture.invalid/manifest"
+        for directive in ('#EXT-X-KEY:METHOD=AES-128,URI="key"','#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="key"'):
+            playlist=("#EXTM3U\n"+directive+"\n#EXTINF:1,\nsegment\n").encode()
+            with patch.object(smoke,"request_prefix",return_value=(200,{"content-type":"application/vnd.apple.mpegurl"},playlist,url)) as probe:
+                self.assertFalse(smoke.probe_media_url(url,3).ok)
+                probe.assert_called_once()
+        playlist=b"#EXTM3U\n#EXTINF:1,\nsegment\n"
+        with patch.object(smoke,"request_prefix",side_effect=[
+            (200,{"content-type":"application/vnd.apple.mpegurl"},playlist,url),
+            (200,{"content-type":"audio/wav"},b"RIFF"+bytes(4)+b"WAVE"+bytes(32),"https://fixture.invalid/segment"),
+        ]):
+            result=smoke.probe_media_url(url,3)
+            self.assertFalse(smoke.primary_probe_ok(result,"video"))
+            self.assertTrue(smoke.primary_probe_ok(result,"audio"))
+
+    def test_failed_fixture_report_counts_actual_attempts_and_last_id(self) -> None:
+        smoke=self.smoke
+        a,b,c=[smoke.FixtureCandidate("https://fixture.invalid/"+x,"fixture-"+x) for x in "abc"]
+        with patch.object(smoke,"parse_source",side_effect=[
+            (smoke.ProbeResult(False,502),None),(smoke.ProbeResult(False,403),None)
+        ]):
+            result=smoke.run_platform("generic",[a,b,c],"http://127.0.0.1:9",3)
+        self.assertEqual(result.attempted_fixtures,2)
+        self.assertEqual(result.fixture_source,b.source)
+        self.assertEqual(result.fixture_url,b.url)
+
+    def test_report_never_labels_prefix_as_complete_or_publishes_signed_fixture(self):
+        smoke=self.smoke
+        row=smoke.PlatformResult("generic",fixture_url="https://fixture.invalid/asset?token=SECRET",fixture_source="reviewed-override",status="PASS")
+        data=smoke.report_row(row)
+        self.assertEqual(data["evidence"],"PREFIX_ONLY")
+        self.assertIs(data["complete_file_verified"],False)
+        self.assertNotIn("SECRET",json.dumps(data))
+        self.assertEqual(len(data["fixture_url_sha256"]),64)
+        row.status="FAIL";row.parse=smoke.ProbeResult(False,451)
+        self.assertEqual(smoke.evidence_level(row),"SOURCE_REFUSED")
+        row.parse=smoke.ProbeResult(True,200)
+        self.assertEqual(smoke.evidence_level(row),"METADATA_ONLY")
+        row.status="SKIP"
+        self.assertEqual(smoke.evidence_level(row),"NOT_TESTED")
+
     def test_actual_loopback_media_prefix_and_denial_stop(self) -> None:
         # Real bounded HTTP response handling; controlled, self-created silent
         # fixture. This integration deliberately never contacts any public site.
@@ -137,9 +207,9 @@ class PlatformSmokeEvidenceTests(unittest.TestCase):
                 endpoint = self.path.split("?")[0]
                 calls.append(endpoint)
                 if endpoint == "/api/parse":
-                    status, mime, body = 200, "application/json", b'{"success":true,"data":{"kind":"video"}}'
+                    status, mime, body = 200, "application/json", b'{"success":true,"data":{"kind":"video","platform":"generic"}}'
                     if mode["value"] == "hls-wrapped":
-                        body = b'{"success":true,"data":{"kind":"video","videoAudioMode":"separate","downloadAudioUrl":"https://fixture.invalid/audio"}}'
+                        body = b'{"success":true,"data":{"platform":"generic","kind":"video","videoAudioMode":"separate","downloadAudioUrl":"https://fixture.invalid/audio"}}'
                     if mode["value"] in ("parse-denied", "parse-denied-400"):
                         if mode["value"] == "parse-denied-400":
                             status = 400

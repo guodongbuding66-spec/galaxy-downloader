@@ -28,6 +28,7 @@ def torrent_snapshot_text(snapshot: Aria2TransferSnapshot) -> tuple[str, str]:
     if p.eta: parts.append(f"剩余 {p.eta}")
     if p.connections: parts.append(f"连接 {p.connections}")
     if snapshot.attempt: parts.append(f"尝试 {snapshot.attempt}/{snapshot.max_attempts}")
+    if snapshot.manual_resumes: parts.append(f"手动续传 {snapshot.manual_resumes} 次")
     if snapshot.error and snapshot.state in {"failed", "retrying"}: parts.append(snapshot.error[:180])
     if snapshot.state == "completed": parts.append(str(snapshot.destination))
     return primary, " · ".join(parts) or "aria2c 已就绪"
@@ -97,10 +98,16 @@ def _install_torrent_tab(window, dialog: tk.Toplevel, engine_module) -> None:
     start_btn.pack(side="left"); pause_btn.pack(side="left", padx=(8,0)); resume_btn.pack(side="left", padx=(8,0)); retry_btn.pack(side="left", padx=(8,0)); cancel_btn.pack(side="right")
 
     def session(): return getattr(window, "_galaxy_aria2_torrent_session", None)
-    def render(s: Aria2TransferSnapshot) -> None:
+    def render(_snapshot: Aria2TransferSnapshot) -> None:
         def apply() -> None:
             try:
                 if not dialog.winfo_exists(): return
+                # A callback may have been scheduled before a retry, resume
+                # or replacement session. Read the live owner on Tk's thread,
+                # never repaint controls using that old captured snapshot.
+                owner = session()
+                if owner is None: return
+                s = owner.snapshot()
                 a, b = torrent_snapshot_text(s); status.set(a); detail.set(b); pct.set(float(s.progress.percent))
                 locked = s.state in _ACTIVE or s.state == "paused"
                 entry.configure(state="disabled" if locked else "normal"); _enabled(choose_btn, not locked)

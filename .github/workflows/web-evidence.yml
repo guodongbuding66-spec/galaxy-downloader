@@ -1,0 +1,90 @@
+name: Web screenshot acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-evidence-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controlled-browser:
+    name: Screenshot checks (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [media, converter, batch, readiness]
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+      - name: Build exact candidate
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Install controlled browser tools
+        run: |
+          python3 -m pip install playwright==1.62.0
+          python3 -m playwright install --with-deps chromium
+          if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
+      - name: Execute real UI tests and save screenshot receipts
+        env:
+          QA_SUITE: ${{ matrix.suite }}
+          GALAXY_QA_EVIDENCE_DIR: ${{ runner.temp }}/galaxy-web-evidence
+        run: |
+          set -euo pipefail
+          python3 scripts/test-qa-evidence.py
+          mkdir -p "$GALAXY_QA_EVIDENCE_DIR"
+          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > /tmp/galaxy-evidence-worker.log 2>&1 &
+          worker=$!
+          trap 'kill "$worker" 2>/dev/null || true; tail -n 25 /tmp/galaxy-evidence-worker.log' EXIT
+          origin=http://127.0.0.1:8787
+          ready=false
+          for attempt in $(seq 1 90); do
+            if curl --noproxy '*' -fsS --max-time 2 "$origin/build-info.json" > "$GALAXY_QA_EVIDENCE_DIR/build-info.json"; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          python3 -c 'import json,os,subprocess; from pathlib import Path; p=json.loads((Path(os.environ["GALAXY_QA_EVIDENCE_DIR"])/"build-info.json").read_text()); assert p["commit"]==subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip() and p["tree"]==subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip() and not p["trackedChanges"], p'
+          if [ "$QA_SUITE" = media ]; then
+            python3 scripts/browser-hls-container-smoke.py --origin "$origin"
+            python3 scripts/browser-hls-range-smoke.py --origin "$origin"
+            python3 scripts/browser-douyin-export-smoke.py --origin "$origin"
+            python3 scripts/parser-refusal-smoke.py "$origin" GREEN
+          elif [ "$QA_SUITE" = converter ]; then
+            python3 scripts/local-image-layout-smoke.py --origin "$origin"
+          elif [ "$QA_SUITE" = batch ]; then
+            python3 scripts/batch-uncertain-receipt-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR"
+            for mode in read quota noop; do
+              python3 scripts/batch-uncertain-receipt-smoke.py --origin "$origin" --locales zh,en --widths 390 --storage-failure "$mode" --screens "$GALAXY_QA_EVIDENCE_DIR"
+            done
+          elif [ "$QA_SUITE" = readiness ]; then
+            python3 scripts/separate-preview-readiness-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR"
+          else
+            exit 1
+          fi
+          python3 scripts/verify-qa-evidence.py "$GALAXY_QA_EVIDENCE_DIR" --suite "$QA_SUITE"
+          python3 -c 'import json,os; from pathlib import Path; root=Path(os.environ["GALAXY_QA_EVIDENCE_DIR"]); info=json.loads((root/"build-info.json").read_text()); (root/"completion.json").write_text(json.dumps({"suite":os.environ["QA_SUITE"],"allAssertionsPassed":True,"build":info,"scope":"controlled-browser-not-external-platform-acceptance"},indent=2)+"\n")'
+      - name: Upload original screenshots and receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: galaxy-web-evidence-${{ matrix.suite }}
+          path: ${{ runner.temp }}/galaxy-web-evidence/
+          if-no-files-found: warn
+          retention-days: 30

@@ -114,6 +114,7 @@ def _detail(snapshot: Aria2TransferSnapshot) -> str:
     if progress.eta: parts.append(f"剩余 {progress.eta}")
     if progress.connections: parts.append(f"连接 {progress.connections}")
     if snapshot.attempt: parts.append(f"尝试 {snapshot.attempt}/{snapshot.max_attempts}")
+    if snapshot.manual_resumes: parts.append(f"手动续传 {snapshot.manual_resumes} 次")
     if snapshot.error and snapshot.state in {"failed", "retrying"}: parts.append(snapshot.error[:220])
     return " · ".join(parts) or "aria2c 本机传输"
 

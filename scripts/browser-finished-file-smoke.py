@@ -47,6 +47,12 @@ async def smoke(args):
     site = urlsplit(origin)
     if site.scheme not in ['http', 'https'] or not site.netloc or site.path:
         raise ValueError('Use an origin, not a page or file URL')
+    evidence_dir=args.evidence_dir
+    if evidence_dir:
+        if site.hostname not in ('localhost','127.0.0.1','::1') or site.username or site.password or site.query or site.fragment:
+            raise ValueError('Evidence captures require a loopback origin')
+        evidence_dir.mkdir(parents=True,exist_ok=True)
+    evidence=[]
     source = 'https://gallery.example.invalid/watch/synthetic-colour'
     sources = {kind: f'https://fixtures.example.invalid/{basename}' for kind, basename in
                [('video', 'video.mp4'), ('audio', 'audio.m4a')]}
@@ -126,7 +132,7 @@ async def smoke(args):
                                     return await r.continue_()
                                 except BrowserError:
                                     return  # expected when an aborted attempt finishes
-                        if u.path == '/' + locale or u.path.startswith(('/assets/', '/ffmpeg-core/', '/icons/', '/fonts/')):
+                        if u.path in ('/' + locale, '/' + locale + '.rsc') or u.path.startswith(('/assets/', '/ffmpeg-core/', '/icons/', '/fonts/')):
                             return await r.continue_()
                         return await r.abort()
                     await context.route('**/*', route)
@@ -204,6 +210,18 @@ async def smoke(args):
                                           'bytes': output.stat().st_size, 'sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
                                           'tracks': ['h264 96x96', 'aac mono 16000Hz'], 'externalCore': external_core,
                                           'worker': urlsplit(mux).path, 'downloads': len(downloads)}), flush=True)
+                        if evidence_dir:
+                            name=f"mux-{case}-{locale}.png"
+                            await page.screenshot(path=evidence_dir/name,full_page=True,animations='disabled')
+                            evidence.append({"fixtureScope":"self-created silent colour + digital silence",
+                                "evidence":"COMPLETE_FILE_FIXTURE","realUiDownload":True,
+                                "case":case,"bytes":output.stat().st_size,
+                                "outputSha256":hashlib.sha256(output.read_bytes()).hexdigest(),
+                                "inputVideoSha256":hashlib.sha256((root/'video.mp4').read_bytes()).hexdigest(),
+                                "inputAudioSha256":hashlib.sha256((root/'audio.m4a').read_bytes()).hexdigest(),
+                                "durationSeconds":3,"fullDecode":True,"tracks":["h264 96x96","aac mono 16000Hz"],
+                                "screenshot":name})
+                            (evidence_dir/"mux-evidence.json").write_text(json.dumps(evidence,indent=2),encoding='utf-8')
                     finally:
                         release.set()
                         await context.close()
@@ -215,6 +233,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin', default='http://127.0.0.1:8787')
     parser.add_argument('--chromium')
+    parser.add_argument('--evidence-dir',type=Path)
     parser.add_argument('--use-env-proxy', action='store_true')
     parser.add_argument('--errors-only', action='store_true', help='Run only the twelve localized failure scenarios')
     asyncio.run(smoke(parser.parse_args()))
