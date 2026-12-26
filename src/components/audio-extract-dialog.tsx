@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useId, useState, type ChangeEvent, type DragEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 
 import { AlertCircle, CheckCircle2, Loader2, Music } from 'lucide-react'
 import * as Tabs from '@radix-ui/react-tabs'
@@ -19,11 +19,14 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
-import { useFFmpeg, type FFmpegStatus } from '@/hooks/use-ffmpeg'
+import { useFFmpeg, type FFmpegStatus, type FFmpegOutcome } from '@/hooks/use-ffmpeg'
 import { useDictionary } from '@/i18n/client'
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors'
 import { toast } from '@/lib/deferred-toast'
 import { requestUnifiedParse } from '@/lib/unified-parse'
+import { fetchMediaResource } from '@/lib/media-download-access'
+import { readCompleteMediaBlob } from '@/lib/whole-media-response'
+import { localizedMediaToolError } from '@/lib/media-tool-errors'
 import { cn, downloadFile, formatBytes, sanitizeFilename } from '@/lib/utils'
 
 interface AudioExtractDialogProps {
@@ -160,7 +163,22 @@ function resolveResultTaskAction(task: AudioExtractTask | null | undefined): Res
     return null
 }
 
-export function AudioExtractDialog({
+function taskIdentity(task: AudioExtractTask | null | undefined) {
+    return task ? JSON.stringify([
+        task.action, task.mediaActions?.video, task.mediaActions?.audio,
+        task.audioUrl, task.videoUrl, task.sourceUrl, task.title,
+    ]) : null
+}
+
+// A controlled close/reopen or a change of result identity is a new session.
+// Keying the task owner gives React fresh state immediately instead of
+// clearing old state later in an exit-animation effect.
+export function AudioExtractDialog(props:AudioExtractDialogProps) {
+    const key=JSON.stringify([props.open,props.entry??'toolbar',taskIdentity(props.autoExtractTask)])
+    return <AudioExtractDialogSession key={key} {...props}/>
+}
+
+function AudioExtractDialogSession({
     open,
     onOpenChange,
     entry = 'toolbar',
@@ -176,15 +194,33 @@ export function AudioExtractDialog({
     const [mergeAudioFile, setMergeAudioFile] = useState<File | null>(null)
     const [stage, setStage] = useState<AudioToolStage>('idle')
     const [errorMessage, setErrorMessage] = useState('')
+    // One dialog owns one operation, across parsing, remote reads and local
+    // conversion. A second event in the same render cannot start a duplicate.
+    const taskRef = useRef<AbortController | null>(null)
+    const generationRef=useRef(0)
+    const abortTask = useCallback(() => { generationRef.current+=1; taskRef.current?.abort(); taskRef.current = null }, [])
+    const claimTask = useCallback(() => {
+        if (taskRef.current) return null
+        const controller = new AbortController()
+        taskRef.current = controller
+        return controller
+    }, [])
+    const finishTask = useCallback((controller: AbortController, outcome: FFmpegOutcome) => {
+        if (!controller.signal.aborted && taskRef.current === controller) {
+            setStage(outcome === 'cancelled' ? 'idle' : outcome)
+        }
+    }, [])
+    const releaseTask = useCallback((controller: AbortController) => {
+        if (taskRef.current === controller) taskRef.current = null
+    }, [])
+    useLayoutEffect(() => abortTask, [abortTask])
     const { status, progress, progressInfo, error, extractAudio, extractAudioFromFile, mergeVideoAndAudio, reset, cancel } = useFFmpeg()
     const resultTaskAction = resolveResultTaskAction(autoExtractTask)
-    const autoTaskKey = autoExtractTask
-        ? `${autoExtractTask.action ?? ''}::${autoExtractTask.mediaActions?.video ?? ''}::${autoExtractTask.mediaActions?.audio ?? ''}::${autoExtractTask.audioUrl ?? ''}::${autoExtractTask.videoUrl ?? ''}::${autoExtractTask.sourceUrl ?? ''}::${autoExtractTask.title ?? ''}`
-        : null
+    const autoTaskKey = taskIdentity(autoExtractTask)
 
     const ffmpegProcessing = PROCESSING_STATUSES.has(status)
     const showProgress = ffmpegProcessing
-    const isBusy = stage === 'parsing' || stage === 'preparing-merge' || stage === 'direct-downloading' || stage === 'reading-file' || ffmpegProcessing
+    const isBusy = stage === 'parsing' || stage === 'preparing-merge' || stage === 'direct-downloading' || stage === 'reading-file' || stage === 'fallback-extracting' || ffmpegProcessing
     const toolbarDescription = mode === 'merge'
         ? dict.audioTool.mergeDescription
         : dict.audioTool.extractDescription
@@ -265,20 +301,11 @@ export function AudioExtractDialog({
     const fetchRemoteFile = useCallback(async (
         sourceUrl: string,
         fileKind: 'video' | 'audio',
-        title: string
+        title: string, signal: AbortSignal
     ): Promise<File> => {
-        const response = await fetch(sourceUrl, {
-            cache: 'no-store',
-        })
-
-        if (!response.ok) {
-            throw new Error(dict.errors.downloadError)
-        }
-
-        const blob = await response.blob()
-        if (blob.size === 0) {
-            throw new Error(dict.errors.fileEmpty)
-        }
+        const response = await fetchMediaResource(sourceUrl, {cache:'no-store',signal})
+        const blob = await readCompleteMediaBlob(response, fileKind==='video'?MAX_VIDEO_FILE_SIZE:MAX_AUDIO_FILE_SIZE,signal)
+        signal.throwIfAborted()
 
         const fallbackExtension = fileKind === 'video' ? 'mp4' : 'm4a'
         const extension = getExtensionFromUrl(sourceUrl)
@@ -288,14 +315,17 @@ export function AudioExtractDialog({
         return new File([blob], filename, {
             type: blob.type || response.headers.get('content-type') || undefined,
         })
-    }, [dict.errors.downloadError, dict.errors.fileEmpty, dict.history.unknownTitle])
+    }, [dict.history.unknownTitle])
 
     const statusText = (() => {
+        if (stage === 'error' || status === 'error') return errorMessage || error || dict.errors.downloadError
+        if (stage === 'completed' || status === 'completed') return dict.audioTool.statusCompleted
+        if (stage === 'download-started') return dict.audioTool.statusDownloadStarted
         if (stage === 'parsing') {
             return dict.audioTool.statusParsing
         }
 
-        if (stage === 'preparing-merge') {
+        if (stage === 'preparing-merge' && status === 'idle') {
             return dict.audioTool.statusPreparingMerge
         }
 
@@ -303,7 +333,7 @@ export function AudioExtractDialog({
             return dict.audioTool.statusDirectDownloading
         }
 
-        if (stage === 'fallback-extracting') {
+        if (stage === 'fallback-extracting' && status === 'idle') {
             return dict.audioTool.statusFallbackExtracting
         }
 
@@ -324,7 +354,7 @@ export function AudioExtractDialog({
         }
 
         if (mode === 'file') {
-            if (stage === 'reading-file') {
+            if (stage === 'reading-file' && status === 'idle') {
                 return dict.audioTool.statusReadingFile
             }
 
@@ -352,40 +382,34 @@ export function AudioExtractDialog({
             return dict.extractAudio.converting.replace('{progress}', String(Math.floor(progress)))
         }
 
-        if (stage === 'completed' || status === 'completed') {
-            return dict.audioTool.statusCompleted
-        }
-
-        if (stage === 'error' || status === 'error') {
-            return errorMessage || error || dict.errors.downloadError
-        }
-
         return (entry === 'result' && resultTaskAction === 'merge-video') || mode === 'merge'
             ? dict.audioTool.statusMergeIdle
             : dict.audioTool.statusIdle
     })()
 
-    useEffect(() => {
-        if (!open) {
-            const timer = window.setTimeout(() => {
-                setSelectedFile(null)
-                setMergeVideoFile(null)
-                setMergeAudioFile(null)
-                setStage('idle')
-                setErrorMessage('')
-                setMode('file')
-                reset()
-            }, 150)
+    const clearDialog = useCallback(() => {
+        abortTask()
+        cancel()
+        setSelectedFile(null)
+        setMergeVideoFile(null)
+        setMergeAudioFile(null)
+        setStage('idle')
+        setErrorMessage('')
+        setMode('file')
+    }, [abortTask, cancel])
 
-            return () => window.clearTimeout(timer)
-        }
-    }, [open, reset])
+    const clearResult = useCallback(() => {
+        setErrorMessage('')
+        setStage('idle')
+        reset()
+    }, [reset])
 
     const runAutoExtractTask = useCallback(async (task: AudioExtractTask) => {
-        if (status === 'error') {
-            reset()
-        }
-
+        const controller = claimTask()
+        if (!controller) return
+        const signal = controller.signal
+        const finish = (outcome: FFmpegOutcome) => finishTask(controller,outcome)
+        reset()
         setErrorMessage('')
 
         try {
@@ -394,16 +418,17 @@ export function AudioExtractDialog({
 
             if (initialTaskAction === 'extract-audio' && task.videoUrl) {
                 setStage('fallback-extracting')
-                await extractAudio(task.videoUrl, outputTitle)
+                finish(await extractAudio(task.videoUrl, outputTitle))
                 return
             }
 
             if (initialTaskAction === 'merge-video' && task.videoUrl && task.audioUrl) {
                 setStage('preparing-merge')
                 const [videoFile, audioFile] = await Promise.all([
-                    fetchRemoteFile(task.videoUrl, 'video', outputTitle),
-                    fetchRemoteFile(task.audioUrl, 'audio', outputTitle),
+                    fetchRemoteFile(task.videoUrl, 'video', outputTitle, signal),
+                    fetchRemoteFile(task.audioUrl, 'audio', outputTitle, signal),
                 ])
+                signal.throwIfAborted()
 
                 if (
                     !validateMergeVideoFile(videoFile)
@@ -413,21 +438,20 @@ export function AudioExtractDialog({
                     return
                 }
 
-                setStage('idle')
-                await mergeVideoAndAudio(videoFile, audioFile, outputTitle)
+                finish(await mergeVideoAndAudio(videoFile, audioFile, outputTitle))
                 return
             }
 
             if (!initialTaskAction && task.audioUrl) {
                 setStage('direct-downloading')
                 downloadFile(task.audioUrl)
-                setStage('completed')
+                setStage('download-started')
                 return
             }
 
             if (!initialTaskAction && task.videoUrl) {
                 setStage('fallback-extracting')
-                await extractAudio(task.videoUrl, outputTitle)
+                finish(await extractAudio(task.videoUrl, outputTitle))
                 return
             }
 
@@ -437,7 +461,8 @@ export function AudioExtractDialog({
             }
 
             setStage('parsing')
-            const apiResult = await requestUnifiedParse(task.sourceUrl.trim())
+            const apiResult = await requestUnifiedParse(task.sourceUrl.trim(), signal)
+            signal.throwIfAborted()
             const parsed = apiResult.data
             const audioDownloadUrl = parsed.downloadAudioUrl || parsed.originDownloadAudioUrl || null
             const videoDownloadUrl = parsed.downloadVideoUrl || parsed.originDownloadVideoUrl || null
@@ -457,20 +482,22 @@ export function AudioExtractDialog({
             if (!resolvedTaskAction && parsedActions.audioAction === 'direct-download' && audioDownloadUrl) {
                 setStage('direct-downloading')
                 downloadFile(audioDownloadUrl)
-                setStage('completed')
+                setStage('download-started')
                 return
             }
 
             if (resolvedTaskAction === 'merge-video') {
                 if (!videoDownloadUrl || !audioDownloadUrl) {
-                    throw new Error(dict.audioTool.noMergeSource)
+                    setValidationError(dict.audioTool.noMergeSource)
+                    return
                 }
 
                 setStage('preparing-merge')
                 const [videoFile, audioFile] = await Promise.all([
-                    fetchRemoteFile(videoDownloadUrl, 'video', resolvedTitle),
-                    fetchRemoteFile(audioDownloadUrl, 'audio', resolvedTitle),
+                    fetchRemoteFile(videoDownloadUrl, 'video', resolvedTitle, signal),
+                    fetchRemoteFile(audioDownloadUrl, 'audio', resolvedTitle, signal),
                 ])
+                signal.throwIfAborted()
 
                 if (
                     !validateMergeVideoFile(videoFile)
@@ -480,36 +507,38 @@ export function AudioExtractDialog({
                     return
                 }
 
-                setStage('idle')
-                await mergeVideoAndAudio(videoFile, audioFile, resolvedTitle)
+                finish(await mergeVideoAndAudio(videoFile, audioFile, resolvedTitle))
                 return
             }
 
             if (resolvedTaskAction === 'extract-audio') {
                 if (!videoDownloadUrl) {
-                    throw new Error(dict.audioTool.noAudioSource)
+                    setValidationError(dict.audioTool.noAudioSource)
+                    return
                 }
 
                 setStage('fallback-extracting')
-                await extractAudio(videoDownloadUrl, resolvedTitle)
+                finish(await extractAudio(videoDownloadUrl, resolvedTitle))
                 return
             }
 
             if (videoDownloadUrl) {
                 setStage('fallback-extracting')
-                await extractAudio(videoDownloadUrl, resolvedTitle)
+                finish(await extractAudio(videoDownloadUrl, resolvedTitle))
                 return
             }
 
             if (audioDownloadUrl) {
                 setStage('direct-downloading')
                 downloadFile(audioDownloadUrl)
-                setStage('completed')
+                setStage('download-started')
                 return
             }
 
-            throw new Error(dict.audioTool.noAudioSource)
+            setValidationError(dict.audioTool.noAudioSource)
         } catch (err) {
+            if (signal.aborted) return
+            controller.abort() // Cancel the sibling remote track, if still reading.
             if (isApiRequestError(err)) {
                 console.error('Audio tool auto parse failed', {
                     code: err.code,
@@ -517,34 +546,45 @@ export function AudioExtractDialog({
                     requestId: err.requestId,
                     details: err.details,
                 })
+            } else {
+                console.error('Audio tool operation failed', err)
             }
 
-            const resolvedMessage = resolveApiErrorMessage(err, dict)
+            // Unknown worker/transport/API diagnostic strings are not
+            // translated user copy. Keep them in diagnostics, never mix
+            // English technical messages into another language.
+            const resolvedMessage = localizedMediaToolError(err, dict) ??
+                (isApiRequestError(err) && err.code && Object.prototype.hasOwnProperty.call(dict.errors.api,err.code)
+                    ? resolveApiErrorMessage(err, dict) : dict.errors.downloadError)
             setStage('error')
             setErrorMessage(resolvedMessage)
             toast.error(dict.errors.downloadFailed, {
                 description: resolvedMessage,
             })
+        } finally {
+            releaseTask(controller)
         }
     }, [
+        claimTask,
+        finishTask,
+        releaseTask,
         dict,
         extractAudio,
         fetchRemoteFile,
         mergeVideoAndAudio,
         reset,
         setValidationError,
-        status,
         validateMergeAudioFile,
         validateMergeTotalSize,
         validateMergeVideoFile,
     ])
 
     const handleExtractFileSelect = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+        if (taskRef.current || isBusy) return
         const file = event.target.files?.[0]
         if (!file) return
 
-        setErrorMessage('')
-        setStage('idle')
+        clearResult()
 
         if (!validateExtractVideoFile(file)) {
             setSelectedFile(null)
@@ -553,17 +593,17 @@ export function AudioExtractDialog({
         }
 
         setSelectedFile(file)
-    }, [validateExtractVideoFile])
+    }, [validateExtractVideoFile, clearResult, isBusy])
 
     const handleExtractFileDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
         event.preventDefault()
         event.stopPropagation()
+        if (taskRef.current || isBusy) return
 
         const file = event.dataTransfer.files?.[0]
         if (!file) return
 
-        setErrorMessage('')
-        setStage('idle')
+        clearResult()
 
         if (!validateExtractVideoFile(file)) {
             setSelectedFile(null)
@@ -571,14 +611,14 @@ export function AudioExtractDialog({
         }
 
         setSelectedFile(file)
-    }, [validateExtractVideoFile])
+    }, [validateExtractVideoFile, clearResult, isBusy])
 
     const handleMergeVideoSelect = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+        if (taskRef.current || isBusy) return
         const file = event.target.files?.[0]
         if (!file) return
 
-        setErrorMessage('')
-        setStage('idle')
+        clearResult()
 
         if (!validateMergeVideoFile(file) || !validateMergeTotalSize(file, mergeAudioFile)) {
             event.target.value = ''
@@ -586,14 +626,14 @@ export function AudioExtractDialog({
         }
 
         setMergeVideoFile(file)
-    }, [mergeAudioFile, validateMergeTotalSize, validateMergeVideoFile])
+    }, [mergeAudioFile, validateMergeTotalSize, validateMergeVideoFile, clearResult, isBusy])
 
     const handleMergeAudioSelect = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+        if (taskRef.current || isBusy) return
         const file = event.target.files?.[0]
         if (!file) return
 
-        setErrorMessage('')
-        setStage('idle')
+        clearResult()
 
         if (!validateMergeAudioFile(file) || !validateMergeTotalSize(mergeVideoFile, file)) {
             event.target.value = ''
@@ -601,41 +641,41 @@ export function AudioExtractDialog({
         }
 
         setMergeAudioFile(file)
-    }, [mergeVideoFile, validateMergeAudioFile, validateMergeTotalSize])
+    }, [mergeVideoFile, validateMergeAudioFile, validateMergeTotalSize, clearResult, isBusy])
 
     const handleMergeVideoDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
         event.preventDefault()
         event.stopPropagation()
+        if (taskRef.current || isBusy) return
 
         const file = event.dataTransfer.files?.[0]
         if (!file) return
 
-        setErrorMessage('')
-        setStage('idle')
+        clearResult()
 
         if (!validateMergeVideoFile(file) || !validateMergeTotalSize(file, mergeAudioFile)) {
             return
         }
 
         setMergeVideoFile(file)
-    }, [mergeAudioFile, validateMergeTotalSize, validateMergeVideoFile])
+    }, [mergeAudioFile, validateMergeTotalSize, validateMergeVideoFile, clearResult, isBusy])
 
     const handleMergeAudioDrop = useCallback((event: DragEvent<HTMLDivElement>) => {
         event.preventDefault()
         event.stopPropagation()
+        if (taskRef.current || isBusy) return
 
         const file = event.dataTransfer.files?.[0]
         if (!file) return
 
-        setErrorMessage('')
-        setStage('idle')
+        clearResult()
 
         if (!validateMergeAudioFile(file) || !validateMergeTotalSize(mergeVideoFile, file)) {
             return
         }
 
         setMergeAudioFile(file)
-    }, [mergeVideoFile, validateMergeAudioFile, validateMergeTotalSize])
+    }, [mergeVideoFile, validateMergeAudioFile, validateMergeTotalSize, clearResult, isBusy])
 
     const handleDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
         event.preventDefault()
@@ -643,63 +683,62 @@ export function AudioExtractDialog({
     }, [])
 
     const handleClearExtractFile = useCallback(() => {
+        if (taskRef.current || isBusy) return
         setSelectedFile(null)
         setErrorMessage('')
         setStage('idle')
         reset()
-    }, [reset])
+    }, [reset, isBusy])
 
     const handleClearMergeVideo = useCallback(() => {
+        if (taskRef.current || isBusy) return
         setMergeVideoFile(null)
         setErrorMessage('')
         setStage('idle')
         reset()
-    }, [reset])
+    }, [reset, isBusy])
 
     const handleClearMergeAudio = useCallback(() => {
+        if (taskRef.current || isBusy) return
         setMergeAudioFile(null)
         setErrorMessage('')
         setStage('idle')
         reset()
-    }, [reset])
+    }, [reset, isBusy])
 
     const handleExtractFile = async () => {
+        if (taskRef.current || isBusy) return
         if (!selectedFile) {
             setValidationError(dict.errors.emptyUrl)
             return
         }
-
-        if (status === 'error') {
-            reset()
-        }
-
+        const controller = claimTask()
+        if (!controller) return
         setStage('reading-file')
         setErrorMessage('')
-        await extractAudioFromFile(selectedFile, selectedFile.name.replace(/\.[^.]+$/, ''))
+        try {
+            finishTask(controller,await extractAudioFromFile(selectedFile, selectedFile.name.replace(/\.[^.]+$/, '')))
+        } finally { releaseTask(controller) }
     }
 
     const handleMerge = async () => {
+        if (taskRef.current || isBusy) return
         if (!mergeVideoFile) {
             setValidationError(dict.errors.noVideoSelected)
             return
         }
-
         if (!mergeAudioFile) {
             setValidationError(dict.errors.noAudioSelected)
             return
         }
-
-        if (!validateMergeTotalSize(mergeVideoFile, mergeAudioFile)) {
-            return
-        }
-
-        if (status === 'error') {
-            reset()
-        }
-
-        setStage('idle')
+        if (!validateMergeTotalSize(mergeVideoFile, mergeAudioFile)) return
+        const controller = claimTask()
+        if (!controller) return
+        setStage('preparing-merge')
         setErrorMessage('')
-        await mergeVideoAndAudio(mergeVideoFile, mergeAudioFile, mergeVideoFile.name.replace(/\.[^.]+$/, ''))
+        try {
+            finishTask(controller,await mergeVideoAndAudio(mergeVideoFile, mergeAudioFile, mergeVideoFile.name.replace(/\.[^.]+$/, '')))
+        } finally { releaseTask(controller) }
     }
 
     useEffect(() => {
@@ -711,20 +750,18 @@ export function AudioExtractDialog({
             return
         }
 
+        const generation=generationRef.current
         const timer = window.setTimeout(() => {
-            void runAutoExtractTask(autoExtractTask)
+            if (generationRef.current===generation) void runAutoExtractTask(autoExtractTask)
         }, 0)
 
         return () => window.clearTimeout(timer)
     }, [autoExtractTask, autoTaskKey, entry, ffmpegProcessing, open, runAutoExtractTask, stage, status])
 
     const handleDialogOpenChange = useCallback((nextOpen: boolean) => {
-        if (!nextOpen) {
-            cancel()
-        }
-
+        if (!nextOpen) clearDialog()
         onOpenChange(nextOpen)
-    }, [cancel, onOpenChange])
+    }, [clearDialog, onOpenChange])
 
     const statusPanel = (
         <div className="rounded-md border bg-muted/30 p-3 space-y-2">
@@ -752,6 +789,7 @@ export function AudioExtractDialog({
     return (
         <Dialog open={open} onOpenChange={handleDialogOpenChange}>
             <DialogContent
+                closeLabel={dict.audioTool.closeButton}
                 className="flex max-h-[calc(100vh-2rem)] max-w-2xl flex-col overflow-hidden p-4 sm:max-h-[90vh] sm:p-6"
                 onInteractOutside={(event) => {
                     event.preventDefault()
@@ -785,10 +823,11 @@ export function AudioExtractDialog({
                             onRetry={() => void runAutoExtractTask(autoExtractTask)}
                         />
                     ) : (
-                        <Tabs.Root value={mode} onValueChange={(value) => setMode(value as ExtractMode)} className="space-y-4">
+                        <Tabs.Root value={mode} onValueChange={(value) => { if (!taskRef.current && !isBusy && value!==mode) { clearResult(); setMode(value as ExtractMode) } }} className="space-y-4">
                             <Tabs.List className="grid grid-cols-2 rounded-lg bg-muted p-1">
                                 <Tabs.Trigger
                                     value="file"
+                                    disabled={isBusy}
                                     className={cn(
                                         'inline-flex items-center justify-center rounded-md px-3 py-1.5 text-sm font-medium transition-all',
                                         mode === 'file'
@@ -800,6 +839,7 @@ export function AudioExtractDialog({
                                 </Tabs.Trigger>
                                 <Tabs.Trigger
                                     value="merge"
+                                    disabled={isBusy}
                                     className={cn(
                                         'inline-flex items-center justify-center rounded-md px-3 py-1.5 text-sm font-medium transition-all',
                                         mode === 'merge'

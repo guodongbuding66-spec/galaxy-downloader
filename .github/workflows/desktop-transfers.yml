@@ -7,8 +7,10 @@ on:
       - 'local-engine/desktop_transfers_legacy.py'
       - 'local-engine/desktop_aria2_transfer.py'
       - 'local-engine/aria2_transfer.py'
+      - 'local-engine/aria2_output_guard.py'
       - 'local-engine/aria2_task_provider.py'
       - 'local-engine/local_task_provider.py'
+      - 'local-engine/job_history.py'
       - 'local-engine/task_center.py'
       - 'local-engine/transfer_center.py'
       - 'local-engine/transfer_center_legacy.py'
@@ -18,6 +20,11 @@ on:
       - 'scripts/test-local-desktop-transfers.py'
       - 'scripts/test-local-desktop-qr-transfer.py'
       - 'scripts/test-local-aria2-transfer.py'
+      - 'scripts/test-local-aria2-history.py'
+      - 'scripts/test-local-aria2-output.py'
+      - 'scripts/test-native-aria2-output-safety.py'
+      - 'scripts/test-native-aria2-history.py'
+      - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-aria2-interaction.py'
       - 'scripts/test-native-aria2-protocol-labels.py'
       - 'scripts/test-local-qr-transfer.py'
@@ -29,8 +36,10 @@ on:
       - 'local-engine/desktop_transfers_legacy.py'
       - 'local-engine/desktop_aria2_transfer.py'
       - 'local-engine/aria2_transfer.py'
+      - 'local-engine/aria2_output_guard.py'
       - 'local-engine/aria2_task_provider.py'
       - 'local-engine/local_task_provider.py'
+      - 'local-engine/job_history.py'
       - 'local-engine/task_center.py'
       - 'local-engine/transfer_center.py'
       - 'local-engine/transfer_center_legacy.py'
@@ -40,6 +49,11 @@ on:
       - 'scripts/test-local-desktop-transfers.py'
       - 'scripts/test-local-desktop-qr-transfer.py'
       - 'scripts/test-local-aria2-transfer.py'
+      - 'scripts/test-local-aria2-history.py'
+      - 'scripts/test-local-aria2-output.py'
+      - 'scripts/test-native-aria2-output-safety.py'
+      - 'scripts/test-native-aria2-history.py'
+      - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-aria2-interaction.py'
       - 'scripts/test-native-aria2-protocol-labels.py'
       - 'scripts/test-local-qr-transfer.py'
@@ -64,6 +78,7 @@ jobs:
           local-engine/desktop_transfers_legacy.py
           local-engine/desktop_aria2_transfer.py
           local-engine/aria2_transfer.py
+          local-engine/aria2_output_guard.py
           local-engine/aria2_task_provider.py
           local-engine/local_task_provider.py
           local-engine/task_center.py
@@ -76,6 +91,9 @@ jobs:
           scripts/test-local-aria2-transfer.py
           scripts/test-local-qr-transfer.py
       - run: python scripts/test-local-aria2-transfer.py
+      - run: python scripts/test-local-aria2-history.py
+      - name: Actual OS no-replace publication and session output guards
+        run: python scripts/test-local-aria2-output.py
       - run: python scripts/test-local-desktop-transfers.py
       - run: python scripts/test-local-desktop-qr-transfer.py
       - run: python scripts/test-local-qr-transfer.py
@@ -103,6 +121,10 @@ jobs:
           export GALAXY_LOCAL_BRIDGE_PORT=18188
           mkdir -p "$GALAXY_HOME"
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-protocol-labels.py --screens "${{ runner.temp }}/galaxy-native-screens/protocol-labels"
+          export GALAXY_LOCAL_BRIDGE_PORT=18189
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-history.py --screens "${{ runner.temp }}/galaxy-native-screens/history"
+          export GALAXY_LOCAL_BRIDGE_PORT=18190
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-output-safety.py --screens "${{ runner.temp }}/galaxy-native-screens/output-safety"
       - name: Upload native interaction screenshot evidence
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

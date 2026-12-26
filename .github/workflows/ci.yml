@@ -18,26 +18,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
+  native-policy:
+    name: Native policy regressions
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
-      - name: Set up pnpm and Node.js
-        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
-        with:
-          version: 11.8.0
-          runtime: node@22
-          cache: true
-          install: false
-
-      - name: Install dependencies
+      - name: Install native dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y python3-tk
-          pnpm install --frozen-lockfile
           python3 -m pip install -r local-engine/requirements.txt
 
       - name: Validate Python media policies
@@ -159,6 +151,30 @@ jobs:
           python3 scripts/test-local-desktop-managed-tool-actions.py
           python3 scripts/test-local-release-notes.py
 
+  web-build:
+    name: Web unit, lint and exact build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      bundle_sha: ${{ steps.bundle.outputs.sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify shard and strict aggregation contract
+        run: python3 scripts/test-ci-browser-shards.py
+
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
       - name: Typecheck web application, Worker and tests
@@ -176,53 +192,132 @@ jobs:
       - name: Build production bundle
         run: pnpm build
 
-      - name: Install Chromium for viewport regression
+      - name: Freeze the single exact build for all shards
+        id: bundle
         run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/galaxy-ci-build/dist.tar.gz"
+          digest=$(python3 scripts/ci-browser-shards.py pack --archive "$archive")
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Share the build inside this workflow run
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-web-build
+          path: ${{ runner.temp }}/galaxy-ci-build/dist.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  browser-shards:
+    name: Browser regression (${{ matrix.shard }})
+    needs: web-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [navigation, media, image-conversion, queue, collection, audio]
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      BROWSER_SHARD: ${{ matrix.shard }}
+      BUILD_BUNDLE_SHA: ${{ needs.web-build.outputs.bundle_sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Set up pnpm and Node.js
+        uses: pnpm/setup@703c52620218391530e48b9e8870d5c0082e1b9b # v2.1.0
+        with:
+          version: 11.8.0
+          runtime: node@22
+          cache: true
+          install: false
+
+      - name: Install the same pinned runtime and browser test tools
+        run: |
+          pnpm install --frozen-lockfile
           python3 -m pip install playwright==1.62.0
           python3 -m playwright install --with-deps chromium
           if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
 
-      - name: Validate platform catalog across responsive layouts
+      - name: Download the exact build from this workflow
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-web-build
+          path: ${{ runner.temp }}/galaxy-ci-build
+          digest-mismatch: error
+
+      - name: Verify and unpack the exact build
+        run: python3 scripts/ci-browser-shards.py unpack --archive "$RUNNER_TEMP/galaxy-ci-build/dist.tar.gz" --sha256 "$BUILD_BUNDLE_SHA"
+
+      - name: Run the assigned real Chromium regressions
         env:
-          WRANGLER_SEND_METRICS: 'false'
+          CI_BROWSER_EVIDENCE: ${{ runner.temp }}/galaxy-ci-browser
         run: |
           set -euo pipefail
-          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > /tmp/galaxy-layout-worker.log 2>&1 &
+          mkdir -p "$CI_BROWSER_EVIDENCE"
+          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > "$CI_BROWSER_EVIDENCE/worker.log" 2>&1 &
           worker=$!
-          trap 'kill "$worker" 2>/dev/null || true; tail -n 30 /tmp/galaxy-layout-worker.log' EXIT
+          trap 'kill "$worker" 2>/dev/null || true; tail -n 30 "$CI_BROWSER_EVIDENCE/worker.log"' EXIT
+          origin=http://127.0.0.1:8787
           ready=false
           for attempt in $(seq 1 90); do
-            if curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8787/build-info.json; then
+            if curl --noproxy '*' -fsS --max-time 2 "$origin/build-info.json" > "$CI_BROWSER_EVIDENCE/served-build-info.json"; then
               ready=true
               break
             fi
             sleep 1
           done
           test "$ready" = true
-          python3 scripts/navigation-accessibility-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/locale-navigation-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/platform-grid-layout-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/history-cross-tab-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/browser-finished-file-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/browser-douyin-export-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/video-preview-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/batch-receipt-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/public-photo-catalog-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/image-relay-denial-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/direct-raster-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/local-image-converter-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/local-image-layout-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/local-image-size-target-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/local-image-queue-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/image-cross-admission-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/collection-offline-reader-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/collection-integrity-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/collection-cancel-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/collection-archive-denial-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/collection-zip-packing-smoke.py --origin http://127.0.0.1:8787
-          python3 scripts/collection-snapshot-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/ci-browser-shards.py run --shard "$BROWSER_SHARD" --origin "$origin" --served-build-info "$CI_BROWSER_EVIDENCE/served-build-info.json" --bundle-sha "$BUILD_BUNDLE_SHA" --receipt "$CI_BROWSER_EVIDENCE/receipt.json" 2>&1 | tee "$CI_BROWSER_EVIDENCE/browser.log"
+
+      - name: Retain per-test results for strict aggregation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ci-browser-receipt-${{ matrix.shard }}
+          path: ${{ runner.temp }}/galaxy-ci-browser/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  # Retain the existing required check *name*. A failed, skipped, cancelled or
+  # missing upstream group must never appear as success.
+  validate:
+    name: validate
+    if: ${{ always() }}
+    needs: [native-policy, web-build, browser-shards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      NATIVE_RESULT: ${{ needs.native-policy.result }}
+      WEB_RESULT: ${{ needs.web-build.result }}
+      BROWSER_RESULT: ${{ needs.browser-shards.result }}
+      BUILD_BUNDLE_SHA: ${{ needs.web-build.outputs.bundle_sha }}
+    steps:
+      - name: Reject any non-successful upstream group
+        run: |
+          set -euo pipefail
+          printf 'native=%s web=%s browser=%s\n' "$NATIVE_RESULT" "$WEB_RESULT" "$BROWSER_RESULT"
+          test "$NATIVE_RESULT" = success
+          test "$WEB_RESULT" = success
+          test "$BROWSER_RESULT" = success
+
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      - name: Download every shard receipt from this workflow
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ci-browser-receipt-*
+          path: ${{ runner.temp }}/galaxy-ci-receipts
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Require all 26 tests (24 original + 2 audio) and identical source/build fingerprints
+        run: python3 scripts/ci-browser-shards.py verify --evidence "$RUNNER_TEMP/galaxy-ci-receipts" --bundle-sha "$BUILD_BUNDLE_SHA"
 
   codeql:
     name: CodeQL (${{ matrix.language }})

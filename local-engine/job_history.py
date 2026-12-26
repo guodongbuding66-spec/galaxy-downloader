@@ -3,12 +3,15 @@ from __future__ import annotations
 from runtime_storage import state_dir as runtime_state_dir
 
 import json
+import re
+import os
+import tempfile
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from batch_identity import batch_identity_from_payload
@@ -18,6 +21,10 @@ from workspace_policy import load_workspace_preferences
 HISTORY_FILENAME = "download-history.json"
 DEFAULT_MAX_HISTORY_ITEMS = 80
 _HISTORY_LOCK = threading.Lock()
+_HISTORY_GENERATION = 0
+_HISTORY_CLEAR_HOOKS: list[Callable[[Any, int], None]] = []
+_ARIA2_TASK_ID = re.compile(r"aria2-[a-f0-9]{16}")
+_ARIA2_TYPES = frozenset({"HTTP", "HTTPS", "Magnet", "Torrent", "aria2"})
 _TERMINAL_STATES = {"completed", "failed", "cancelled"}
 _SAFE_YOUTUBE_QUERY_KEYS = {"v", "list", "index"}
 _RETRY_PAYLOAD_KEYS = {
@@ -207,12 +214,62 @@ def _failure_fields(detail: str, state: str) -> dict[str, Any]:
     }
 
 
+def _aria2_completed_file(engine_module, value: object) -> str:
+    """Only a confirmed local output, never a filename derived from a URL."""
+    if not value:
+        return ""
+    try:
+        candidate = Path(str(value)).expanduser()
+        # Avoid URL-like/query-like filenames in this privacy-sensitive
+        # provider, and never treat a symlink as the completed output.
+        if not re.fullmatch(r"[\w .()\-]{1,180}", candidate.name, flags=re.UNICODE):
+            return ""
+        if candidate.is_symlink() or not candidate.is_file():
+            return ""
+        return _safe_download_path(engine_module, candidate)
+    except (OSError, RuntimeError, ValueError):
+        return ""
+
+
+def _clean_aria2_item(engine_module, value: dict[str, Any], state: str) -> dict[str, Any] | None:
+    task_id = str(value.get("id") or "")
+    if not _ARIA2_TASK_ID.fullmatch(task_id):
+        return None
+    task_type = str(value.get("videoQuality") or "")
+    if task_type not in _ARIA2_TYPES:
+        task_type = "aria2"
+    file_path = _aria2_completed_file(engine_module, value.get("filePath")) if state == "completed" and task_type in {"HTTP", "HTTPS"} else ""
+    file_name = Path(file_path).name if file_path else ""
+    try:
+        timestamp = datetime.fromisoformat(str(value.get("finishedAt") or "").replace("Z", "+00:00"))
+        finished_at = timestamp.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if timestamp.tzinfo is not None else ""
+    except (TypeError, ValueError, OverflowError):
+        finished_at = ""
+    # Explicit whitelist: no raw source/path-to-source, URL, magnet, title,
+    # stderr, cookies, headers or retry payload from the session are admitted.
+    # Reopening historical aria2 tasks cannot launch a new download.
+    detail = {"completed": "aria2 传输已完成。", "failed": "aria2 传输未完成。", "cancelled": "aria2 传输已取消。"}[state]
+    return {
+        "id": task_id, "providerId": "aria2", "finishedAt": finished_at,
+        "state": state, "label": file_name or f"{task_type} 下载",
+        "sourceHost": "aria2", "sourceUrl": "", "detail": detail,
+        "fileName": file_name, "filePath": file_path, "videoQuality": task_type,
+        "audioQuality": "", "collectionMode": "", "batchId": None,
+        "batchIndex": None, "batchSize": None, "durationSeconds": 0.0,
+        "retryPayload": {}, "retryable": False, "smartRetryable": False,
+        "failureCategory": "", "failureLabel": "",
+        "failureAdvice": "历史记录不保留原始链接。重启后如需下载，请重新选择来源。" if state != "completed" else "",
+    }
+
+
 def _clean_item(engine_module, value: object) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     state = str(value.get("state") or "").strip().lower()
     if state not in _TERMINAL_STATES:
         return None
+    if value.get("providerId") == "aria2":
+        return _clean_aria2_item(engine_module, value, state)
     source_url, source_host = _redacted_source_url(value.get("sourceUrl"))
     file_path = _safe_download_path(engine_module, value.get("filePath"))
     file_name = _safe_text(value.get("fileName"), 220)
@@ -268,12 +325,24 @@ def load_history(engine_module) -> list[dict[str, Any]]:
 def _write_history(engine_module, items: list[dict[str, Any]]) -> None:
     limit = _history_limit(engine_module)
     path = _history_path(engine_module)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps(items[:limit], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    temporary: Path | None = None
+    try:
+        # Unique adjacent temp avoids a partially written history replacing
+        # the old file, and prevents overlapping processes sharing .tmp.
+        # Cross-process read/modify/write coordination remains separate.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=".download-history-", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(items[:limit], stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def append_history(engine_module, item: dict[str, Any]) -> dict[str, Any] | None:
@@ -282,12 +351,51 @@ def append_history(engine_module, item: dict[str, Any]) -> dict[str, Any] | None
         return None
     with _HISTORY_LOCK:
         history = load_history(engine_module)
+        if cleaned.get("providerId") == "aria2":
+            history = [record for record in history if not (
+                record.get("providerId") == "aria2" and record.get("id") == cleaned["id"]
+            )]
         history.insert(0, cleaned)
         _write_history(engine_module, history)
     return cleaned
 
 
+def register_history_clear_hook(callback: Callable[[Any, int], None]) -> None:
+    if callback not in _HISTORY_CLEAR_HOOKS:
+        _HISTORY_CLEAR_HOOKS.append(callback)
+
+
+def record_aria2_terminal_history(engine_module, task_id: str, task_type: str, state: str,
+                                 *, completed_file: Path | None = None) -> tuple[int, str]:
+    """Upsert one terminal session. The generation orders it against Clear.
+
+    The receipt is (generation, saved/disabled/failed). A failed storage
+    operation cannot change the actual transfer's terminal status.
+    """
+    with _HISTORY_LOCK:
+        generation = _HISTORY_GENERATION
+        try:
+            if not bool(load_workspace_preferences(engine_module).get("historyEnabled", True)):
+                return generation, "disabled"
+            item = _clean_item(engine_module, {
+                "providerId": "aria2", "id": task_id, "state": state,
+                "videoQuality": task_type, "filePath": str(completed_file or ""),
+                "finishedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            })
+            if item is None:
+                return generation, "failed"
+            history = [record for record in load_history(engine_module) if not (
+                record.get("providerId") == "aria2" and record.get("id") == task_id
+            )]
+            history.insert(0, item)
+            _write_history(engine_module, history)
+            return generation, "saved"
+        except Exception:
+            return generation, "failed"
+
+
 def clear_history(engine_module) -> int:
+    global _HISTORY_GENERATION
     with _HISTORY_LOCK:
         history = load_history(engine_module)
         path = _history_path(engine_module)
@@ -297,7 +405,15 @@ def clear_history(engine_module) -> int:
             pass
         except OSError:
             _write_history(engine_module, [])
-        return len(history)
+        _HISTORY_GENERATION += 1
+        generation = _HISTORY_GENERATION
+    # Never take provider/session locks while holding the history lock.
+    for hook in tuple(_HISTORY_CLEAR_HOOKS):
+        try:
+            hook(engine_module, generation)
+        except Exception:
+            pass
+    return len(history)
 
 
 def _history_record(engine_module, job: Any, snapshot: dict[str, Any], last_path: object, duration: float) -> dict[str, Any]:

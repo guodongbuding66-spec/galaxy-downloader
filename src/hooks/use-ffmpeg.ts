@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useLayoutEffect } from 'react';
 import type { FFmpegStage, ProgressInfo } from '@/lib/ffmpeg';
 import { sanitizeFilename } from '@/lib/utils';
+import { useDictionary } from '@/i18n/client';
+import { localizedMediaToolError } from '@/lib/media-tool-errors';
 
 export type FFmpegStatus =
   | 'idle'
@@ -15,34 +17,28 @@ export type FFmpegStatus =
   | 'completed'
   | 'error';
 
+export type FFmpegOutcome = 'completed' | 'error' | 'cancelled';
+
 export interface UseFFmpegReturn {
   status: FFmpegStatus;
   progress: number;
   progressInfo: ProgressInfo | null;
   error: string | null;
-  extractAudio: (videoUrl: string, title: string) => Promise<void>;
-  extractAudioFromFile: (file: File, title?: string) => Promise<void>;
-  mergeVideoAndAudio: (videoFile: File, audioFile: File, title?: string) => Promise<void>;
+  extractAudio: (videoUrl: string, title: string) => Promise<FFmpegOutcome>;
+  extractAudioFromFile: (file: File, title?: string) => Promise<FFmpegOutcome>;
+  mergeVideoAndAudio: (videoFile: File, audioFile: File, title?: string) => Promise<FFmpegOutcome>;
   reset: () => void;
   cancel: () => void;
 }
 
 export function useFFmpeg(): UseFFmpegReturn {
+  const dict = useDictionary();
   const [status, setStatus] = useState<FFmpegStatus>('idle');
   const [progress, setProgress] = useState(0);
   const [progressInfo, setProgressInfo] = useState<ProgressInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const activeTaskIdRef = useRef(0);
   const activeAbortControllerRef = useRef<AbortController | null>(null);
-  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearCompletionTimer = useCallback(() => {
-    if (completionTimerRef.current) {
-      clearTimeout(completionTimerRef.current);
-      completionTimerRef.current = null;
-    }
-  }, []);
-
   const clearViewState = useCallback(() => {
     setStatus('idle');
     setProgress(0);
@@ -65,8 +61,7 @@ export function useFFmpeg(): UseFFmpegReturn {
     activeTaskIdRef.current += 1;
     activeAbortControllerRef.current?.abort();
     activeAbortControllerRef.current = null;
-    clearCompletionTimer();
-  }, [clearCompletionTimer]);
+  }, []);
 
   const beginTask = useCallback(() => {
     invalidateActiveTask();
@@ -84,22 +79,17 @@ export function useFFmpeg(): UseFFmpegReturn {
     };
   }, [clearViewState, invalidateActiveTask]);
 
-  const completeWithReset = useCallback((taskId: number) => {
-    if (!applyIfActive(taskId, () => {
+  const completeTask = useCallback((taskId: number) => {
+    applyIfActive(taskId, () => {
+      activeTaskIdRef.current += 1; // Ignore any late worker progress after completion.
       activeAbortControllerRef.current = null;
       setStatus('completed');
-    })) {
-      return;
-    }
-
-    clearCompletionTimer();
-    completionTimerRef.current = setTimeout(() => {
-      applyIfActive(taskId, () => {
-        activeAbortControllerRef.current = null;
-        clearViewState();
-      });
-    }, 2000);
-  }, [applyIfActive, clearCompletionTimer, clearViewState]);
+      setProgress(100);
+      setProgressInfo(null);
+    });
+    // Terminal state belongs to the task until an explicit reset/new task.
+    // A transient toast/timer must never turn a completed job back into busy.
+  }, [applyIfActive]);
 
   const cancel = useCallback(() => {
     invalidateActiveTask();
@@ -112,12 +102,11 @@ export function useFFmpeg(): UseFFmpegReturn {
     clearViewState();
   }, [clearViewState, invalidateActiveTask]);
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     invalidateActiveTask();
-    clearCompletionTimer();
-  }, [clearCompletionTimer, invalidateActiveTask]);
+  }, [invalidateActiveTask]);
 
-  const extractAudio = useCallback(async (videoUrl: string, title: string) => {
+  const extractAudio = useCallback(async (videoUrl: string, title: string): Promise<FFmpegOutcome> => {
     const { taskId, signal } = beginTask();
 
     try {
@@ -138,30 +127,28 @@ export function useFFmpeg(): UseFFmpegReturn {
       });
 
       if (!isTaskActive(taskId)) {
-        return;
+        return 'cancelled';
       }
 
       // Trigger download
       downloadBlob(audioBlob, `${sanitizeFilename(title)}.mp3`);
-      completeWithReset(taskId);
+      completeTask(taskId);
+      return 'completed';
 
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return;
-      }
-
-      if (!isTaskActive(taskId)) {
-        return;
-      }
+      if (signal.aborted || !isTaskActive(taskId)) return 'cancelled';
+      activeTaskIdRef.current += 1;
+      activeAbortControllerRef.current = null;
 
       console.error('Extract audio error:', err);
       setStatus('error');
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      setError(errorMessage || 'Unknown error');
+      const errorMessage = localizedMediaToolError(err, dict) ?? dict.errors.downloadError;
+      setError(errorMessage);
+      return 'error';
     }
-  }, [applyIfActive, beginTask, completeWithReset, isTaskActive]);
+  }, [applyIfActive, beginTask, completeTask, isTaskActive, dict]);
 
-  const extractAudioFromFile = useCallback(async (file: File, title?: string) => {
+  const extractAudioFromFile = useCallback(async (file: File, title?: string): Promise<FFmpegOutcome> => {
     const { taskId, signal } = beginTask();
 
     try {
@@ -183,31 +170,25 @@ export function useFFmpeg(): UseFFmpegReturn {
         },
       });
 
-      if (!isTaskActive(taskId)) {
-        return;
-      }
+      if (!isTaskActive(taskId)) return 'cancelled';
 
-      // Trigger download
       downloadBlob(audioBlob, `${sanitizeFilename(outputTitle)}.mp3`);
-      completeWithReset(taskId);
+      completeTask(taskId);
+      return 'completed';
 
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return;
-      }
-
-      if (!isTaskActive(taskId)) {
-        return;
-      }
-
+      if (signal.aborted || !isTaskActive(taskId)) return 'cancelled';
+      activeTaskIdRef.current += 1;
+      activeAbortControllerRef.current = null;
       console.error('Extract audio from file error:', err);
       setStatus('error');
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      setError(errorMessage || 'Unknown error');
+      const errorMessage = localizedMediaToolError(err, dict) ?? dict.errors.downloadError;
+      setError(errorMessage);
+      return 'error';
     }
-  }, [applyIfActive, beginTask, completeWithReset, isTaskActive]);
+  }, [applyIfActive, beginTask, completeTask, isTaskActive, dict]);
 
-  const mergeVideoAndAudio = useCallback(async (videoFile: File, audioFile: File, title?: string) => {
+  const mergeVideoAndAudio = useCallback(async (videoFile: File, audioFile: File, title?: string): Promise<FFmpegOutcome> => {
     const { taskId, signal } = beginTask();
 
     try {
@@ -230,26 +211,24 @@ export function useFFmpeg(): UseFFmpegReturn {
       });
 
       if (!isTaskActive(taskId)) {
-        return;
+        return 'cancelled';
       }
 
       downloadBlob(mergedBlob, `${sanitizeFilename(outputTitle)}.mp4`);
-      completeWithReset(taskId);
+      completeTask(taskId);
+      return 'completed';
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return;
-      }
-
-      if (!isTaskActive(taskId)) {
-        return;
-      }
+      if (signal.aborted || !isTaskActive(taskId)) return 'cancelled';
+      activeTaskIdRef.current += 1;
+      activeAbortControllerRef.current = null;
 
       console.error('Merge video and audio error:', err);
       setStatus('error');
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      setError(errorMessage || 'Unknown error');
+      const errorMessage = localizedMediaToolError(err, dict) ?? dict.errors.downloadError;
+      setError(errorMessage);
+      return 'error';
     }
-  }, [applyIfActive, beginTask, completeWithReset, isTaskActive]);
+  }, [applyIfActive, beginTask, completeTask, isTaskActive, dict]);
 
   return { status, progress, progressInfo, error, extractAudio, extractAudioFromFile, mergeVideoAndAudio, reset, cancel };
 }

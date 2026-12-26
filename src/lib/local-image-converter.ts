@@ -1,7 +1,8 @@
 import { rasterExtension, sniffRasterType } from './raster-image-file'
 import { decodeStaticGif, paintStaticGif, GifDecodeError, GIF_DECODE_BUDGET_MS } from './local-static-gif'
+import { isClassicTiff, inspectTiff, decodeTiff, paintTiff, encodeTiff, canonicalTiff, allocateTiff, validateTiffOutput, TIFF_BUDGET_MS, TiffError, type DecodedTiff } from './local-tiff'
 
-export const FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp'] as const
+export const FORMATS = ['image/png', 'image/jpeg', 'image/webp', 'image/bmp', 'image/tiff'] as const
 export type ImageFormat = (typeof FORMATS)[number]
 export const IMAGE_LIMITS = { files: 8, fileBytes: 16 * 1024 * 1024, batchBytes: 48 * 1024 * 1024, side: 8192, pixels: 16_000_000 } as const
 export type Failure = 'invalid' | 'large' | 'animated' | 'unsupported' | 'batch' | 'output' | 'settings' | 'complex' | 'coverTooSmall' | 'targetUnmet'
@@ -38,21 +39,21 @@ export type ExactImageLayout = {
 }
 export type ImageSizeTarget = { maximumBytes: number; minimumQuality: number }
 /** Optional opaque matte. Undefined keeps legacy format-specific defaults:
- * PNG/WebP retain alpha; JPEG/BMP use white. */
-export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout; target?: ImageSizeTarget; background?: string }
+ * PNG/WebP/TIFF RGBA/BMP32 retain alpha; JPEG/BMP24/TIFF RGB use white. */
+export type ImageConversionOptions = { maximumSide: number | null; quality: number; exact?: ExactImageLayout; target?: ImageSizeTarget; background?: string; bmpBits?: 24 | 32; tiffSamples?: 3 | 4 }
 
 export function parseImageBackground(input: string): string | undefined {
     const normalized = input.trim().toLowerCase()
     return /^#[0-9a-f]{6}$/.test(normalized) ? normalized : undefined
 }
-export function imageBackground(format: ImageFormat, custom?: string): string | null {
+export function imageBackground(format: ImageFormat, custom?: string, bmpBits: 24 | 32 = 24, tiffSamples:3|4=4): string | null {
     if (custom !== undefined) {
         if (typeof custom !== 'string') fail('settings')
         const color = parseImageBackground(custom)
         if (!color) fail('settings')
         return color
     }
-    return format === 'image/jpeg' || format === 'image/bmp' ? '#ffffff' : null
+    return format === 'image/jpeg' || (format === 'image/bmp' && bmpBits === 24) || (format==='image/tiff' && tiffSamples===3) ? '#ffffff' : null
 }
 
 /** A blank size target preserves single-encode behavior. KiB is binary (1024 bytes). */
@@ -238,11 +239,155 @@ async function encodeBmp24(ctx: CanvasRenderingContext2D, width: number, height:
     return new Blob([bytes], {type:'image/bmp'})
 }
 
+const BMP_V5_BYTES = 138
+const BMP_V5_MASKS = [0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000] as const
+const BMP_SRGB = 0x73524742
+function bmp32Layout(width: number, height: number) {
+    dimensions(width,height)
+    const stride = width * 4
+    const dataBytes = stride * height
+    return {stride, dataBytes, total:BMP_V5_BYTES + dataBytes}
+}
+
+/** Accept only exact uncompressed sRGB BGRA BITMAPV5HEADER, without profiles,
+ * alternate masks, palettes, external references, gaps, or extra data. */
+export function inspectBmp32(bytes: Uint8Array) {
+    if (bytes.length < BMP_V5_BYTES || bytes[0] !== 0x42 || bytes[1] !== 0x4d) fail('invalid')
+    if (bytes.length > IMAGE_LIMITS.fileBytes) fail('large')
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+    if (v.getUint32(2,true)!==bytes.length || v.getUint32(6,true)!==0 || v.getUint32(10,true)!==BMP_V5_BYTES) fail('invalid')
+    if(v.getUint32(14,true)!==124 || v.getUint16(28,true)!==32 || v.getUint32(30,true)!==3 ||
+       !BMP_V5_MASKS.every((mask,i)=>v.getUint32(54+i*4,true)===mask) || v.getUint32(70,true)!==BMP_SRGB ||
+       v.getUint32(46,true)!==0 || v.getUint32(50,true)!==0 ||
+       ![0,1,2,4,8].includes(v.getUint32(122,true)) ||
+       v.getUint32(126,true)!==0 || v.getUint32(130,true)!==0 || v.getUint32(134,true)!==0) fail('unsupported')
+    if(v.getUint16(26,true)!==1) fail('invalid')
+    const width=v.getInt32(18,true), signedHeight=v.getInt32(22,true), height=Math.abs(signedHeight)
+    const {stride,dataBytes,total}=bmp32Layout(width,height)
+    if(total!==bytes.length || v.getUint32(34,true)!==dataBytes) fail('invalid')
+    return {width,height,topDown:signedHeight<0,offset:BMP_V5_BYTES,stride}
+}
+
+/** Canonical bottom-up BGRA with an explicit alpha mask and sRGB V5 header.
+ * Limit outputs to the existing single-file input cap, so every output can
+ * be re-imported without raising the image converter's safe input limit. */
+export function allocateBmp32(width:number,height:number) {
+    const {stride,dataBytes,total}=bmp32Layout(width,height)
+    if(total>IMAGE_LIMITS.fileBytes) fail('output')
+    const bytes=new Uint8Array(total),v=new DataView(bytes.buffer)
+    bytes.set([0x42,0x4d])
+    v.setUint32(2,total,true);v.setUint32(10,BMP_V5_BYTES,true);v.setUint32(14,124,true)
+    v.setInt32(18,width,true);v.setInt32(22,height,true);v.setUint16(26,1,true);v.setUint16(28,32,true)
+    v.setUint32(30,3,true);v.setUint32(34,dataBytes,true)
+    BMP_V5_MASKS.forEach((mask,i)=>v.setUint32(54+i*4,mask,true))
+    v.setUint32(70,BMP_SRGB,true);v.setUint32(122,4,true)
+    return {bytes,stride}
+}
+
+function stripeHeight(width:number){return Math.min(128,Math.max(1,Math.floor(262144/width)))}
+async function bmp32FromCanvas(ctx:CanvasRenderingContext2D,width:number,height:number,signal:AbortSignal){
+    const {bytes,stride}=allocateBmp32(width,height)
+    const stripe=stripeHeight(width)
+    for(let y=0;y<height;y+=stripe){
+        signal.throwIfAborted()
+        const rows=Math.min(stripe,height-y),rgba=ctx.getImageData(0,y,width,rows).data
+        for(let row=0;row<rows;row++){
+            let src=row*stride,dst=BMP_V5_BYTES+(height-1-y-row)*stride
+            for(let x=0;x<width;x++){
+                bytes[dst++]=rgba[src+2];bytes[dst++]=rgba[src+1];bytes[dst++]=rgba[src];bytes[dst++]=rgba[src+3];src+=4
+            }
+        }
+        if(y+rows<height)await new Promise<void>(resolve=>setTimeout(resolve,0))
+    }
+    signal.throwIfAborted()
+    inspectBmp32(bytes)
+    return new Blob([bytes],{type:'image/bmp'})
+}
+
+type Bmp32Info=ReturnType<typeof inspectBmp32>
+/** Decode alpha explicitly, rather than trusting native BMP decoders which can
+ * discard it. Stripes bound temporary allocations and let cancellation run. */
+async function paintBmp32(canvas:HTMLCanvasElement,bytes:Uint8Array,info:Bmp32Info,signal:AbortSignal){
+    const {width,height,stride,offset,topDown}=info
+    canvas.width=width;canvas.height=height
+    const ctx=canvas.getContext('2d')
+    if(!ctx)fail('unsupported')
+    const stripe=stripeHeight(width)
+    for(let y=0;y<height;y+=stripe){
+        signal.throwIfAborted()
+        const rows=Math.min(stripe,height-y),image=ctx.createImageData(width,rows)
+        const rgba=image.data
+        for(let row=0;row<rows;row++){
+            let src=offset+(topDown?y+row:height-1-y-row)*stride,dst=row*stride
+            for(let x=0;x<width;x++){
+                rgba[dst++]=bytes[src+2];rgba[dst++]=bytes[src+1];rgba[dst++]=bytes[src];rgba[dst++]=bytes[src+3];src+=4
+            }
+        }
+        ctx.putImageData(image,0,y)
+        if(y+rows<height)await new Promise<void>(resolve=>setTimeout(resolve,0))
+    }
+    signal.throwIfAborted()
+}
+
+/** For a no-transform BMP32-to-BMP32 operation, preserve every BGRA byte
+ * including hidden RGB under transparency, but rewrite a canonical header. */
+async function canonicalBmp32(source:Uint8Array,info:Bmp32Info,signal:AbortSignal){
+    const {width,height,topDown,offset,stride}=info
+    const {bytes}=allocateBmp32(width,height)
+    const stripe=stripeHeight(width)
+    for(let start=0;start<height;start+=stripe){
+        signal.throwIfAborted()
+        const end=Math.min(start+stripe,height)
+        for(let y=start;y<end;y++){
+            const src=offset+(topDown?y:height-1-y)*stride,dst=BMP_V5_BYTES+(height-1-y)*stride
+            bytes.set(source.subarray(src,src+stride),dst)
+        }
+        if(end<height)await new Promise<void>(resolve=>setTimeout(resolve,0))
+    }
+    signal.throwIfAborted()
+    inspectBmp32(bytes)
+    return new Blob([bytes],{type:'image/bmp'})
+}
+
+// Exact cross-format path avoids Canvas premultiplication. All output caps
+// and checks are unchanged; explicit resize or matte uses the normal canvas.
+async function tiffToBmp32(decoded:DecodedTiff,signal:AbortSignal,deadline:number){
+    const {width,height,samples,pixels}=decoded,{bytes,stride}=allocateBmp32(width,height)
+    const stripe=stripeHeight(width)
+    for(let y=0;y<height;y++){
+        if(y%stripe===0){signal.throwIfAborted();if(performance.now()>deadline)fail('complex')}
+        let src=y*width*samples,dst=BMP_V5_BYTES+(height-1-y)*stride
+        for(let x=0;x<width;x++){
+            bytes[dst++]=pixels[src+2];bytes[dst++]=pixels[src+1];bytes[dst++]=pixels[src];bytes[dst++]=samples===4?pixels[src+3]:255;src+=samples
+        }
+        if((y+1)%stripe===0&&y+1<height)await new Promise<void>(resolve=>setTimeout(resolve,0))
+    }
+    signal.throwIfAborted();if(performance.now()>deadline)fail('complex')
+    inspectBmp32(bytes);return new Blob([bytes],{type:'image/bmp'})
+}
+async function bmp32ToTiff(source:Uint8Array,info:Bmp32Info,signal:AbortSignal){
+    const {width,height,topDown,offset,stride}=info,deadline=performance.now()+TIFF_BUDGET_MS
+    const {bytes,pixels}=allocateTiff(width,height,4,IMAGE_LIMITS),stripe=stripeHeight(width)
+    for(let y=0;y<height;y++){
+        if(y%stripe===0){signal.throwIfAborted();if(performance.now()>deadline)fail('complex')}
+        let src=offset+(topDown?y:height-1-y)*stride,dst=y*stride
+        for(let x=0;x<width;x++){
+            pixels[dst++]=source[src+2];pixels[dst++]=source[src+1];pixels[dst++]=source[src];pixels[dst++]=source[src+3];src+=4
+        }
+        if((y+1)%stripe===0&&y+1<height)await new Promise<void>(resolve=>setTimeout(resolve,0))
+    }
+    signal.throwIfAborted();if(performance.now()>deadline)fail('complex')
+    inspectTiff(bytes,IMAGE_LIMITS);return new Blob([bytes],{type:'image/tiff'})
+}
+
 const PNG_CRC_TABLE = Uint32Array.from({length:256}, (_,n) => {
     let crc = n
     for (let i=0; i<8; ++i) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
     return crc >>> 0
 })
+// TIFF belongs only to this bounded local codec; do not broaden the
+// shared remote-link/download MIME admission.
+function sniffLocalRaster(bytes:Uint8Array){return isClassicTiff(bytes)?'image/tiff':sniffRasterType(bytes)}
 function pngCrc(bytes: Uint8Array, start: number, end: number) {
     let crc = 0xffffffff
     for (let i=start; i<end; ++i) crc = (crc >>> 8) ^ PNG_CRC_TABLE[(crc ^ bytes[i]!) & 255]!
@@ -288,10 +433,17 @@ export function pngExifOrientation(profile: Uint8Array): number | undefined {
 export function inspectLocalImage(bytes: Uint8Array) {
     if (!bytes.length) fail('invalid')
     if (bytes.length > IMAGE_LIMITS.fileBytes) fail('large')
-    const mime = sniffRasterType(bytes)
+    const mime = sniffLocalRaster(bytes)
     const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4))
+    if(mime==='image/tiff'){
+        try{const {width,height}=inspectTiff(bytes,IMAGE_LIMITS);return {mime,width,height}}catch(error){if(error instanceof TiffError)fail(error.reason);throw error}
+    }
     if (mime === 'image/bmp') {
+        if(bytes.length>=18 && v.getUint32(14,true)===124){
+            const {width,height}=inspectBmp32(bytes)
+            return {mime,width,height,bmp32:true as const}
+        }
         const {width, height} = inspectBmp24(bytes)
         return {mime, width, height}
     }
@@ -390,7 +542,7 @@ export function nextImageName(name: string, format: ImageFormat, used: Set<strin
     const clean = name.split(/[\\/]/).pop()?.replace(/\.[^.]*$/, '').replace(/[<>:"|?*\p{Cc}\p{Cf}]/gu, '-').replace(/[. ]+$/, '').trim()
     let stem = Array.from(clean || 'image').slice(0, 100).join('')
     if (/^(con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.| *$)/i.test(stem)) stem = '_' + stem
-    const ext = rasterExtension(format)!
+    const ext = format==='image/tiff'?'tiff':rasterExtension(format)!
     // Keep each exported component portable to byte-limited file systems.
     // Reserve the actual extension and duplicate suffix, and account for
     // canonical decomposition used by some file systems without splitting
@@ -416,7 +568,10 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     options: ImageConversionOptions = {maximumSide: null, quality: DEFAULT_IMAGE_QUALITY}) {
     signal.throwIfAborted()
     if (!FORMATS.includes(format) || !Number.isSafeInteger(options.quality) || options.quality < 1 || options.quality > 100) fail('settings')
-    const background = imageBackground(format, options.background)
+    if(options.bmpBits!==undefined && (format!=='image/bmp' || ![24,32].includes(options.bmpBits))) fail('settings')
+    if(options.tiffSamples!==undefined&&(format!=='image/tiff'||![3,4].includes(options.tiffSamples)))fail('settings')
+    const bmpBits=options.bmpBits??24,tiffSamples=options.tiffSamples??4
+    const background = imageBackground(format, options.background, bmpBits,tiffSamples)
     if (options.target) {
         if (format !== 'image/jpeg' && format !== 'image/webp') fail('settings')
         validateSizeTarget(options.target,options.quality)
@@ -430,7 +585,14 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     const bytes = new Uint8Array(await file.arrayBuffer())
     signal.throwIfAborted()
     const canvas = document.createElement('canvas')
-    let nativeUrl: string | undefined, img: HTMLImageElement | undefined, gifCanvas: HTMLCanvasElement | undefined, orientationCanvas: HTMLCanvasElement | undefined
+    const noGeometry=(w:number,h:number)=>!options.exact&&(options.maximumSide===null||Math.max(w,h)<=options.maximumSide)
+    // Check known output geometry before expensive explicit decoding/painting.
+    const checkTiffSize=(w:number,h:number)=>{
+        if(format!=='image/tiff')return
+        const size=options.exact?exactImagePlacement(w,h,options.exact):scaledImageSize(w,h,options.maximumSide)
+        validateTiffOutput(size.width,size.height,tiffSamples,IMAGE_LIMITS)
+    }
+    let nativeUrl: string | undefined, img: HTMLImageElement | undefined, decodedCanvas: HTMLCanvasElement | undefined
     try {
         let original: ReturnType<typeof dimensions>
         let source: CanvasImageSource
@@ -438,53 +600,96 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
             const deadline=performance.now()+GIF_DECODE_BUDGET_MS
             const decoded=await decodeStaticGif(bytes,IMAGE_LIMITS,signal,deadline)
             signal.throwIfAborted()
-            gifCanvas=document.createElement('canvas')
-            await paintStaticGif(gifCanvas,decoded,signal,deadline)
+            decodedCanvas=document.createElement('canvas')
+            await paintStaticGif(decodedCanvas,decoded,signal,deadline)
             original=dimensions(decoded.width,decoded.height)
-            source=gifCanvas
+            source=decodedCanvas
+        } else if(isClassicTiff(bytes)){
+            const deadline=performance.now()+TIFF_BUDGET_MS
+            const declared=inspectTiff(bytes,IMAGE_LIMITS)
+            checkTiffSize(declared.width,declared.height)
+            const decoded=await decodeTiff(bytes,IMAGE_LIMITS,signal,deadline)
+            original=dimensions(decoded.width,decoded.height)
+            if(noGeometry(decoded.width,decoded.height)&&options.background===undefined){
+                // No geometry or matte changes: keep all unassociated
+                // source RGB/A, including RGB hidden beneath alpha=0.
+                if(format==='image/tiff'&&(tiffSamples===4||decoded.samples===3)){
+                    const blob=await canonicalTiff(decoded,IMAGE_LIMITS,signal,deadline,tiffSamples)
+                    return {blob,...original}
+                }
+                if(format==='image/bmp'&&bmpBits===32){
+                    const blob=await tiffToBmp32(decoded,signal,deadline)
+                    return {blob,...original}
+                }
+            }
+            decodedCanvas=document.createElement('canvas')
+            await paintTiff(decodedCanvas,decoded,signal,deadline)
+            source=decodedCanvas
         } else {
             const info = inspectLocalImage(bytes)
             signal.throwIfAborted()
-            // Retype from the signature rather than trusting the extension or OS MIME.
-            const exif = info.mime==='image/png' && 'pngExif' in info ? info.pngExif : undefined
-            const nativeParts=exif ? [bytes.subarray(0,exif.start),bytes.subarray(exif.end)] : [bytes]
-            nativeUrl = URL.createObjectURL(new Blob(nativeParts, { type: info.mime }))
-            img = new Image()
-            img.src = nativeUrl
-            await img.decode()
-            signal.throwIfAborted()
-            original = dimensions(img.naturalWidth, img.naturalHeight)
-            // PNG eXIf is stripped before decoding. JPEG/WebP may still be
-            // oriented by the native decoder.
-            if (!(original.width === info.width && original.height === info.height) &&
-                !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
-            source=img
-            if(exif && exif.orientation !== 1){
-                const {width:w,height:h}=original,n=exif.orientation
-                orientationCanvas=document.createElement('canvas')
-                const oriented=dimensions(n>=5?h:w,n>=5?w:h)
-                orientationCanvas.width=oriented.width;orientationCanvas.height=oriented.height
-                const c=orientationCanvas.getContext('2d')
-                if(!c) fail('unsupported')
-                // Affine transforms on raw source pixels, all eight EXIF cases.
-                switch(n){
-                    case 2:c.setTransform(-1,0,0,1,w,0);break
-                    case 3:c.setTransform(-1,0,0,-1,w,h);break
-                    case 4:c.setTransform(1,0,0,-1,0,h);break
-                    case 5:c.setTransform(0,1,1,0,0,0);break
-                    case 6:c.setTransform(0,1,-1,0,h,0);break
-                    case 7:c.setTransform(0,-1,-1,0,h,w);break
-                    case 8:c.setTransform(0,-1,1,0,0,w);break
+            if(info.mime==='image/bmp' && 'bmp32' in info && info.bmp32===true){
+                const bmp=inspectBmp32(bytes)
+                original=dimensions(bmp.width,bmp.height)
+                checkTiffSize(bmp.width,bmp.height)
+                if(format==='image/tiff'&&tiffSamples===4&&background===null&&noGeometry(bmp.width,bmp.height)){
+                    const blob=await bmp32ToTiff(bytes,bmp,signal)
+                    return {blob,...original}
                 }
-                c.drawImage(img,0,0)
+                // No geometry or matte change: round-trip exactly, avoiding
+                // conversion through premultiplied-alpha Canvas pixels.
+                if(format==='image/bmp' && bmpBits===32 && background===null && !options.exact &&
+                   (options.maximumSide===null || Math.max(bmp.width,bmp.height)<=options.maximumSide)){
+                    const blob=await canonicalBmp32(bytes,bmp,signal)
+                    return {blob,...original}
+                }
+                decodedCanvas=document.createElement('canvas')
+                await paintBmp32(decodedCanvas,bytes,bmp,signal)
+                source=decodedCanvas
+            }else{
+                // Retype from the signature rather than trusting the extension or OS MIME.
+                const exif = info.mime==='image/png' && 'pngExif' in info ? info.pngExif : undefined
+                const nativeParts=exif ? [bytes.subarray(0,exif.start),bytes.subarray(exif.end)] : [bytes]
+                nativeUrl = URL.createObjectURL(new Blob(nativeParts, { type: info.mime }))
+                img = new Image()
+                img.src = nativeUrl
+                await img.decode()
                 signal.throwIfAborted()
-                original=oriented
-                source=orientationCanvas
+                original = dimensions(img.naturalWidth, img.naturalHeight)
+                // PNG eXIf is stripped before decoding. JPEG/WebP may still be
+                // oriented by the native decoder.
+                if (!(original.width === info.width && original.height === info.height) &&
+                    !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
+                source=img
+                if(exif && exif.orientation !== 1){
+                    const {width:w,height:h}=original,n=exif.orientation
+                    decodedCanvas=document.createElement('canvas')
+                    const oriented=dimensions(n>=5?h:w,n>=5?w:h)
+                    decodedCanvas.width=oriented.width;decodedCanvas.height=oriented.height
+                    const c=decodedCanvas.getContext('2d')
+                    if(!c) fail('unsupported')
+                    // Affine transforms on raw source pixels, all eight EXIF cases.
+                    switch(n){
+                        case 2:c.setTransform(-1,0,0,1,w,0);break
+                        case 3:c.setTransform(-1,0,0,-1,w,h);break
+                        case 4:c.setTransform(1,0,0,-1,0,h);break
+                        case 5:c.setTransform(0,1,1,0,0,0);break
+                        case 6:c.setTransform(0,1,-1,0,h,0);break
+                        case 7:c.setTransform(0,-1,-1,0,h,w);break
+                        case 8:c.setTransform(0,-1,1,0,0,w);break
+                    }
+                    c.drawImage(img,0,0)
+                    signal.throwIfAborted()
+                    original=oriented
+                    source=decodedCanvas
+                }
             }
         }
         const placement = options.exact ? exactImagePlacement(original.width, original.height, options.exact) : undefined
         const size = placement ? {width:placement.width,height:placement.height} :
             scaledImageSize(original.width, original.height, options.maximumSide)
+        if(format==='image/bmp' && bmpBits===32 && bmp32Layout(size.width,size.height).total>IMAGE_LIMITS.fileBytes) fail('output')
+        if(format==='image/tiff')validateTiffOutput(size.width,size.height,tiffSamples,IMAGE_LIMITS)
         canvas.width = size.width
         canvas.height = size.height
         const ctx = canvas.getContext('2d')
@@ -496,9 +701,8 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
             const {sx,sy,sw,sh,dx,dy,dw,dh} = placement
             ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh)
         } else ctx.drawImage(source, 0, 0, size.width, size.height)
-        // The validated GIF source is no longer needed during output encoding.
-        if (gifCanvas) gifCanvas.width=gifCanvas.height=0
-        if (orientationCanvas) orientationCanvas.width=orientationCanvas.height=0
+        // The explicitly decoded or oriented source is no longer needed during output encoding.
+        if (decodedCanvas) decodedCanvas.width=decodedCanvas.height=0
         const encodeAt = async (quality: number) => {
             signal.throwIfAborted()
             const blob = await new Promise<Blob | null>(resolve =>
@@ -510,22 +714,21 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
             return blob
         }
         const fitted = options.target ? await fitLossyImageSize(encodeAt,options.quality,options.target,signal) : undefined
-        const blob = fitted?.blob ?? (format === 'image/bmp' ? await encodeBmp24(ctx, size.width, size.height, signal) : await encodeAt(options.quality))
+        const blob = fitted?.blob ?? (format === 'image/bmp' ? (bmpBits===32?await bmp32FromCanvas(ctx,size.width,size.height,signal):await encodeBmp24(ctx,size.width,size.height,signal)) : format==='image/tiff'?await encodeTiff(ctx,size.width,size.height,tiffSamples,IMAGE_LIMITS,signal):await encodeAt(options.quality))
         signal.throwIfAborted()
         // Unsupported encoders can silently substitute PNG. Never mislabel that file.
         if (!blob || !blob.size || blob.type !== format || blob.size > IMAGE_LIMITS.batchBytes) fail('output')
         if (options.target && blob.size > options.target.maximumBytes) throw new ImageConversionError('targetUnmet',blob.size)
-        if (sniffRasterType(new Uint8Array(await blob.slice(0, 64).arrayBuffer())) !== format) fail('output')
+        if (sniffLocalRaster(new Uint8Array(await blob.slice(0, 64).arrayBuffer())) !== format) fail('output')
         signal.throwIfAborted()
         return { blob, ...size, ...(fitted ? {qualityUsed:fitted.quality} : {}) }
     } catch(error) {
-        if (error instanceof GifDecodeError) fail(error.reason)
+        if (error instanceof GifDecodeError || error instanceof TiffError) fail(error.reason)
         throw error
     } finally {
         if (nativeUrl) URL.revokeObjectURL(nativeUrl)
         img?.removeAttribute('src')
-        if (gifCanvas) gifCanvas.width=gifCanvas.height=0
-        if (orientationCanvas) orientationCanvas.width=orientationCanvas.height=0
+        if (decodedCanvas) decodedCanvas.width=decodedCanvas.height=0
         canvas.width = canvas.height = 0
     }
 }

@@ -453,6 +453,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             return None
         return rows[0]
 
+    def selected_aria2_location() -> Path | None:
+        row = selected_provider()
+        if row is None or row.get("providerName") != "aria2":
+            return None
+        from aria2_task_provider import aria2_task_location
+        return aria2_task_location(str(row.get("providerTaskId") or ""))
+
     def selected_queue_ids() -> list[str]:
         rows = selected_rows()
         if not rows or any(row.get("kind") != "queued" for row in rows):
@@ -507,7 +514,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if open_button is not None:
                 open_button.state(["!disabled"] if enabled else ["disabled"])
             if reveal_button is not None:
-                reveal_button.state(["!disabled"] if enabled else ["disabled"])
+                location = selected_aria2_location()
+                if location and location.is_dir():
+                    reveal_button.configure(text="任务目录" if provider and provider.get("state") == "completed" else "暂存目录")
+                else:
+                    reveal_button.configure(text="定位文件")
+                reveal_button.state(["!disabled"] if enabled or location else ["disabled"])
         if retry_button is not None:
             if provider and "retry" in provider_actions:
                 retry_button.configure(text="重试任务")
@@ -695,10 +707,14 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     def open_file(select_file: bool = False) -> None:
         item = selected_history()
         path = Path(str(item.get("filePath"))) if item and item.get("filePath") else None
+        if path is None and select_file:
+            # For live aria2 files/directories only reveal their verified local
+            # location; never execute a downloaded file from this provider.
+            path = selected_aria2_location()
         if path is None or not path.exists():
             return
         try:
-            extras._open_path(path, select_file=select_file)
+            extras._open_path(path, select_file=select_file and path.is_file())
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror(engine_module.APP_NAME, f"无法打开文件：\n{exc}", parent=dialog)
 

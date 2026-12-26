@@ -297,7 +297,15 @@ def install_local_task_provider_bridge(engine_module, *, task_center_module=None
 
         def rows_with_local_providers(window, module):
             rows = list(original_rows(window, module))
-            rows.extend(local_task_rows())
+            live = local_task_rows()
+            live_ids = {(row.get("providerName"), row.get("providerTaskId")) for row in live}
+            # Keep the live row (including its in-process retry controls)
+            # rather than duplicating the persisted terminal history ID.
+            rows = [row for row in rows if not (
+                row.get("kind") == "history" and isinstance(row.get("item"), dict)
+                and (row["item"].get("providerId"), row["item"].get("id")) in live_ids
+            )]
+            rows.extend(live)
             return rows
 
         task_center._task_rows = rows_with_local_providers

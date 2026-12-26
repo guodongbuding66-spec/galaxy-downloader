@@ -215,7 +215,9 @@
         "errorLoad": "載入處理工具失敗，請重新整理頁面重試",
         "errorDownload": "下載影片失敗，請使用備用連結手動下載後用其他工具提取",
         "errorConvert": "音訊轉換失敗，影片格式可能不支援",
-        "errorMemory": "影片檔案過大，瀏覽器記憶體不足，建議使用桌面工具"
+        "errorMemory": "影片檔案過大，瀏覽器記憶體不足，建議使用桌面工具",
+        "errorIncomplete": "來源未傳回完整的媒體檔案，未儲存成品。",
+        "errorRestricted": "媒體存取受限或無法驗證，未儲存成品。"
     },
     "audioTool": {
         "triggerButton": "處理工具",
@@ -235,6 +237,7 @@
         "statusDirectDownloading": "已偵測到原生音訊，正在下載...",
         "statusFallbackExtracting": "未偵測到原生音訊，準備以瀏覽器提取...",
         "statusCompleted": "處理完成，已開始下載",
+        "statusDownloadStarted": "已發起下載，請查看瀏覽器下載記錄；尚未確認下載完成。",
         "noAudioSource": "解析成功，但未找到可用的音訊或影片來源",
         "noMergeSource": "解析成功，但未找到可用於合併的影片或音訊來源",
         "urlTab": "從連結提取",

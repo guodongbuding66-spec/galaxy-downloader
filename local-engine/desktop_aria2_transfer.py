@@ -31,6 +31,8 @@ def torrent_snapshot_text(snapshot: Aria2TransferSnapshot) -> tuple[str, str]:
     if snapshot.manual_resumes: parts.append(f"手动续传 {snapshot.manual_resumes} 次")
     if snapshot.error and snapshot.state in {"failed", "retrying"}: parts.append(snapshot.error[:180])
     if snapshot.state == "completed": parts.append(str(snapshot.destination))
+    elif snapshot.checkpoint_directory and snapshot.state in {"paused", "failed", "cancelled"}:
+        parts.append(f"本任务暂存：{snapshot.checkpoint_directory}")
     return primary, " · ".join(parts) or "aria2c 已就绪"
 
 
@@ -73,7 +75,7 @@ def _install_torrent_tab(window, dialog: tk.Toplevel, engine_module) -> None:
     detail = tk.StringVar(value="aria2c 使用断点续传；关闭此窗口不会中断正在进行的任务。")
     pct = tk.DoubleVar(value=0.0)
     ui._label(tab, "Torrent / Magnet", size=11, weight="bold").pack(anchor="w")
-    ui._label(tab, "Magnet 链接或 .torrent 文件；失败最多自动重试 3 次，暂停会保留 aria2 控制文件。",
+    ui._label(tab, "Magnet 链接或 .torrent 文件；失败最多自动重试 3 次。每个任务使用独立目录，暂停保留本任务控制文件。",
               size=7, color=ui.SUBTLE, wraplength=760, justify="left").pack(anchor="w", pady=(4, 12))
     row = tk.Frame(tab, bg=ui.PANEL); row.pack(fill="x")
     entry = tk.Entry(row, textvariable=source, font=("Segoe UI", 10), bg=ui.PANEL_3, fg=ui.TEXT,

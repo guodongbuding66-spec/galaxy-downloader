@@ -7,6 +7,11 @@ on:
       - 'src/**/*'
       - 'scripts/local-image-*.py'
       - 'scripts/verify-image-background-evidence.py'
+      - 'scripts/verify-image-bmp32-evidence.py'
+      - 'scripts/verify-image-tiff-evidence.py'
+      - 'fixtures/filee-2.8.0-*.tiff'
+      - 'fixtures/filee-2.8.0-tiff.md'
+      - 'fixtures/filee-2.8.0-alpha-bmp32.*'
       - 'scripts/verify-qa-evidence.py'
       - 'scripts/qa_evidence.py'
       - '.github/workflows/web-image-cross-browser.yml'
@@ -21,6 +26,11 @@ on:
       - 'src/**/*'
       - 'scripts/local-image-*.py'
       - 'scripts/verify-image-background-evidence.py'
+      - 'scripts/verify-image-bmp32-evidence.py'
+      - 'scripts/verify-image-tiff-evidence.py'
+      - 'fixtures/filee-2.8.0-*.tiff'
+      - 'fixtures/filee-2.8.0-tiff.md'
+      - 'fixtures/filee-2.8.0-alpha-bmp32.*'
       - 'scripts/verify-qa-evidence.py'
       - 'scripts/qa_evidence.py'
       - '.github/workflows/web-image-cross-browser.yml'
@@ -85,6 +95,10 @@ jobs:
           python3 -c 'import json,os,subprocess;from pathlib import Path;p=json.loads((Path(os.environ["IMAGE_QA_EVIDENCE"])/"build-info.json").read_text()); assert p["commit"]==subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip() and p["tree"]==subprocess.check_output(["git","rev-parse","HEAD^{tree}"],text=True).strip() and p["trackedChanges"] is False,p'
           python3 scripts/local-image-background-smoke.py --origin "$origin" --browser "$IMAGE_QA_BROWSER" --screens "$IMAGE_QA_EVIDENCE/screens" | tee "$IMAGE_QA_EVIDENCE/browser.log"
           python3 scripts/verify-image-background-evidence.py "$IMAGE_QA_EVIDENCE" --browser "$IMAGE_QA_BROWSER"
+          python3 scripts/local-image-bmp32-smoke.py --origin "$origin" --browser "$IMAGE_QA_BROWSER" --screens "$IMAGE_QA_EVIDENCE/bmp32" | tee "$IMAGE_QA_EVIDENCE/bmp32.log"
+          python3 scripts/verify-image-bmp32-evidence.py "$IMAGE_QA_EVIDENCE/bmp32" --browser "$IMAGE_QA_BROWSER"
+          python3 scripts/local-image-tiff-smoke.py --origin "$origin" --browser "$IMAGE_QA_BROWSER" --screens "$IMAGE_QA_EVIDENCE/tiff" | tee "$IMAGE_QA_EVIDENCE/tiff.log"
+          python3 scripts/verify-image-tiff-evidence.py "$IMAGE_QA_EVIDENCE/tiff" --browser "$IMAGE_QA_BROWSER"
       - name: Upload original screenshots, outputs and evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

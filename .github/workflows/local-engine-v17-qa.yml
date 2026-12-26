@@ -8,12 +8,14 @@ on:
       - 'local-engine/**'
       - '.interface-design/**'
       - 'scripts/test-native-workbench-viewport.py'
+      - 'scripts/native_test_runtime.py'
       - '.github/workflows/local-engine-v17-qa.yml'
   pull_request:
     paths:
       - 'local-engine/**'
       - '.interface-design/**'
       - 'scripts/test-native-workbench-viewport.py'
+      - 'scripts/native_test_runtime.py'
       - '.github/workflows/local-engine-v17-qa.yml'
   workflow_dispatch:
 

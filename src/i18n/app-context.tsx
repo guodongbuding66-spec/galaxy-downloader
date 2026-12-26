@@ -29,8 +29,12 @@ export function AppI18nProvider({
     )
 }
 
+export function useOptionalAppI18nContext(): AppI18nContextValue | null {
+    return useContext(AppI18nContext)
+}
+
 export function useAppI18nContext(): AppI18nContextValue {
-    const context = useContext(AppI18nContext)
+    const context = useOptionalAppI18nContext()
 
     if (!context) {
         throw new Error('No app intl context found. AppI18nProvider must wrap client components that use i18n hooks.')

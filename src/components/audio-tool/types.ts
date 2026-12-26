@@ -20,5 +20,6 @@ export type AudioToolStage =
     | 'direct-downloading'
     | 'fallback-extracting'
     | 'reading-file'
+    | 'download-started'
     | 'completed'
     | 'error'

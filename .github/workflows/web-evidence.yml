@@ -66,8 +66,14 @@ jobs:
             python3 scripts/browser-hls-range-smoke.py --origin "$origin"
             python3 scripts/browser-douyin-export-smoke.py --origin "$origin"
             python3 scripts/parser-refusal-smoke.py "$origin" GREEN
+            python3 scripts/audio-completeness-smoke.py --origin "$origin" --evidence "$GALAXY_QA_EVIDENCE_DIR/audio-completeness"
+            python3 scripts/audio_completeness_evidence.py "$GALAXY_QA_EVIDENCE_DIR/audio-completeness"
           elif [ "$QA_SUITE" = converter ]; then
             python3 scripts/local-image-background-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/background"
+            python3 scripts/local-image-bmp32-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/bmp32"
+            python3 scripts/verify-image-bmp32-evidence.py "$GALAXY_QA_EVIDENCE_DIR/bmp32" --browser chromium
+            python3 scripts/local-image-tiff-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/tiff"
+            python3 scripts/verify-image-tiff-evidence.py "$GALAXY_QA_EVIDENCE_DIR/tiff" --browser chromium
             python3 scripts/local-image-layout-smoke.py --origin "$origin"
           elif [ "$QA_SUITE" = batch ]; then
             python3 scripts/batch-csv-record-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR/csv-records"

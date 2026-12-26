@@ -174,6 +174,12 @@ def verify(root: Path, suite: str) -> int:
             assert hashlib.sha256(png).hexdigest() == row["screenshotSha256"]
             assert png_dimensions(png)==(viewport["width"],viewport["height"])
             total += 1
+    if suite == "media":
+        # The audio regression retains raw downloaded bytes and screenshots,
+        # not generic qa_evidence pairs. Check their independent manifest.
+        from audio_completeness_evidence import EXPECTED as AUDIO_CASES, verify as verify_audio
+        verify_audio(root / "audio-completeness")
+        total += len(AUDIO_CASES)
     print(f"{suite}: {total} consistent screenshot receipts; build {build['commit']}")
     return total
 

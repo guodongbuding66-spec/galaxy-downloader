@@ -162,7 +162,8 @@ def main():
     report = {"geometry": args.geometry, "simulatedTkScale": args.tk_scale, "buttons": [], "errors": []}
 
     with tempfile.TemporaryDirectory(prefix="galaxy-viewport-") as runtime:
-        os.environ.setdefault("GALAXY_HOME", str(Path(runtime)/"runtime"))
+        from native_test_runtime import isolated_runtime
+        os.environ.update(isolated_runtime(Path(runtime)/"runtime"))
         if args.tk_scale is not None:
             # Set before widgets/fonts are constructed. On Windows the DPI
             # hook must use this same simulated scale for this QA profile.
