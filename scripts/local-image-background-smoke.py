@@ -49,6 +49,9 @@ def png_exif(orientation=6, endian='<', malformed=None):
 
 def oriented_rows(orientation):
     rows=ORIENTED_ROWS
+    if orientation==2: return [row[::-1] for row in rows]
+    if orientation==3: return [row[::-1] for row in rows[::-1]]
+    if orientation==4: return rows[::-1]
     if orientation==5: return [list(row) for row in zip(*rows)]
     if orientation==6: return [list(row) for row in zip(*rows[::-1])]
     if orientation==7: return [list(row) for row in zip(*(row[::-1] for row in rows[::-1]))]
@@ -211,7 +214,7 @@ async def run(args):
                         await shot('valid-exif-oriented',page.locator('[download="oriented.png"]'))
                     # Native orientation 6 in both little and big endian IFD.
                     if not args.red:
-                        for n in [5,6,7,8]:
+                        for n in range(1,9):
                             name=f'big-{n}.png'
                             await picker.set_input_files(dict(name=name,mimeType='image/png',buffer=png_exif(n,'>')))
                             await convert.click();assert read_png(await save(name))==oriented_rows(n)
@@ -236,20 +239,10 @@ async def run(args):
                             diagnostics['malformed-'+malformed]=dims
                             await picker.set_input_files(dict(name=name,mimeType='image/png',buffer=bad))
                             await convert.click()
-                            if dims==[2,3] or dims is None:
-                                await expect(page.locator('main').get_by_text('Cannot read this image.',exact=False)).to_be_visible(timeout=15000)
-                                assert await page.locator(f'[download="{name}"]').count()==0
-                                await shot('exif-'+malformed+'-safe',page.locator('main').get_by_text('Cannot read this image.',exact=False))
-                            else:
-                                # Some decoders may safely ignore malformed metadata.
-                                # Same-axis output is allowed ONLY if its pixels are the
-                                # original raster, never a wrongly rotated image.
-                                assert dims==[3,2],dims
-                                link=page.locator(f'[download="{name}"]')
-                                await expect(link).to_be_visible(timeout=15000)
-                                body=await link.evaluate('''async e=>Array.from(new Uint8Array(await (await fetch(e.href)).arrayBuffer()))''')
-                                assert read_png(bytes(body))==ORIENTED_ROWS
-                                await shot('exif-'+malformed+'-safe',link)
+                            # The converter strips malformed metadata before decode:
+                            # original raw raster, independent of native behavior.
+                            assert read_png(await save(name))==ORIENTED_ROWS
+                            await shot('exif-'+malformed+'-safe',page.locator(f'[download="{name}"]'))
                 assert not posts and not errors and await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 report={'browser':args.browser,'browserVersion':browser.version,'locale':lang,'width':width,'actualDownloads':checks,'uploads':len(posts),'pageErrors':len(errors),'outcome':'PASS','diagnostics':diagnostics}
                 if args.screens:(args.screens/f'{lang}-{width}.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')

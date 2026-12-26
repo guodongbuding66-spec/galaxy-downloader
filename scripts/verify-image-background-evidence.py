@@ -9,11 +9,12 @@ from importlib import import_module
 from pathlib import Path
 
 png_dimensions=import_module("verify-qa-evidence").png_dimensions
+image_smoke=import_module("local-image-background-smoke")
 
 LOCALES=("en","zh","zh-tw","ja","es","ru")
 DESKTOP_SCREENSHOTS=("invalid-color","custom-controls","custom-png","custom-bmp","custom-jpg","custom-webp","zip","default-restored","valid-exif-oriented","duplicate-exif-rejected","exif-odd-safe","exif-outside-safe","exif-cycle-safe")
 MOBILE_SCREENSHOTS=("invalid-color","custom-controls","mobile-saved")
-DESKTOP_FILES=("alpha.png","alpha.bmp","alpha.jpg","alpha.webp","alpha.png","second.png","galaxy-images.zip","alpha.png","alpha.bmp","oriented.png","big-5.png","big-6.png","big-7.png","big-8.png")
+DESKTOP_FILES=("alpha.png","alpha.bmp","alpha.jpg","alpha.webp","alpha.png","second.png","galaxy-images.zip","alpha.png","alpha.bmp","oriented.png","big-1.png","big-2.png","big-3.png","big-4.png","big-5.png","big-6.png","big-7.png","big-8.png","odd.png","outside.png","cycle.png")
 
 def verify(root:Path,browser:str):
     sha=lambda data:hashlib.sha256(data).hexdigest()
@@ -45,8 +46,14 @@ def verify(root:Path,browser:str):
         if desktop:
             diag=row["diagnostics"]
             assert diag["nativeEncoders"]=={mime:mime for mime in ("image/png","image/jpeg","image/webp")}
-            assert diag["nativePngOrientation6"]==[2,3]
+            assert diag["nativePngOrientation6"] in ([2,3],[3,2])
             assert all(diag["malformed-"+kind] in ([2,3],[3,2],None) for kind in ("odd","outside","cycle"))
+            # Independently decode the saved files, not just the self-reported hash.
+            for number,name in enumerate(DESKTOP_FILES,1):
+                orientation = 6 if name=="oriented.png" else int(name[4:-4]) if name.startswith("big-") else 1 if name in ("odd.png","outside.png","cycle.png") else None
+                if orientation is not None:
+                    raw=(screens/"downloaded-files"/f"{number:02d}-{name}").read_bytes()
+                    assert image_smoke.read_png(raw)==image_smoke.oriented_rows(orientation),name
             with zipfile.ZipFile(screens/"downloaded-files"/"07-galaxy-images.zip") as z:
                 assert z.testzip() is None and z.namelist()==["alpha.png","second.png"]
                 assert z.read("alpha.png")==((screens/"downloaded-files"/"05-alpha.png").read_bytes())
@@ -59,7 +66,7 @@ def verify(root:Path,browser:str):
     assert len(versions)==1 and all(versions)
     assert {p.name for p in screens.glob("*.png")}==seen_screens
     assert {p.name for p in (screens/"downloaded-files").iterdir()}==seen_files
-    assert len(seen_screens)==31 and len(records)==20
+    assert len(seen_screens)==31 and len(records)==27
     indexed=[]
     for path in sorted(screens.rglob("*")):
         if path.is_file():

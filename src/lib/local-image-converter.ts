@@ -250,36 +250,37 @@ function pngCrc(bytes: Uint8Array, start: number, end: number) {
 }
 
 // An eXIf chunk is a TIFF profile without the JPEG APP1 identifier. Only
-// the bounded IFD0 Orientation tag of type SHORT, count 1, may permit swapped
-// axes. Other EXIF data is discarded, never interpreted by this preflight.
-export function pngExifSwapsAxes(profile: Uint8Array): boolean {
-    if (profile.length < 14) return false
+// the bounded IFD0 Orientation tag of type SHORT, count 1, is interpreted.
+// Malformed or absent orientation is ignored; the entire profile is removed
+// before native decoding so engines cannot apply it twice or disagree.
+export function pngExifOrientation(profile: Uint8Array): number | undefined {
+    if (profile.length < 14) return undefined
     const le=profile[0]===0x49 && profile[1]===0x49
-    if (!le && !(profile[0]===0x4d && profile[1]===0x4d)) return false
+    if (!le && !(profile[0]===0x4d && profile[1]===0x4d)) return undefined
     const v=new DataView(profile.buffer,profile.byteOffset,profile.byteLength)
-    if (v.getUint16(2,le)!==42) return false
+    if (v.getUint16(2,le)!==42) return undefined
     const offset=v.getUint32(4,le)
     const tables: {start:number; end:number}[]=[]
     let address=offset
     // Validate linked IFD table geometry without interpreting unrelated tags.
     // Bound the chain, reject overlaps/cycles, truncation and odd TIFF offsets.
     while(address!==0){
-        if(address<8 || address%2!==0 || address>profile.length-2 || tables.length>=64) return false
+        if(address<8 || address%2!==0 || address>profile.length-2 || tables.length>=64) return undefined
         const end=address+2+12*v.getUint16(address,le)+4
-        if(end>profile.length || tables.some(t=>address<t.end && t.start<end)) return false
+        if(end>profile.length || tables.some(t=>address<t.end && t.start<end)) return undefined
         tables.push({start:address,end})
         address=v.getUint32(end-4,le)
     }
-    if(!tables.length) return false
+    if(!tables.length) return undefined
     const count=v.getUint16(offset,le)
     let orientation: number | undefined
     for(let i=0;i<count;i++){
         const p=offset+2+i*12
         if(v.getUint16(p,le)!==0x0112) continue
-        if(orientation!==undefined || v.getUint16(p+2,le)!==3 || v.getUint32(p+4,le)!==1) return false
+        if(orientation!==undefined || v.getUint16(p+2,le)!==3 || v.getUint32(p+4,le)!==1) return undefined
         orientation=v.getUint16(p+8,le)
     }
-    return orientation!==undefined && orientation>=5 && orientation<=8
+    return orientation!==undefined && orientation>=1 && orientation<=8 ? orientation : undefined
 }
 
 // Native format envelopes; GIF instead goes through the complete bounded index decoder.
@@ -297,20 +298,21 @@ export function inspectLocalImage(bytes: Uint8Array) {
     if (mime === 'image/png') {
         if (bytes.length < 33 || v.getUint32(8) !== 13 || tag(12) !== 'IHDR') fail('invalid')
         const size = dimensions(v.getUint32(16), v.getUint32(20))
-        let dataBytes = 0, exifCount = 0, exifAxisSwap = false
+        let dataBytes = 0
+        let pngExif: {start:number;end:number;orientation:number} | undefined
         for (let p = 8, count = 0; p + 12 <= bytes.length && ++count <= 65536;) {
             const length = v.getUint32(p), name = tag(p + 4)
             if (p + 12 + length > bytes.length) fail('invalid')
             if (pngCrc(bytes,p+4,p+8+length) !== v.getUint32(p+8+length)) fail('invalid')
             if (name === 'acTL' || name === 'fcTL' || name === 'fdAT') fail('animated')
             if (name === 'eXIf') {
-                if (++exifCount > 1) fail('invalid') // PNG allows at most one profile.
-                exifAxisSwap = pngExifSwapsAxes(bytes.subarray(p+8,p+8+length))
+                if (pngExif) fail('invalid') // PNG allows at most one profile.
+                pngExif={start:p,end:p+12+length,orientation:pngExifOrientation(bytes.subarray(p+8,p+8+length)) ?? 1}
             }
             if (name === 'IDAT') dataBytes += length
             if (name === 'IEND') {
                 if (!dataBytes || length !== 0 || p + 12 !== bytes.length) fail('invalid')
-                return { mime, ...size, ...(exifAxisSwap ? {exifAxisSwap:true} : {}) }
+                return { mime, ...size, ...(pngExif ? {pngExif} : {}) }
             }
             p += 12 + length
         }
@@ -428,7 +430,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
     const bytes = new Uint8Array(await file.arrayBuffer())
     signal.throwIfAborted()
     const canvas = document.createElement('canvas')
-    let nativeUrl: string | undefined, img: HTMLImageElement | undefined, gifCanvas: HTMLCanvasElement | undefined
+    let nativeUrl: string | undefined, img: HTMLImageElement | undefined, gifCanvas: HTMLCanvasElement | undefined, orientationCanvas: HTMLCanvasElement | undefined
     try {
         let original: ReturnType<typeof dimensions>
         let source: CanvasImageSource
@@ -444,16 +446,41 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
             const info = inspectLocalImage(bytes)
             signal.throwIfAborted()
             // Retype from the signature rather than trusting the extension or OS MIME.
-            nativeUrl = URL.createObjectURL(new Blob([bytes], { type: info.mime }))
+            const exif = info.mime==='image/png' && 'pngExif' in info ? info.pngExif : undefined
+            const nativeParts=exif ? [bytes.subarray(0,exif.start),bytes.subarray(exif.end)] : [bytes]
+            nativeUrl = URL.createObjectURL(new Blob(nativeParts, { type: info.mime }))
             img = new Image()
             img.src = nativeUrl
             await img.decode()
             signal.throwIfAborted()
             original = dimensions(img.naturalWidth, img.naturalHeight)
-            // JPEG/WebP or a validated PNG eXIf orientation may swap displayed axes.
+            // PNG eXIf is stripped before decoding. JPEG/WebP may still be
+            // oriented by the native decoder.
             if (!(original.width === info.width && original.height === info.height) &&
-                !((info.mime === 'image/jpeg' || info.mime === 'image/webp' || (info.mime==='image/png' && 'exifAxisSwap' in info && info.exifAxisSwap===true)) && original.height === info.width && original.width === info.height)) fail('invalid')
+                !((info.mime === 'image/jpeg' || info.mime === 'image/webp') && original.height === info.width && original.width === info.height)) fail('invalid')
             source=img
+            if(exif && exif.orientation !== 1){
+                const {width:w,height:h}=original,n=exif.orientation
+                orientationCanvas=document.createElement('canvas')
+                const oriented=dimensions(n>=5?h:w,n>=5?w:h)
+                orientationCanvas.width=oriented.width;orientationCanvas.height=oriented.height
+                const c=orientationCanvas.getContext('2d')
+                if(!c) fail('unsupported')
+                // Affine transforms on raw source pixels, all eight EXIF cases.
+                switch(n){
+                    case 2:c.setTransform(-1,0,0,1,w,0);break
+                    case 3:c.setTransform(-1,0,0,-1,w,h);break
+                    case 4:c.setTransform(1,0,0,-1,0,h);break
+                    case 5:c.setTransform(0,1,1,0,0,0);break
+                    case 6:c.setTransform(0,1,-1,0,h,0);break
+                    case 7:c.setTransform(0,-1,-1,0,h,w);break
+                    case 8:c.setTransform(0,-1,1,0,0,w);break
+                }
+                c.drawImage(img,0,0)
+                signal.throwIfAborted()
+                original=oriented
+                source=orientationCanvas
+            }
         }
         const placement = options.exact ? exactImagePlacement(original.width, original.height, options.exact) : undefined
         const size = placement ? {width:placement.width,height:placement.height} :
@@ -471,6 +498,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         } else ctx.drawImage(source, 0, 0, size.width, size.height)
         // The validated GIF source is no longer needed during output encoding.
         if (gifCanvas) gifCanvas.width=gifCanvas.height=0
+        if (orientationCanvas) orientationCanvas.width=orientationCanvas.height=0
         const encodeAt = async (quality: number) => {
             signal.throwIfAborted()
             const blob = await new Promise<Blob | null>(resolve =>
@@ -497,6 +525,7 @@ export async function convertLocalImage(file: File, format: ImageFormat, signal:
         if (nativeUrl) URL.revokeObjectURL(nativeUrl)
         img?.removeAttribute('src')
         if (gifCanvas) gifCanvas.width=gifCanvas.height=0
+        if (orientationCanvas) orientationCanvas.width=orientationCanvas.height=0
         canvas.width = canvas.height = 0
     }
 }
