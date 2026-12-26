@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from yt_dlp import YoutubeDL
-from yt_dlp.utils import DownloadCancelled, DownloadError
+from yt_dlp.utils import DownloadCancelled
 
 from bridge import LocalBridge, bridge_is_running, post_job_to_running_engine
 from job_scheduler import media_worker_running, media_worker_slot_busy
@@ -364,6 +364,7 @@ class EngineWindow(tk.Tk):
         self.job = job
         self.cancel_event = threading.Event()
         self.last_path: Path | None = None
+        self._pending_output_path: Path | None = None
         self.running = False
         self._galaxy_worker_in_flight = False
         self._galaxy_dispatch_reserved = bool(job)
@@ -375,6 +376,8 @@ class EngineWindow(tk.Tk):
             "detail": "Waiting for a download job",
             "busy": False,
             "progress": 0.0,
+            "progressScope": "job",
+            "progressDeterminate": True,
             "speed": "—",
             "eta": "—",
             "downloaded": "—",
@@ -559,9 +562,24 @@ class EngineWindow(tk.Tk):
             "state": state_by_title.get(title, "working" if self.running else "ready"),
             "busy": self.running,
         }
+        if title == "Completed":
+            # Only the terminal success transition may claim the whole job is 100%.
+            changes.update(progress=100.0, progressScope="job", progressDeterminate=True, speed="—", eta="—")
+        elif title in {"Download finished", "Processing", "Finalizing"}:
+            # FFmpeg/yt-dlp postprocessors do not supply a reliable percentage.
+            changes.update(progressScope="processing", progressDeterminate=False, speed="—", eta="—")
+        elif title in {"Starting", "Extractor ready", "Preparing media", "Retrying with embedded extractor", "Cancelling", "Pausing"}:
+            changes.update(progressScope="job", progressDeterminate=False)
+        elif title in {"Cancelled", "Paused", "Download failed"}:
+            changes.update(progressScope="job", progressDeterminate=False, speed="—", eta="—")
         if detail is not None:
             changes["detail"] = detail
         self._update_bridge(**changes)
+        if title == "Completed":
+            self.ui(self.percent_var.set, 100)
+        if "speed" in changes:
+            self.ui(self.speed_var.set, changes["speed"])
+            self.ui(self.eta_var.set, changes["eta"])
         self.ui(self.status_var.set, title)
         if detail is not None:
             self.ui(self.detail_var.set, detail)
@@ -573,31 +591,32 @@ class EngineWindow(tk.Tk):
         if status == "downloading":
             downloaded = data.get("downloaded_bytes") or 0
             total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
-            percent = (downloaded / total * 100) if total else 0
+            # Download hooks describe the current file/track, not the selected
+            # set or the whole collection. Never invent aggregate progress.
+            percent = max(0, min(99.0, (downloaded / total * 100))) if total else 0
             speed = human_speed(data.get("speed"))
             eta = data.get("eta")
             eta_text = "—" if eta is None else f"{int(eta)} s"
             size_text = human_bytes(downloaded)
             self._update_bridge(
-                progress=max(0, min(100, percent)),
+                progress=percent,
+                progressScope="file",
+                progressDeterminate=bool(total),
                 speed=speed,
                 eta=eta_text,
                 downloaded=size_text,
                 busy=True,
             )
-            self.ui(self.percent_var.set, max(0, min(100, percent)))
+            self.ui(self.percent_var.set, percent)
             self.ui(self.speed_var.set, speed)
             self.ui(self.eta_var.set, eta_text)
             self.ui(self.size_var.set, size_text)
             filename = data.get("filename") or "Downloading media"
             self.set_status("Downloading", Path(filename).name)
         elif status == "finished":
-            filename = data.get("filename")
-            if filename:
-                self.last_path = Path(filename)
-            self._update_bridge(progress=100.0, busy=True)
-            self.ui(self.percent_var.set, 100)
-            self.set_status("Download finished", "Preparing final file with FFmpeg")
+            # A finished download hook may be for a single video/audio track
+            # or subtitle. It is not an openable final media file.
+            self.set_status("Download finished", "A file or track finished; awaiting remaining downloads and processing")
 
     def postprocessor_hook(self, data: dict) -> None:
         if self.cancel_event.is_set():
@@ -609,8 +628,8 @@ class EngineWindow(tk.Tk):
         elif status == "finished":
             info = data.get("info_dict") or {}
             filepath = info.get("filepath") or info.get("_filename")
-            if filepath:
-                self.last_path = Path(filepath)
+            if filepath and name in {"MoveFiles", "MoveFilesAfterDownload"}:
+                self._pending_output_path = Path(filepath)
             self.set_status("Finalizing", f"{name} completed")
 
     def _local_stream_progress_hook(
@@ -625,14 +644,17 @@ class EngineWindow(tk.Tk):
         size = downloaded or "—"
         if total and total != "—":
             size = f"{size} / {total}"
+        percent = max(0, min(99.0, percent))
         self._update_bridge(
-            progress=max(0, min(100, percent)),
+            progress=percent,
+            progressScope="file",
+            progressDeterminate=bool(total and total.strip().lower() not in {"—", "na", "n/a", "unknown"}),
             speed=speed or "—",
             eta=eta or "—",
             downloaded=size,
             busy=True,
         )
-        self.ui(self.percent_var.set, max(0, min(100, percent)))
+        self.ui(self.percent_var.set, percent)
         self.ui(self.speed_var.set, speed or "—")
         self.ui(self.eta_var.set, eta or "—")
         self.ui(self.size_var.set, size)
@@ -675,7 +697,10 @@ class EngineWindow(tk.Tk):
     def external_status_hook(self, line: str) -> None:
         if not line:
             return
-        self.set_status("Preparing media", line[:220])
+        if line.startswith(("[GalaxyPostprocess]", "[Merger]", "[ExtractAudio]", "[VideoConvertor]", "[VideoRemuxer]", "[Metadata]", "[EmbedSubtitle]", "[EmbedThumbnail]", "[Fixup")):
+            self.set_status("Processing", line[:220])
+        elif not line.startswith("[download]"):
+            self.set_status("Preparing media", line[:220])
 
     def wechat_status_hook(self, line: str) -> None:
         if not line:
@@ -745,11 +770,16 @@ class EngineWindow(tk.Tk):
         return options
 
     def _reset_job_ui(self) -> None:
+        self.last_path = None
+        self._pending_output_path = None
+        button = getattr(self, "_open_file_button", None)
+        if button is not None:
+            button.state(["disabled"])
         self.percent_var.set(0)
         self.speed_var.set("—")
         self.eta_var.set("—")
         self.size_var.set("—")
-        self._update_bridge(progress=0.0, speed="—", eta="—", downloaded="—")
+        self._update_bridge(progress=0.0, progressScope="job", progressDeterminate=False, speed="—", eta="—", downloaded="—")
 
     def start_job(self) -> None:
         if not self.job or media_worker_running(self):
@@ -861,9 +891,7 @@ class EngineWindow(tk.Tk):
             on_progress=self.wechat_progress_hook,
             on_status=self.wechat_status_hook,
         )
-        self.last_path = final_path
-        self.ui(self.percent_var.set, 100)
-        self._update_bridge(progress=100.0)
+        self._pending_output_path = final_path
         return True
 
     def _run_external_job(self, executable: Path) -> bool:
@@ -896,9 +924,7 @@ class EngineWindow(tk.Tk):
             return False
 
         if final_path:
-            self.last_path = final_path
-        self.ui(self.percent_var.set, 100)
-        self._update_bridge(progress=100.0)
+            self._pending_output_path = final_path
         return True
 
     def _completed_detail(self) -> str:
@@ -909,30 +935,38 @@ class EngineWindow(tk.Tk):
             return "Selected collection items were saved; each item is one finished media file"
         return "The finished media file is saved in the portable downloads folder"
 
+    def _finish_job(self, detail: str) -> None:
+        if self.cancel_event.is_set():
+            raise DownloadCancelled("Cancelled by user")
+        # Publish an open-file target only after the extractor returns success,
+        # all postprocessors have finished, and the final file exists.
+        path = self._pending_output_path
+        self.last_path = path if path and path.is_file() else None
+        self.set_status("Completed", detail)
+
     def _run_job(self) -> None:
         assert self.job is not None
         try:
             if is_wechat_channels_url(self.job.source_url):
                 self._run_wechat_channels_job()
-                self.set_status(
-                    "Completed",
-                    "The finished WeChat Channels MP4 is saved in the portable downloads folder",
-                )
+                self._finish_job("The finished WeChat Channels MP4 is saved in the portable downloads folder")
                 return
 
             external = external_ytdlp_path(app_dir())
             if external and self._run_external_job(external):
-                self.set_status("Completed", self._completed_detail())
+                self._finish_job(self._completed_detail())
                 return
 
             with YoutubeDL(self.build_options()) as ydl:
                 result = ydl.extract_info(self.job.source_url, download=True)
-                path = ydl.prepare_filename(result)
-                if path:
-                    self.last_path = Path(path)
-            self.ui(self.percent_var.set, 100)
-            self._update_bridge(progress=100.0)
-            self.set_status("Completed", self._completed_detail())
+                if self._pending_output_path is None and result:
+                    # A backend can skip the move hook when an existing final
+                    # file is reused. Only use the extractor's final path,
+                    # never the last track from a download hook.
+                    path = result.get("filepath") or ydl.prepare_filename(result)
+                    if path:
+                        self._pending_output_path = Path(path)
+            self._finish_job(self._completed_detail())
         except DownloadCancelled:
             self.set_status("Cancelled", "The local download was cancelled")
         except WeChatChannelsError as exc:
@@ -940,10 +974,11 @@ class EngineWindow(tk.Tk):
                 self.set_status("Cancelled", "The local download was cancelled")
             else:
                 self.set_status("Download failed", str(exc))
-        except DownloadError as exc:
-            self.set_status("Download failed", str(exc))
         except Exception as exc:  # noqa: BLE001
-            self.set_status("Download failed", str(exc))
+            if self.cancel_event.is_set():
+                self.set_status("Cancelled", "The local download was cancelled")
+            else:
+                self.set_status("Download failed", str(exc))
         finally:
             self.running = False
             self._update_bridge(busy=False)

@@ -95,6 +95,7 @@ class ActionButton(_impl.ActionButton):
             line_height = max(1, int(TYPE["body_sm" if compact else "body"]) * 2)
         self._normal_padx = BUTTON_COMPACT_PAD_X if compact else BUTTON_PAD_X
         self._normal_pady = target_padding(line_height, compact=compact)
+        self._outline = BORDER if kind in {"secondary", "danger"} else self._base
         self.configure(
             font=button_font,
             padx=self._normal_padx,
@@ -103,21 +104,21 @@ class ActionButton(_impl.ActionButton):
             relief="flat",
             bd=1,
             highlightthickness=FOCUS_RING_WIDTH,
-            highlightbackground=self._base,
+            highlightbackground=self._outline,
             highlightcolor=FOCUS,
         )
         self.bind("<ButtonPress-1>", self._native_press, add="+")
         self.bind("<ButtonRelease-1>", self._native_release, add="+")
         self.bind("<FocusIn>", lambda _event: self.configure(highlightbackground=FOCUS), add="+")
-        self.bind("<FocusOut>", lambda _event: self.configure(highlightbackground=self._base), add="+")
+        self.bind("<FocusOut>", lambda _event: self.configure(highlightbackground=self._outline), add="+")
         self.bind("<KeyPress-space>", self._native_press, add="+")
         self.bind("<KeyRelease-space>", self._native_release, add="+")
 
     def _native_press(self, _event=None) -> None:
         if str(self["state"]) != "disabled":
-            # Tk has no transform scale. A one-pixel inset + sunken relief is the
-            # native equivalent of the UI-Skills 0.96 press compression cue.
-            self.configure(bg=self._hover, relief="sunken", padx=max(1, self._normal_padx - 1), pady=max(1, self._normal_pady - 1))
+            # A native pressed color/relief cue gives feedback without
+            # changing the requested geometry or moving adjacent controls.
+            self.configure(bg=self._hover, relief="sunken")
 
     def _native_release(self, event=None) -> None:
         if str(self["state"]) == "disabled":
@@ -131,8 +132,6 @@ class ActionButton(_impl.ActionButton):
         self.configure(
             bg=self._hover if inside else self._base,
             relief="flat",
-            padx=self._normal_padx,
-            pady=self._normal_pady,
         )
 
 

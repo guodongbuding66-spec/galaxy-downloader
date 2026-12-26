@@ -8,6 +8,7 @@ on:
       - 'local-engine/**'
       - '.interface-design/**'
       - 'scripts/test-native-workbench-viewport.py'
+      - 'scripts/test-native-scroll-lifecycle.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/local-engine-v17-qa.yml'
   pull_request:
@@ -15,6 +16,7 @@ on:
       - 'local-engine/**'
       - '.interface-design/**'
       - 'scripts/test-native-workbench-viewport.py'
+      - 'scripts/test-native-scroll-lifecycle.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/local-engine-v17-qa.yml'
   workflow_dispatch:
@@ -201,7 +203,7 @@ jobs:
       - name: Install native test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk
+          sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6
           python -m pip install -r local-engine/requirements.txt
       - name: Test nine actual Tk viewport and simulated DPI profiles
         env:
@@ -214,6 +216,7 @@ jobs:
         run: |
           set -euo pipefail
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-native-scroll-lifecycle.py --screens qa/viewport/scroll-lifecycle
           for geometry in 1020x720 1366x900 1440x900; do
             for profile in '100:1.3333' '150:2' '200:2.6667'; do
               dpi=${profile%:*}

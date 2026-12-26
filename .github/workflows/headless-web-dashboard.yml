@@ -11,6 +11,9 @@ on:
       - 'local-engine/test_workbench_r22_browser.py'
       - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_workbench_r22_credential_browser.py'
+      - 'local-engine/test_workbench_r29_subscriptions_browser.py'
+      - 'local-engine/test_workbench_r32_subscription_visual.py'
+      - 'local-engine/test_workbench_r32_ai_visual.py'
       - 'local-engine/test_headless_gallery_dl_dashboard.py'
       - 'local-engine/test_headless_gallery_dl_rate_ui.py'
       - 'local-engine/test_headless_gallery_dl_output_directory_ui.py'
@@ -31,6 +34,9 @@ on:
       - 'local-engine/test_workbench_r22_browser.py'
       - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_workbench_r22_credential_browser.py'
+      - 'local-engine/test_workbench_r29_subscriptions_browser.py'
+      - 'local-engine/test_workbench_r32_subscription_visual.py'
+      - 'local-engine/test_workbench_r32_ai_visual.py'
       - 'local-engine/test_headless_gallery_dl_dashboard.py'
       - 'local-engine/test_headless_gallery_dl_rate_ui.py'
       - 'local-engine/test_headless_gallery_dl_output_directory_ui.py'
@@ -107,6 +113,9 @@ jobs:
       - run: python local-engine/test_workbench_r22_browser.py
       - run: python local-engine/test_workbench_r22_refresh_browser.py
       - run: python local-engine/test_workbench_r22_credential_browser.py
+      - run: python local-engine/test_workbench_r29_subscriptions_browser.py
+      - run: python local-engine/test_workbench_r32_subscription_visual.py
+      - run: python local-engine/test_workbench_r32_ai_visual.py
       - name: Upload dashboard screenshots
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

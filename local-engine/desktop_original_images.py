@@ -113,8 +113,9 @@ def _build_original_images_strip(window, engine_module) -> None:
     panel = getattr(window, "_quick_download_panel", None)
     if panel is None or not panel.winfo_exists():
         return
+    tk.Frame(panel, bg=ui.BORDER_SOFT, height=1).pack(fill="x", pady=(12, 0))
     strip = tk.Frame(panel, bg=ui.PANEL_2)
-    strip.pack(fill="x", pady=(12, 0))
+    strip.pack(fill="x", pady=(8, 0))
 
     head = tk.Frame(strip, bg=ui.PANEL_2)
     head.pack(fill="x")
@@ -305,7 +306,7 @@ def _stabilize_queue_header_controls(window) -> None:
     copy.pack(fill="x", anchor="w")
 
     toolbar = tk.Frame(rail, bg=ui.PANEL)
-    toolbar.pack(fill="x", pady=(10, 0), after=head)
+    toolbar.pack(fill="x", pady=(5, 0), after=head)
 
     def toggle_pause() -> None:
         toggle = getattr(window, "toggle_queue_paused", None)
@@ -322,7 +323,7 @@ def _stabilize_queue_header_controls(window) -> None:
     window._queue_pause_button.pack(fill="x")
 
     secondary = tk.Frame(toolbar, bg=ui.PANEL)
-    secondary.pack(fill="x", pady=(7, 0))
+    secondary.pack(fill="x", pady=(4, 0))
     window._history_button = ui.ActionButton(
         secondary,
         text="历史",
@@ -335,7 +336,7 @@ def _stabilize_queue_header_controls(window) -> None:
     if transcript is not None:
         window._transcript_button = ui.ActionButton(
             secondary,
-            text="Transcript",
+            text="字幕文稿",
             command=lambda: show_desktop_presenter(window, "transcript"),
             kind="ghost",
             compact=True,

@@ -20,7 +20,7 @@ from download_profiles import (
     update_profile,
 )
 
-_AUTO_PROFILE_LABEL = "Auto match"
+_AUTO_PROFILE_LABEL = "自动匹配"
 _CONTAINER_VALUES = ("", "mp4", "mkv", "webm")
 _BROWSER_VALUES = ("none", "edge", "chrome", "firefox", "brave")
 _POST_PROCESS_VALUES = ("", "none", "remux", "convert")
@@ -516,9 +516,9 @@ def _show_profile_workspace(window, engine_module) -> None:
             preview_result_var.set(f"匹配失败：{exc}")
             return
         if not result["matched"]:
-            preview_result_var.set("Auto match · 未匹配任何 Profile")
+            preview_result_var.set("自动匹配 · 未匹配任何方案")
             return
-        mode = "Manual override" if result["mode"] == "manual" else "Auto match"
+        mode = "手动指定" if result["mode"] == "manual" else "自动匹配"
         preview_result_var.set(f"{mode} · {result['profileName']} · {_settings_summary(result.get('settings'))}")
 
     ui.ActionButton(preview, text="Preview", command=run_preview, kind="secondary", compact=True).grid(

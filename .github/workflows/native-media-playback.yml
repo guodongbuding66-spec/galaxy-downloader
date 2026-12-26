@@ -1,0 +1,94 @@
+name: Native Media Playback Integrity
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/engine.py'
+      - 'local-engine/external_ytdlp.py'
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/desktop_native_v16.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_extras.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/headless_music_media_http.py'
+      - 'local-engine/headless_learning_media_http.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-local-media-playback-integrity.py'
+      - 'scripts/test-local-external-merge-progress.py'
+      - '.github/workflows/native-media-playback.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/engine.py'
+      - 'local-engine/external_ytdlp.py'
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/desktop_native_v16.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_extras.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/headless_music_media_http.py'
+      - 'local-engine/headless_learning_media_http.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-local-media-playback-integrity.py'
+      - 'scripts/test-local-external-merge-progress.py'
+      - '.github/workflows/native-media-playback.yml'
+permissions:
+  contents: read
+jobs:
+  actual-media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - name: Install actual local media fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg xvfb xauth python3-tk fonts-noto-cjk
+      - name: Real HTTP player and external CLI
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          python scripts/test-local-media-playback-integrity.py --report "${{ runner.temp }}/media-qa/playback.json"
+          python scripts/test-local-external-merge-progress.py
+          python local-engine/test_headless_media_playback_http.py
+          python local-engine/test_headless_music_media_http.py
+          python local-engine/test_headless_learning_media_http.py
+      - name: Actual Tk merge success, cancel and corrupt input
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18196
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --screens "${{ runner.temp }}/media-qa"
+          export GALAXY_LOCAL_BRIDGE_PORT=18197
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --cancel --screens "${{ runner.temp }}/media-qa"
+          export GALAXY_LOCAL_BRIDGE_PORT=18198
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --fail --screens "${{ runner.temp }}/media-qa"
+      - name: Upload original fixture reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-media-playback-qa
+          path: ${{ runner.temp }}/media-qa/
+          if-no-files-found: warn
+          retention-days: 7

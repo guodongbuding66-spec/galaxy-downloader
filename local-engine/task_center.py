@@ -87,6 +87,20 @@ def _active_row(window) -> dict[str, Any] | None:
         progress = float(window.percent_var.get() or 0)
     except Exception:
         pass
+    when = f"{max(0.0, min(progress, 100.0)):.1f}%"
+    lock = getattr(window, "_state_lock", None)
+    if lock is not None:
+        with lock:
+            snapshot = dict(getattr(window, "_bridge_snapshot", {}))
+        state = snapshot.get("state")
+        if state == "processing":
+            when = "处理中"
+        elif state in {"pausing", "cancelling"}:
+            when = "正在停止"
+        elif state == "downloading" and snapshot.get("progressScope") == "file":
+            when = f"轨道 {max(0.0, min(float(snapshot.get('progress', 0)), 99.0)):.1f}%" if snapshot.get("progressDeterminate") else "总量未知"
+        elif not snapshot.get("progressDeterminate", True):
+            when = "准备中"
     return {
         "key": "active",
         "kind": "active",
@@ -94,7 +108,7 @@ def _active_row(window) -> dict[str, Any] | None:
         "sourceHost": source_host,
         "sourceUrl": display_source,
         "videoQuality": str(getattr(job, "video_quality", "best") or "best"),
-        "when": f"{max(0.0, min(progress, 100.0)):.1f}%",
+        "when": when,
         "label": label,
         "detail": detail,
         "advice": "当前任务正在运行。任务中心只查看状态；队列操作不会改变这一项。",

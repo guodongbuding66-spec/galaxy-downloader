@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 PROGRESS_PREFIX = "__GALAXY_PROGRESS__"
+POSTPROCESS_PREFIX = "__GALAXY_POSTPROCESS__"
 FILE_PREFIX = "__GALAXY_FILE__"
 UPDATE_STAMP = ".yt-dlp-nightly-check"
 DEFAULT_UPDATE_INTERVAL = 12 * 60 * 60
@@ -211,6 +212,8 @@ def build_external_command(
         "--no-write-playlist-metafiles",
         "--progress-template",
         f"download:{PROGRESS_PREFIX}%(progress._percent_str)s\t%(progress._speed_str)s\t%(progress._eta_str)s\t%(progress._downloaded_bytes_str)s\t%(progress._total_bytes_str)s",
+        "--progress-template",
+        f"postprocess:{POSTPROCESS_PREFIX}%(progress.postprocessor)s\t%(progress.status)s",
         "--print",
         f"after_move:{FILE_PREFIX}%(filepath)s",
         "-f", format_selector,
@@ -352,6 +355,13 @@ def _run_external_once(
             fields = payload.split("\t")
             fields += ["—"] * (5 - len(fields))
             on_progress(_parse_percent(fields[0]), fields[1], fields[2], fields[3], fields[4])
+            continue
+
+        if line.startswith(POSTPROCESS_PREFIX):
+            event = line[len(POSTPROCESS_PREFIX):]
+            if re.fullmatch(r"[A-Za-z0-9_]{1,64}	(?:started|processing|finished)", event):
+                processor, status = event.split("\t", 1)
+                on_status(f"[GalaxyPostprocess] {processor} {status}")
             continue
 
         if line.startswith(FILE_PREFIX):

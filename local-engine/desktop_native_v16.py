@@ -226,12 +226,14 @@ def install_native_desktop_v16(engine_module, ui_module):
         window._queue_summary_var = tk.StringVar(value="等待 0 项")
         _label(current_head, variable=window._queue_summary_var, size="body_sm", color=ui.MUTED).pack(side="right")
 
-        _label(current, variable=window.status_var, size="title", weight="bold").pack(
+        window._galaxy_status_display_var = tk.StringVar(value="就绪")
+        window._galaxy_detail_display_var = tk.StringVar(value="等待下载任务")
+        _label(current, variable=window._galaxy_status_display_var, size="title", weight="bold").pack(
             anchor="w", pady=(LAYOUT["content"], 0)
         )
         _label(
             current,
-            variable=window.detail_var,
+            variable=window._galaxy_detail_display_var,
             size="body",
             color=ui.MUTED,
             justify="left",
@@ -241,12 +243,13 @@ def install_native_desktop_v16(engine_module, ui_module):
 
         progress = tk.Frame(current, bg=ui.PANEL)
         progress.pack(fill="x")
-        ttk.Progressbar(
+        window._galaxy_progress_bar = ttk.Progressbar(
             progress,
             variable=window.percent_var,
             maximum=100,
             style="Galaxy.Horizontal.TProgressbar",
-        ).pack(fill="x")
+        )
+        window._galaxy_progress_bar.pack(fill="x")
         window._percent_text_var = tk.StringVar(value="0%")
         _label(progress, variable=window._percent_text_var, size="body_sm", weight="bold", color=ui.MUTED).pack(
             anchor="e", pady=(LAYOUT["micro"], 0)
@@ -255,7 +258,7 @@ def install_native_desktop_v16(engine_module, ui_module):
         metrics = tk.Frame(current, bg=ui.PANEL)
         metrics.pack(fill="x", pady=(LAYOUT["content"], 0))
         for index, (title, variable) in enumerate(
-            (("速度", window.speed_var), ("剩余时间", window.eta_var), ("已下载", window.size_var))
+            (("速度", window.speed_var), ("剩余时间", window.eta_var), ("当前文件已下载", window.size_var))
         ):
             metrics.grid_columnconfigure(index, weight=1)
             _metric_row(metrics, title, variable, first=index == 0).grid(row=0, column=index, sticky="nsew")

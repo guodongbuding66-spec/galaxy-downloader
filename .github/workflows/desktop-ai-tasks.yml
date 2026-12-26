@@ -7,6 +7,9 @@ on:
       - 'local-engine/desktop_ai_tasks.py'
       - 'local-engine/entrypoint.py'
       - 'scripts/test-local-desktop-ai-tasks.py'
+      - 'scripts/test-native-desktop-ai-tasks.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_accessibility.py'
       - '.github/workflows/desktop-ai-tasks.yml'
   push:
     branches:
@@ -15,6 +18,9 @@ on:
       - 'local-engine/desktop_ai_tasks.py'
       - 'local-engine/entrypoint.py'
       - 'scripts/test-local-desktop-ai-tasks.py'
+      - 'scripts/test-native-desktop-ai-tasks.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_accessibility.py'
       - '.github/workflows/desktop-ai-tasks.yml'
 
 permissions:
@@ -48,3 +54,28 @@ jobs:
 
       - name: Run Desktop AI Tasks contract
         run: python scripts/test-local-desktop-ai-tasks.py
+
+      - name: Install native UI fixture dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth python3-tk libxtst6 ffmpeg
+      - name: Actual AI Queue with local HTTP fixture and native keyboard/mouse
+        if: runner.os == 'Linux'
+        env:
+          GALAXY_HOME: ${{ runner.temp }}/galaxy-ai-ui-fixture
+          GALAXY_PORTABLE: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          mkdir -p "$GALAXY_HOME"
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-native-desktop-ai-tasks.py --screens "${{ runner.temp }}/ai-ui-evidence/normal"
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-native-desktop-ai-tasks.py --screens "${{ runner.temp }}/ai-ui-evidence/high-dpi" --tk-scale 2.6667
+          xvfb-run -a -s '-screen 0 1020x720x24' python scripts/test-native-desktop-ai-tasks.py --screens "${{ runner.temp }}/ai-ui-evidence/narrow" --tk-scale 2.6667
+      - name: Upload actual AI Queue evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-native-ai-queue
+          path: ${{ runner.temp }}/ai-ui-evidence/
+          if-no-files-found: warn
+          retention-days: 7

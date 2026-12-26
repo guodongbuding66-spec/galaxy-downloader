@@ -1,18 +1,21 @@
 from __future__ import annotations
 
+import math
 import re
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 import desktop_extras as extras
 import desktop_ui as ui
+from desktop_design_tokens import COLOR
 from ai_workspace import transcript_path
 from desktop_hooks import register_after_build_ui_hook, register_desktop_presenter, show_desktop_presenter
 from media_library import list_media_items, sync_media_library
-from transcript_export import EXPORT_FORMATS, TranscriptExportError, export_transcript_to_path
+from transcript_export import EXPORT_FORMATS, export_transcript_to_path
 from transcript_workspace import TranscriptWorkspaceError, index_transcript, search_transcript
 
 FORMAT_LABELS = {
@@ -117,6 +120,8 @@ def _parse_filter_seconds(value: object) -> float | None:
             raise ValueError
     except (TypeError, ValueError) as exc:
         raise ValueError("时间请输入秒数、MM:SS 或 HH:MM:SS") from exc
+    if not math.isfinite(seconds):
+        raise ValueError("时间必须是有限数字")
     if seconds < 0:
         raise ValueError("时间不能为负数")
     return seconds
@@ -162,18 +167,41 @@ def _show_transcript_workspace(window, engine_module) -> None:
 
     dialog = tk.Toplevel(window)
     window._transcript_workspace_window = dialog
-    dialog.title("Transcript · Galaxy Local Engine")
-    dialog.geometry("1040x790")
-    dialog.minsize(900, 650)
+    dialog.title("字幕工作台 · Galaxy Local Engine")
+    width = min(1040, max(1, dialog.winfo_screenwidth() - 32))
+    height = min(790, max(1, dialog.winfo_screenheight() - 48))
+    dialog.geometry(f"{width}x{height}+{(dialog.winfo_screenwidth() - width) // 2}"
+                    f"+{(dialog.winfo_screenheight() - height) // 2}")
+    dialog.minsize(min(900, width), min(650, height))
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
-    shell.pack(fill="both", expand=True)
-    ui._label(shell, "Transcript", size="title", weight="bold", bg=ui.BG).pack(anchor="w")
+    # The original expanding media tree consumed the whole window before
+    # search/export controls were packed. Keep their natural size in an
+    # independently scrollable work area, with the final actions fixed.
+    from desktop_native_v17 import _scroll_surface
+    # Reuse the shared R31 scrollbar style when registered. Older shells
+    # have no such named style, so use the same palette as a narrow fallback
+    # rather than overriding an existing desktop theme or switching themes.
+    style = ttk.Style(dialog)
+    scroll_style = "Galaxy.Vertical.TScrollbar"
+    if not style.configure(scroll_style):
+        thumb = COLOR.get("scroll_thumb", "#64758A")
+        hover = COLOR.get("scroll_thumb_hover", "#8699AF")
+        style.configure(scroll_style, troughcolor=ui.PANEL, background=thumb,
+                        bordercolor=ui.PANEL, arrowcolor=ui.MUTED, lightcolor=thumb,
+                        darkcolor=thumb, arrowsize=12, width=14)
+        style.map(scroll_style, background=[("pressed", hover), ("active", hover)],
+                  lightcolor=[("active", hover)], darkcolor=[("active", hover)])
+    surface, shell = _scroll_surface(dialog, bg=ui.BG, padding=18)
+    for child in surface.winfo_children():
+        if isinstance(child, ttk.Scrollbar):
+            child.configure(style="Galaxy.Vertical.TScrollbar")
+    shell.configure(padx=20, pady=18)
+    ui._label(shell, "字幕工作台", size="title", weight="bold", bg=ui.BG).pack(anchor="w")
     ui._label(
         shell,
-        "选择已经生成字幕的本地媒体，在当前 Transcript 内按全文、Speaker 和时间范围搜索，并可导出 TXT、Markdown、SRT、VTT、JSON 或 CSV。",
+        "选择已经生成字幕的本地媒体，按全文、说话人和时间范围搜索当前字幕，并可导出 TXT、Markdown、SRT、VTT、JSON 或 CSV。",
         size="body_sm",
         color=ui.MUTED,
         bg=ui.BG,
@@ -186,13 +214,16 @@ def _show_transcript_workspace(window, engine_module) -> None:
 
     card = tk.Frame(shell, bg=ui.PANEL, padx=12, pady=12, highlightthickness=1, highlightbackground=ui.BORDER)
     card.pack(fill="both", expand=True)
-    style = ttk.Style(dialog)
+    table_font = (ui.FONT_FAMILY, ui.TYPE["body_sm"])
+    table_metrics = tkfont.Font(root=dialog, font=table_font)
+    heading_metrics = tkfont.Font(root=dialog, font=(*table_font, "bold"))
     style.configure(
         "Galaxy.Transcript.Treeview",
         background=ui.PANEL,
         fieldbackground=ui.PANEL,
         foreground=ui.TEXT,
-        rowheight=30,
+        font=table_font,
+        rowheight=max(30, table_metrics.metrics("linespace") + 8),
         borderwidth=0,
     )
     style.configure(
@@ -215,14 +246,17 @@ def _show_transcript_workspace(window, engine_module) -> None:
         show="headings",
         style="Galaxy.Transcript.Treeview",
         selectmode="browse",
+        height=5,
     )
     tree.heading("type", text="类型")
-    tree.heading("transcript", text="Transcript")
+    tree.heading("transcript", text="字幕状态")
     tree.heading("title", text="标题 / 文件名")
-    tree.column("type", width=72, minwidth=60, stretch=False)
-    tree.column("transcript", width=110, minwidth=100, stretch=False)
+    type_width = max(72, heading_metrics.measure("类型") + 16)
+    status_width = max(110, heading_metrics.measure("字幕状态") + 16)
+    tree.column("type", width=type_width, minwidth=type_width, stretch=False)
+    tree.column("transcript", width=status_width, minwidth=status_width, stretch=False)
     tree.column("title", width=650, minwidth=260, stretch=True)
-    scrollbar = ttk.Scrollbar(card, orient="vertical", command=tree.yview)
+    scrollbar = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Galaxy.Vertical.TScrollbar")
     tree.configure(yscrollcommand=scrollbar.set)
     scrollbar.pack(side="right", fill="y")
     tree.pack(side="left", fill="both", expand=True)
@@ -236,10 +270,10 @@ def _show_transcript_workspace(window, engine_module) -> None:
         highlightbackground=ui.BORDER,
     )
     search_card.pack(fill="x", pady=(10, 0))
-    ui._label(search_card, "Transcript Search", size="title_sm", weight="bold").pack(anchor="w")
+    ui._label(search_card, "字幕搜索", size="title_sm", weight="bold").pack(anchor="w")
     ui._label(
         search_card,
-        "搜索范围始终是当前选中的媒体；搜索前会刷新该 Transcript 的本地索引。",
+        "搜索范围始终是当前选中的媒体；搜索前会刷新当前字幕的本地索引。",
         size="body_sm",
         color=ui.MUTED,
     ).pack(anchor="w", pady=(2, 8))
@@ -248,50 +282,73 @@ def _show_transcript_workspace(window, engine_module) -> None:
     speaker_var = tk.StringVar()
     start_var = tk.StringVar()
     end_var = tk.StringVar()
-    search_status_var = tk.StringVar(value="选择带 Transcript 的媒体后即可搜索。")
+    search_status_var = tk.StringVar(value="选择带字幕的媒体后即可搜索。")
 
     query_row = tk.Frame(search_card, bg=ui.PANEL)
     query_row.pack(fill="x")
-    ui._label(query_row, "全文", size="body_sm", color=ui.MUTED).pack(side="left")
+    ui._label(query_row, "全文", size="body_sm", color=ui.MUTED).grid(row=0, column=0, sticky="w")
     query_entry = ui._entry(query_row, search_query_var, 48)
-    query_entry.pack(side="left", fill="x", expand=True, padx=(8, 8))
+    query_entry.grid(row=0, column=1, sticky="ew", padx=(8, 8))
+    query_row.grid_columnconfigure(1, weight=1)
 
     filter_row = tk.Frame(search_card, bg=ui.PANEL)
     filter_row.pack(fill="x", pady=(8, 0))
-    ui._label(filter_row, "Speaker", size="body_sm", color=ui.MUTED).pack(side="left")
-    speaker_entry = ui._entry(filter_row, speaker_var, 14)
-    speaker_entry.pack(side="left", padx=(6, 12))
-    ui._label(filter_row, "开始", size="body_sm", color=ui.MUTED).pack(side="left")
-    start_entry = ui._entry(filter_row, start_var, 10)
-    start_entry.pack(side="left", padx=(6, 4))
-    ui._label(filter_row, "结束", size="body_sm", color=ui.MUTED).pack(side="left", padx=(8, 0))
-    end_entry = ui._entry(filter_row, end_var, 10)
-    end_entry.pack(side="left", padx=(6, 8))
+    filter_groups: list[tk.Frame] = []
+    def filter_field(label: str, variable: tk.StringVar, width: int) -> tk.Entry:
+        group = tk.Frame(filter_row, bg=ui.PANEL)
+        ui._label(group, label, size="body_sm", color=ui.MUTED).pack(side="left")
+        entry = ui._entry(group, variable, width)
+        entry.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        filter_groups.append(group)
+        return entry
+    speaker_entry = filter_field("说话人", speaker_var, 14)
+    start_entry = filter_field("开始", start_var, 10)
+    end_entry = filter_field("结束", end_var, 10)
+    filter_columns = 0
+    def reflow_filters(event=None) -> None:
+        nonlocal filter_columns
+        available = event.width if event is not None else 100000
+        req = [group.winfo_reqwidth() + 8 for group in filter_groups]
+        columns = 3 if available >= sum(req) else 2 if available >= max(req[0], req[2]) + req[1] else 1
+        if columns == filter_columns:
+            return
+        filter_columns = columns
+        for column in range(3):
+            filter_row.grid_columnconfigure(column, weight=1 if column < columns else 0)
+        for index, group in enumerate(filter_groups):
+            row, column = divmod(index, columns)
+            group.grid(row=row, column=column, sticky="ew", padx=(0, 8 if column < columns - 1 else 0),
+                       pady=(6 if row else 0, 0))
+    reflow_filters()
+    filter_row.bind("<Configure>", reflow_filters, add="+")
     ui._label(
-        filter_row,
+        search_card,
         "支持秒数 / MM:SS / HH:MM:SS",
         size="caption",
         color=ui.SUBTLE,
-    ).pack(side="left", padx=(4, 0))
+    ).pack(anchor="w", pady=(4, 0))
 
     result_frame = tk.Frame(search_card, bg=ui.PANEL)
     result_frame.pack(fill="x", pady=(8, 0))
     search_result = tk.Text(
         result_frame,
-        height=7,
+        height=3,
         wrap="word",
         bg=ui.PANEL_2,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
         relief="flat",
         borderwidth=0,
+        highlightthickness=ui.FOCUS_RING_WIDTH,
+        highlightbackground=ui.BORDER,
+        highlightcolor=ui.FOCUS,
         padx=10,
         pady=8,
         font=(ui.FONT_FAMILY, ui.TYPE["body_sm"]),
         takefocus=True,
         state="disabled",
     )
-    search_scroll = ttk.Scrollbar(result_frame, orient="vertical", command=search_result.yview)
+    search_scroll = ttk.Scrollbar(result_frame, orient="vertical", command=search_result.yview, style="Galaxy.Vertical.TScrollbar")
     search_result.configure(yscrollcommand=search_scroll.set)
     search_scroll.pack(side="right", fill="y")
     search_result.pack(side="left", fill="x", expand=True)
@@ -300,12 +357,15 @@ def _show_transcript_workspace(window, engine_module) -> None:
 
     search_footer = tk.Frame(search_card, bg=ui.PANEL)
     search_footer.pack(fill="x", pady=(8, 0))
-    ui._label(
+    search_status = ui._label(
         search_footer,
         variable=search_status_var,
         size="body_sm",
         color=ui.MUTED,
-    ).pack(side="left")
+        justify="left",
+    )
+    search_status.grid(row=0, column=0, sticky="ew")
+    search_footer.grid_columnconfigure(0, weight=1)
     search_button = ui.ActionButton(
         query_row,
         text="搜索",
@@ -313,15 +373,21 @@ def _show_transcript_workspace(window, engine_module) -> None:
         kind="primary",
         compact=True,
     )
-    search_button.pack(side="right")
+    search_button.grid(row=0, column=2, sticky="e")
     search_button.state(["disabled"])
-    ui.ActionButton(
+    clear_button = ui.ActionButton(
         search_footer,
         text="清除筛选",
         command=lambda: clear_search(),
         kind="ghost",
         compact=True,
-    ).pack(side="right")
+    )
+    clear_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+    def wrap_search_status(event) -> None:
+        wrap = max(120, event.width - clear_button.winfo_reqwidth() - 8)
+        if int(search_status.cget("wraplength")) != wrap:
+            search_status.configure(wraplength=wrap)
+    search_footer.bind("<Configure>", wrap_search_status, add="+")
 
     controls = tk.Frame(
         shell,
@@ -357,14 +423,45 @@ def _show_transcript_workspace(window, engine_module) -> None:
     name_entry.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(4, 0))
     controls.grid_columnconfigure(1, weight=1)
 
-    include_check = ui._check(controls, "包含 Speaker 标签", include_speaker_var)
+    include_check = ui._check(controls, "包含说话人标签", include_speaker_var)
     include_check.grid(row=1, column=2, sticky="w", padx=(12, 0), pady=(4, 0))
+    export_fields_stacked = False
+    def reflow_export_fields(event) -> None:
+        nonlocal export_fields_stacked
+        scale = float(dialog.tk.call("tk", "scaling")) / 1.333
+        required = format_box.winfo_reqwidth() + include_check.winfo_reqwidth() + int(180 * scale) + 24
+        stacked = event.width < required
+        if stacked == export_fields_stacked:
+            return
+        export_fields_stacked = stacked
+        include_check.grid(row=2 if stacked else 1, column=0 if stacked else 2,
+                           columnspan=2 if stacked else 1, sticky="w",
+                           padx=(0 if stacked else 12, 0), pady=(8 if stacked else 4, 0))
+    controls.bind("<Configure>", reflow_export_fields, add="+")
 
     item_by_iid: dict[str, dict[str, Any]] = {}
     last_export: dict[str, Path | None] = {"path": None}
     export_button: ui.ActionButton | None = None
     open_button: ui.ActionButton | None = None
     search_generation = {"value": 0}
+    lifecycle = {"closed": False, "search_busy": False}
+
+    def export_busy() -> bool:
+        # An explicitly requested local export may finish after this window
+        # closes. Keep one admission slot on the owning workbench so
+        # reopening cannot create a conflicting second export.
+        return getattr(window, "_transcript_export_token", None) is not None
+
+    def post_ui(callback) -> None:
+        if lifecycle["closed"]:
+            return
+        def finish_if_open() -> None:
+            if not lifecycle["closed"] and _window_exists(dialog):
+                callback()
+        try:
+            window.after(0, finish_if_open)
+        except (RuntimeError, tk.TclError):
+            pass
 
     def selected() -> dict[str, Any] | None:
         selection = tree.selection()
@@ -373,34 +470,43 @@ def _show_transcript_workspace(window, engine_module) -> None:
     def selected_format() -> str:
         return FORMAT_BY_LABEL.get(format_var.get(), "txt")
 
+    def sync_controls() -> None:
+        item = selected()
+        ready = bool(item and item.get("transcriptAvailable"))
+        search_button.state(["!disabled"] if ready and not lifecycle["search_busy"] else ["disabled"])
+        if export_button is not None:
+            export_button.state(["!disabled"] if ready and not export_busy() else ["disabled"])
+
+    def idle_search_status() -> str:
+        item = selected()
+        if lifecycle["search_busy"]:
+            return "正在结束此前搜索，完成后可再次搜索。"
+        return "可搜索当前字幕。" if item and item.get("transcriptAvailable") else "选择带字幕的媒体后即可搜索。"
+
     def selection_changed(_event=None) -> None:
         item = selected()
         search_generation["value"] += 1
         render_search_results([])
+        sync_controls()
         if item is None:
-            if export_button is not None:
-                export_button.state(["disabled"])
-            search_button.state(["disabled"])
-            search_status_var.set("选择带 Transcript 的媒体后即可搜索。")
+            search_status_var.set(idle_search_status())
             return
         ready = bool(item.get("transcriptAvailable"))
         name_var.set(_suggest_export_name(item, selected_format()))
-        if export_button is not None:
-            export_button.state(["!disabled"] if ready else ["disabled"])
-        search_button.state(["!disabled"] if ready else ["disabled"])
         search_status_var.set(
-            "可搜索当前 Transcript。"
-            if ready
-            else "当前媒体尚未生成 Transcript。"
+            idle_search_status() if lifecycle["search_busy"] or ready
+            else "当前媒体尚未生成字幕。"
         )
-        status_var.set(
-            "可导出 Transcript。"
-            if ready
-            else "所选媒体尚未生成 Transcript；请先在 ASR / AI 工作台生成字幕。"
-        )
+        if not export_busy():
+            status_var.set(
+                "可导出字幕。" if ready
+                else "所选媒体尚未生成字幕；请先在语音识别或 AI 工作台生成字幕。"
+            )
 
     def render_search_results(rows: list[dict[str, Any]]) -> None:
-        search_result.configure(state="normal")
+        # Keep a compact empty/single result, grow only for real content;
+        # long or multiple segments remain independently scrollable.
+        search_result.configure(state="normal", height=max(3, min(7, len(rows) * 3)))
         search_result.delete("1.0", "end")
         for row in rows:
             timestamp = _format_timestamp(row.get("startSeconds"))
@@ -421,17 +527,17 @@ def _show_transcript_workspace(window, engine_module) -> None:
         start_var.set("")
         end_var.set("")
         render_search_results([])
-        item = selected()
-        search_status_var.set(
-            "可搜索当前 Transcript。"
-            if item and item.get("transcriptAvailable")
-            else "选择带 Transcript 的媒体后即可搜索。"
-        )
+        sync_controls()
+        search_status_var.set(idle_search_status())
 
     def run_search() -> None:
+        # Return bindings also enter this function; disabling the button
+        # alone cannot prevent duplicate searches from the keyboard.
+        if lifecycle["closed"] or lifecycle["search_busy"]:
+            return
         item = selected()
         if not item or not item.get("transcriptAvailable"):
-            search_status_var.set("请先选择一个已经生成 Transcript 的媒体。")
+            search_status_var.set("请先选择一个已经生成字幕的媒体。")
             return
         try:
             start_seconds = _parse_filter_seconds(start_var.get())
@@ -448,16 +554,19 @@ def _show_transcript_workspace(window, engine_module) -> None:
         speaker = speaker_var.get()
         search_generation["value"] += 1
         generation = search_generation["value"]
-        search_button.state(["disabled"])
+        lifecycle["search_busy"] = True
+        sync_controls()
         search_status_var.set("正在刷新索引并搜索…")
 
         def finish(rows: list[dict[str, Any]] | None, error: str = "") -> None:
-            if not _window_exists(dialog) or generation != search_generation["value"]:
-                return
+            # Always release the worker slot, including invalidated searches
+            # after Clear/selection changes. Only matching results may render.
+            lifecycle["search_busy"] = False
+            sync_controls()
             current = selected()
-            if not current or str(current.get("id") or "") != media_id:
+            if generation != search_generation["value"] or not current or str(current.get("id") or "") != media_id:
+                search_status_var.set(idle_search_status())
                 return
-            search_button.state(["!disabled"])
             if error:
                 render_search_results([])
                 search_status_var.set(error)
@@ -467,13 +576,13 @@ def _show_transcript_workspace(window, engine_module) -> None:
             if result_rows:
                 search_status_var.set(f"找到 {len(result_rows)} 个匹配片段；匹配文本已高亮。")
             else:
-                search_status_var.set("当前 Transcript 中没有匹配片段。")
+                search_status_var.set("当前字幕中没有匹配片段。")
 
         def worker() -> None:
             try:
                 count = index_transcript(engine_module, media_id)
                 if count <= 0:
-                    raise TranscriptWorkspaceError("Transcript 尚未建立可搜索的索引")
+                    raise TranscriptWorkspaceError("字幕尚未建立可搜索的索引")
                 rows = search_transcript(
                     engine_module,
                     query,
@@ -483,9 +592,9 @@ def _show_transcript_workspace(window, engine_module) -> None:
                     end_seconds=end_seconds,
                     limit=100,
                 )
-                dialog.after(0, lambda: finish(rows))
-            except (TranscriptWorkspaceError, OSError, RuntimeError, ValueError) as exc:
-                dialog.after(0, lambda exc=exc: finish(None, f"Transcript 搜索失败：{exc}"))
+                post_ui(lambda: finish(rows))
+            except Exception as exc:  # noqa: BLE001 - resolve the busy slot for all worker failures
+                post_ui(lambda exc=exc: finish(None, f"字幕搜索失败：{exc}"))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -534,6 +643,7 @@ def _show_transcript_workspace(window, engine_module) -> None:
                 ),
             )
 
+        tree.configure(height=max(3, min(6, len(rows))))
         if selected_id:
             for iid, item in item_by_iid.items():
                 if str(item.get("id") or "") == selected_id:
@@ -544,20 +654,14 @@ def _show_transcript_workspace(window, engine_module) -> None:
         if not rows:
             status_var.set("媒体库中没有可用的视频或音频。")
         else:
-            status_var.set(f"共 {len(rows)} 个本地媒体 · {transcript_count} 个 Transcript 可导出")
+            status_var.set(f"共 {len(rows)} 个本地媒体 · {transcript_count} 个字幕可导出")
         selection_changed()
 
     def finish_export(result_path: Path | None, message: str, *, error: bool = False) -> None:
-        if not _window_exists(dialog):
+        if lifecycle["closed"] or not _window_exists(dialog):
             return
         status_var.set(message)
-        if export_button is not None:
-            item = selected()
-            export_button.state(
-                ["!disabled"]
-                if item and item.get("transcriptAvailable")
-                else ["disabled"]
-            )
+        sync_controls()
         if result_path is not None:
             last_export["path"] = result_path
             if open_button is not None:
@@ -565,12 +669,33 @@ def _show_transcript_workspace(window, engine_module) -> None:
         if error:
             messagebox.showerror(engine_module.APP_NAME, message, parent=dialog)
 
+    def release_export(token) -> None:
+        if getattr(window, "_transcript_export_token", None) is token:
+            window._transcript_export_token = None
+
+    def complete_export(token, result_path: Path | None, message: str, *, error: bool = False) -> None:
+        # The write has finished; release admission even if the originating
+        # dialog was closed. Notify only the currently live controls.
+        def notify() -> None:
+            release_export(token)
+            refresh_controls = getattr(window, "_transcript_sync_controls", None)
+            if callable(refresh_controls):
+                refresh_controls()
+            if not lifecycle["closed"]:
+                finish_export(result_path, message, error=error)
+        try:
+            window.after(0, notify)
+        except (RuntimeError, tk.TclError):
+            release_export(token)
+
     def export_selected() -> None:
+        if lifecycle["closed"] or export_busy():
+            return
         item = selected()
         if not item or not item.get("transcriptAvailable"):
             messagebox.showinfo(
                 engine_module.APP_NAME,
-                "请选择一个已经生成 Transcript 的媒体。",
+                "请选择一个已经生成字幕的媒体。",
                 parent=dialog,
             )
             return
@@ -578,21 +703,30 @@ def _show_transcript_workspace(window, engine_module) -> None:
         requested_name = name_var.get().strip() or _suggest_export_name(item, format_name)
         if not requested_name.lower().endswith(f".{format_name}"):
             requested_name = f"{Path(requested_name).stem}.{format_name}"
-        target = filedialog.asksaveasfilename(
-            parent=dialog,
-            title="导出 Transcript",
-            initialdir=str(engine_module.default_download_dir()),
-            initialfile=requested_name,
-            defaultextension=f".{format_name}",
-            filetypes=[
-                (f"{FORMAT_LABELS[format_name]} 文件", f"*.{format_name}"),
-                ("所有文件", "*.*"),
-            ],
-        )
-        if not target:
+        token = object()
+        window._transcript_export_token = token
+        sync_controls()
+        try:
+            target = filedialog.asksaveasfilename(
+                parent=dialog,
+                title="导出字幕",
+                initialdir=str(engine_module.default_download_dir()),
+                initialfile=requested_name,
+                defaultextension=f".{format_name}",
+                filetypes=[
+                    (f"{FORMAT_LABELS[format_name]} 文件", f"*.{format_name}"),
+                    ("所有文件", "*.*"),
+                ],
+            )
+        except (OSError, tk.TclError, RuntimeError) as exc:
+            release_export(token)
+            finish_export(None, f"字幕导出失败：{exc}", error=True)
             return
-        if export_button is not None:
-            export_button.state(["disabled"])
+        if not target or lifecycle["closed"]:
+            release_export(token)
+            if not lifecycle["closed"]:
+                sync_controls()
+            return
         status_var.set("正在建立索引并导出…")
         media_id = str(item.get("id") or "")
         include_speaker = bool(include_speaker_var.get())
@@ -601,7 +735,7 @@ def _show_transcript_workspace(window, engine_module) -> None:
             try:
                 count = index_transcript(engine_module, media_id)
                 if count <= 0:
-                    raise TranscriptWorkspaceError("Transcript 尚未建立可导出的索引")
+                    raise TranscriptWorkspaceError("字幕尚未建立可导出的索引")
                 result = export_transcript_to_path(
                     engine_module,
                     media_id,
@@ -614,22 +748,9 @@ def _show_transcript_workspace(window, engine_module) -> None:
                     f"已导出 {result.segment_count} 段 · "
                     f"{_format_bytes(result.size_bytes)} · {path.name}"
                 )
-                dialog.after(0, lambda: finish_export(path, message))
-            except (
-                TranscriptExportError,
-                TranscriptWorkspaceError,
-                OSError,
-                RuntimeError,
-                ValueError,
-            ) as exc:
-                dialog.after(
-                    0,
-                    lambda exc=exc: finish_export(
-                        None,
-                        f"Transcript 导出失败：{exc}",
-                        error=True,
-                    ),
-                )
+                complete_export(token, path, message)
+            except Exception as exc:  # noqa: BLE001 - release admission even on unexpected IO errors
+                complete_export(token, None, f"字幕导出失败：{exc}", error=True)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -649,8 +770,9 @@ def _show_transcript_workspace(window, engine_module) -> None:
                 parent=dialog,
             )
 
-    footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(10, 0))
+    footer = tk.Frame(dialog, bg=ui.BG, padx=20, pady=8)
+    footer.pack(side="bottom", fill="x")
+    surface.pack(side="top", fill="both", expand=True)
     ui.ActionButton(
         footer,
         text="刷新",
@@ -685,11 +807,16 @@ def _show_transcript_workspace(window, engine_module) -> None:
     end_entry.bind("<Return>", lambda _event: run_search())
 
     def close() -> None:
+        lifecycle["closed"] = True
+        search_generation["value"] += 1
+        if getattr(window, "_transcript_sync_controls", None) is sync_controls:
+            window._transcript_sync_controls = None
         window._transcript_workspace_window = None
         dialog.destroy()
 
     dialog.bind("<Escape>", lambda _event: close())
     dialog.protocol("WM_DELETE_WINDOW", close)
+    window._transcript_sync_controls = sync_controls
     refresh(sync=True)
     tree.focus_set()
 
@@ -711,7 +838,7 @@ def install_desktop_transcript(engine_module):
         queue_head = window._queue_clear_button.master
         window._transcript_button = ui.ActionButton(
             queue_head,
-            text="Transcript",
+            text="字幕文稿",
             command=lambda: show_desktop_presenter(window, "transcript"),
             kind="ghost",
             compact=True,
@@ -745,12 +872,13 @@ def run_desktop_transcript_search_self_test() -> None:
     assert _parse_filter_seconds("01:30.5") == 90.5
     assert _parse_filter_seconds("1:02:03") == 3723.0
     assert _parse_filter_seconds("") is None
-    try:
-        _parse_filter_seconds("01:99")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("invalid transcript time filter was accepted")
+    for invalid in ("01:99", "nan", "inf", "-inf"):
+        try:
+            _parse_filter_seconds(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid transcript time filter was accepted")
     assert _highlight_chunks("Hello world", [{"start": 6, "end": 11}]) == [
         ("Hello ", False),
         ("world", True),

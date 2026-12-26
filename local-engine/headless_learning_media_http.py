@@ -56,11 +56,11 @@ class PlaybackTicketRegistry:
         self._lock = threading.RLock()
         self._tickets: dict[str, _PlaybackTicket] = {}
 
-    def _prune_locked(self, now: float) -> None:
+    def _prune_locked(self, now: float, *, reserve: bool = False) -> None:
         expired = [token for token, entry in self._tickets.items() if entry.expires_at <= now]
         for token in expired:
             self._tickets.pop(token, None)
-        if len(self._tickets) < _MAX_ACTIVE_TICKETS:
+        if not reserve or len(self._tickets) < _MAX_ACTIVE_TICKETS:
             return
         oldest = sorted(self._tickets.items(), key=lambda pair: pair[1].expires_at)
         for token, _entry in oldest[: max(1, len(self._tickets) - _MAX_ACTIVE_TICKETS + 1)]:
@@ -70,7 +70,7 @@ class PlaybackTicketRegistry:
         current = time.monotonic() if now is None else float(now)
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._prune_locked(current)
+            self._prune_locked(current, reserve=True)
             self._tickets[token] = _PlaybackTicket(media_id=media_id, expires_at=current + _PLAYBACK_TTL_SECONDS)
         return token, _PLAYBACK_TTL_SECONDS
 
@@ -161,7 +161,7 @@ class HeadlessLearningMediaHttpMixin:
     def _playback_error(self, exc: LearningPlaybackError) -> None:
         self._json(exc.status, {"ok": False, "error": str(exc), "code": exc.code})
 
-    def _stream_learning_media(self, media_id: str, ticket: str) -> None:
+    def _stream_learning_media(self, media_id: str, ticket: str, *, head_only: bool = False) -> None:
         if not self._valid_host_header() or not self._browser_origin_allowed():
             self._json(401, {"ok": False, "error": "unauthorized"})
             return
@@ -185,7 +185,7 @@ class HeadlessLearningMediaHttpMixin:
         try:
             size = source.stat().st_size
             range_header = self.headers.get("Range")
-            byte_range = _parse_single_range(range_header, size)
+            byte_range = _parse_single_range(range_header, size) if not head_only else None
         except (OSError, ValueError):
             try:
                 size = max(0, source.stat().st_size)
@@ -220,6 +220,8 @@ class HeadlessLearningMediaHttpMixin:
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
+        if head_only:
+            return
         try:
             with source.open("rb") as handle:
                 if start:
@@ -235,6 +237,18 @@ class HeadlessLearningMediaHttpMixin:
             self._stream_learning_media(media_id, ticket)
             return
         super().do_GET()
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        parts = [part for part in urlsplit(self.path).path.split("/") if part]
+        if len(parts) == 5 and parts[:3] == ["v1", "learning", "playback"]:
+            ticket, media_id = parts[3], parts[4]
+            self._stream_learning_media(media_id, ticket, head_only=True)
+            return
+        parent = getattr(super(), "do_HEAD", None)
+        if parent is not None:
+            parent()
+        else:
+            self.send_error(501, "Unsupported method ('HEAD')")
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path

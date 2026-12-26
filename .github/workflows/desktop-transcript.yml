@@ -9,6 +9,11 @@ on:
       - 'local-engine/transcript_workspace.py'
       - 'local-engine/entrypoint.py'
       - 'scripts/test-local-desktop-transcript.py'
+      - 'scripts/test-native-desktop-transcript-ui.py'
+      - 'scripts/test-native-desktop-ai-tasks.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_accessibility.py'
+      - 'local-engine/desktop_design_tokens.py'
       - '.github/workflows/desktop-transcript.yml'
   push:
     branches:
@@ -19,6 +24,11 @@ on:
       - 'local-engine/transcript_workspace.py'
       - 'local-engine/entrypoint.py'
       - 'scripts/test-local-desktop-transcript.py'
+      - 'scripts/test-native-desktop-transcript-ui.py'
+      - 'scripts/test-native-desktop-ai-tasks.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_accessibility.py'
+      - 'local-engine/desktop_design_tokens.py'
       - '.github/workflows/desktop-transcript.yml'
 
 permissions:
@@ -41,3 +51,33 @@ jobs:
       - run: python -m pip install -r local-engine/requirements.txt
       - run: python -m py_compile local-engine/desktop_transcript.py local-engine/transcript_export.py local-engine/entrypoint.py scripts/test-local-desktop-transcript.py
       - run: python scripts/test-local-desktop-transcript.py
+
+      - name: Install Linux native fixture dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth python3-tk libxtst6 ffmpeg fonts-noto-cjk
+      - name: Actual transcript search, six exporters and native UI lifecycle
+        if: runner.os == 'Linux'
+        env:
+          GALAXY_HOME: ${{ runner.temp }}/galaxy-transcript-ui-fixture
+          GALAXY_PORTABLE: '0'
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          mkdir -p "$GALAXY_HOME"
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-native-desktop-transcript-ui.py --screens "${{ runner.temp }}/transcript-ui-evidence/normal"
+          xvfb-run -a -s '-screen 0 1200x800x24' python scripts/test-native-desktop-transcript-ui.py --screens "${{ runner.temp }}/transcript-ui-evidence/high-dpi" --tk-scale 2.6667
+          xvfb-run -a -s '-screen 0 1020x720x24' python scripts/test-native-desktop-transcript-ui.py --screens "${{ runner.temp }}/transcript-ui-evidence/narrow" --tk-scale 2.6667
+      - name: Upload actual Transcript UI evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-native-transcript-ui
+          path: ${{ runner.temp }}/transcript-ui-evidence/
+          if-no-files-found: warn
+          retention-days: 7
