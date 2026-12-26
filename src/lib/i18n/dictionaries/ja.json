@@ -856,6 +856,7 @@
         "playAudio": "音声を再生",
         "sharePlayLink": "再生共有",
         "sharePlayLinkCopied": "再生共有リンクをコピーしました",
+        "previewLoadFailed": "動画を読み込めませんでした。再試行するか、リンクの有効期限が切れた場合は元のリンクを再解析してください。",
         "previewPlayerTitle": "インラインプレビュー",
         "previewPlayerClose": "プレビューを閉じる",
         "sharePlayPlayerTitle": "共有動画プレーヤー",

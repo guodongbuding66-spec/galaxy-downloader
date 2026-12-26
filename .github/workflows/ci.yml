@@ -180,6 +180,7 @@ jobs:
         run: |
           python3 -m pip install playwright==1.62.0
           python3 -m playwright install --with-deps chromium
+          if ! command -v ffmpeg || ! command -v ffprobe; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
 
       - name: Validate platform catalog across responsive layouts
         env:
@@ -203,6 +204,8 @@ jobs:
           python3 scripts/platform-grid-layout-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/web-hydration-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/history-cross-tab-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/browser-finished-file-smoke.py --origin http://127.0.0.1:8787
+          python3 scripts/video-preview-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/platform-directory-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/batch-receipt-smoke.py --origin http://127.0.0.1:8787
           python3 scripts/public-photo-catalog-smoke.py --origin http://127.0.0.1:8787

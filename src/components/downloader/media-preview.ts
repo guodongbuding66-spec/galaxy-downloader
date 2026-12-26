@@ -1,3 +1,4 @@
+import { isSafePublicHttpUrl } from '@/lib/public-url'
 import { API_ENDPOINTS } from '@/lib/config'
 import type { EmbeddedVideoInfo, PageInfo, PodcastEpisodeInfo, UnifiedParseResult } from '@/lib/types'
 
@@ -17,6 +18,7 @@ export interface MediaPreviewRequest {
     title: string
     item?: string
     autoplay?: boolean
+    attempt?: number
     origin?: 'share' | 'result' | 'user'
 }
 
@@ -30,6 +32,23 @@ function usableDirectUrl(value?: string | null): string | null {
     if (/\/api\/download(?:\?|$)/i.test(url)) return null
     if (url.startsWith('/') || /^https?:\/\//i.test(url)) return url
     return null
+}
+
+// A source-aware download job may be accompanied by an actual progressive
+// stream. Do not discard that stream and ask a second service to resolve the
+// post from scratch. Keep existing non-job media relays ahead of the origin.
+function previewStream(download: string | null | undefined, original: string | null | undefined, page: string) {
+    if (!download || usableDirectUrl(download)) return download || original || null
+    if (!original || !usableDirectUrl(original)) return download
+    try {
+        const candidate = new URL(original)
+        if (!isSafePublicHttpUrl(candidate) || candidate.href === new URL(page).href) return download
+        // Fragments and DASH manifests are not standalone progressive streams.
+        if (/\.(?:m4s|mpd)$/i.test(candidate.pathname)) return download
+        return original
+    } catch {
+        return download
+    }
 }
 
 export function buildMediaPreviewUrl(request: MediaPreviewRequest): string {
@@ -106,7 +125,7 @@ export function buildPrimaryResultPreview(
             return {
                 mediaType,
                 sourceUrl,
-                directUrl: result.downloadVideoUrl || result.originDownloadVideoUrl || null,
+                directUrl: previewStream(result.downloadVideoUrl, result.originDownloadVideoUrl, result.url),
                 title: result.title,
                 autoplay: options.autoplay,
             }
@@ -116,7 +135,7 @@ export function buildPrimaryResultPreview(
             return {
                 mediaType,
                 sourceUrl,
-                directUrl: result.downloadAudioUrl || result.originDownloadAudioUrl || null,
+                directUrl: previewStream(result.downloadAudioUrl, result.originDownloadAudioUrl, result.url),
                 title: result.title,
                 autoplay: options.autoplay,
             }
@@ -190,7 +209,7 @@ export function buildEmbeddedVideoPreview(
             return {
                 mediaType,
                 sourceUrl,
-                directUrl: video.downloadVideoUrl || video.originDownloadVideoUrl || null,
+                directUrl: previewStream(video.downloadVideoUrl, video.originDownloadVideoUrl, sourceUrl),
                 title: video.title,
                 item: video.id,
                 autoplay: options.autoplay,
@@ -201,7 +220,7 @@ export function buildEmbeddedVideoPreview(
             return {
                 mediaType,
                 sourceUrl,
-                directUrl: video.downloadAudioUrl || video.originDownloadAudioUrl || null,
+                directUrl: previewStream(video.downloadAudioUrl, video.originDownloadAudioUrl, sourceUrl),
                 title: video.title,
                 item: video.id,
                 autoplay: options.autoplay,
@@ -346,8 +365,8 @@ export function buildResultPreviewForSelection(
                     ? canPreviewEmbeddedVideoVideo(video)
                     : canPreviewEmbeddedVideoAudio(video),
                 options.mediaType === 'video'
-                    ? video.downloadVideoUrl || video.originDownloadVideoUrl
-                    : video.downloadAudioUrl || video.originDownloadAudioUrl,
+                    ? previewStream(video.downloadVideoUrl, video.originDownloadVideoUrl, sourceUrl)
+                    : previewStream(video.downloadAudioUrl, video.originDownloadAudioUrl, sourceUrl),
             )
         }
 
@@ -373,7 +392,7 @@ export function buildResultPreviewForSelection(
         undefined,
         options.mediaType === 'video' ? canPreviewResultVideo(result) : canPreviewResultAudio(result),
         options.mediaType === 'video'
-            ? result.downloadVideoUrl || result.originDownloadVideoUrl
-            : result.downloadAudioUrl || result.originDownloadAudioUrl,
+            ? previewStream(result.downloadVideoUrl, result.originDownloadVideoUrl, result.url)
+            : previewStream(result.downloadAudioUrl, result.originDownloadAudioUrl, result.url),
     )
 }

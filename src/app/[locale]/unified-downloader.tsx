@@ -282,9 +282,11 @@ export function UnifiedDownloader({
         setActivePreview(null);
     };
 
+    const previewAttempt = useRef(0);
     const openResultPreview = useCallback((request: MediaPreviewRequest) => {
         setActivePreview({
             ...request,
+            attempt: ++previewAttempt.current,
             autoplay: request.autoplay ?? false,
             origin: request.origin ?? 'result',
         });

@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'react'
 import Hls from 'hls.js'
 
 interface HlsVideoPlayerProps {
+    onPlaybackError?: () => void
     src: string
     autoPlay?: boolean
     muted?: boolean
@@ -15,6 +16,7 @@ interface HlsVideoPlayerProps {
 }
 
 export function HlsVideoPlayer({
+    onPlaybackError,
     src,
     autoPlay = false,
     muted = false,
@@ -59,18 +61,11 @@ export function HlsVideoPlayer({
                     return
                 }
 
-                switch (data.type) {
-                    case Hls.ErrorTypes.NETWORK_ERROR:
-                        hls?.startLoad()
-                        break
-                    case Hls.ErrorTypes.MEDIA_ERROR:
-                        hls?.recoverMediaError()
-                        break
-                    default:
-                        hls?.destroy()
-                        hls = null
-                        break
-                }
+                // hls.js has already exhausted its own recovery policy.
+                // Never loop on a fatal response (including access denial).
+                hls?.destroy()
+                hls = null
+                onPlaybackError?.()
             })
 
             hls.attachMedia(video)
@@ -95,11 +90,12 @@ export function HlsVideoPlayer({
             mounted = false
             cleanupVideoElement()
         }
-    }, [src])
+    }, [src, onPlaybackError])
 
     return (
         <video
             ref={videoRef}
+            onError={onPlaybackError}
             controls={controls}
             autoPlay={autoPlay}
             muted={muted}

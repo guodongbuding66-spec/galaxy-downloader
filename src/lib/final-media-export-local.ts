@@ -1,7 +1,7 @@
 import { FFFSType, type FFmpeg } from '@ffmpeg/ffmpeg'
 
 import { downloadToBrowserLocalFile, type BrowserLocalFile } from '@/lib/browser-local-file'
-import { downloadBlob, getFFmpeg } from '@/lib/ffmpeg'
+import { downloadBlob, withFFmpeg, checkFFmpegExit } from '@/lib/ffmpeg'
 import {
   buildFinalMediaFfmpegArgs,
   createFinalMediaFile as createLegacyFinalMediaFile,
@@ -226,61 +226,63 @@ async function createBrowserLocalFinalMediaFile(input: FinalMediaInput): Promise
     if (cover) localResources.push(cover)
 
     input.onProgress?.({ stage: 'loading-ffmpeg', progress: 64 })
-    const ffmpeg = await getFFmpeg()
-    if (input.signal?.aborted) throw new DOMException('Export aborted', 'AbortError')
+    await withFFmpeg(input.signal, async (ffmpeg) => {
+      input.onProgress?.({ stage: 'assembling', progress: 66 });
+      if (input.signal?.aborted) throw new DOMException('Export aborted', 'AbortError')
 
-    const videoMount = await mountFile(ffmpeg, video.file, '/galaxy-final-video')
-    mounts.push(videoMount)
-    const audioMount = audio ? await mountFile(ffmpeg, audio.file, '/galaxy-final-audio') : null
-    if (audioMount) mounts.push(audioMount)
+      const videoMount = await mountFile(ffmpeg, video.file, '/galaxy-final-video')
+      mounts.push(videoMount)
+      const audioMount = audio ? await mountFile(ffmpeg, audio.file, '/galaxy-final-audio') : null
+      if (audioMount) mounts.push(audioMount)
 
-    const subtitleName = subtitle ? `final-subtitle.${input.subtitleFormat || fileExtension(subtitle.file.name, 'vtt')}` : null
-    const coverName = cover ? `final-cover.${fileExtension(cover.file.name, 'jpg')}` : null
-    const outputName = 'final-output.mp4'
+      const subtitleName = subtitle ? `final-subtitle.${input.subtitleFormat || fileExtension(subtitle.file.name, 'vtt')}` : null
+      const coverName = cover ? `final-cover.${fileExtension(cover.file.name, 'jpg')}` : null
+      const outputName = 'final-output.mp4'
 
-    if (subtitle && subtitleName) {
-      await writeSmallFile(ffmpeg, subtitleName, subtitle.file, input.signal)
-      ffmpegTempFiles.push(subtitleName)
-    }
-    if (cover && coverName) {
-      await writeSmallFile(ffmpeg, coverName, cover.file, input.signal)
-      ffmpegTempFiles.push(coverName)
-    }
-    ffmpegTempFiles.push(outputName)
+      if (subtitle && subtitleName) {
+        await writeSmallFile(ffmpeg, subtitleName, subtitle.file, input.signal)
+        ffmpegTempFiles.push(subtitleName)
+      }
+      if (cover && coverName) {
+        await writeSmallFile(ffmpeg, coverName, cover.file, input.signal)
+        ffmpegTempFiles.push(coverName)
+      }
+      ffmpegTempFiles.push(outputName)
 
-    const handleProgress = ({ progress }: { progress: number }) => {
-      input.onProgress?.({
-        stage: 'assembling',
-        progress: 66 + Math.round(Math.max(0, Math.min(1, progress)) * 30),
-      })
-    }
-    ffmpeg.on('progress', handleProgress)
+      const handleProgress = ({ progress }: { progress: number }) => {
+        input.onProgress?.({
+          stage: 'assembling',
+          progress: 66 + Math.round(Math.max(0, Math.min(1, progress)) * 30),
+        })
+      }
+      ffmpeg.on('progress', handleProgress)
 
-    try {
-      input.onProgress?.({ stage: 'assembling', progress: 66 })
-      const selectedAudioFile = audio?.file || video.file
-      await ffmpeg.exec(buildFinalMediaFfmpegArgs({
-        videoInput: videoMount.path,
-        audioInput: audioMount?.path || null,
-        subtitleInput: subtitleName,
-        coverInput: coverName,
-        subtitleLanguage: input.subtitleLanguage,
-        title: input.title,
-        sourceUrl: input.sourceUrl,
-        audioCodec: shouldStreamCopyAudio(selectedAudioFile) ? 'copy' : 'aac',
-        audioBitrate: '320k',
-        output: outputName,
-      }), undefined, { signal: input.signal })
+      try {
+        const selectedAudioFile = audio?.file || video.file
+        checkFFmpegExit(await ffmpeg.exec(buildFinalMediaFfmpegArgs({
+          videoInput: videoMount.path,
+          audioInput: audioMount?.path || null,
+          subtitleInput: subtitleName,
+          coverInput: coverName,
+          subtitleLanguage: input.subtitleLanguage,
+          title: input.title,
+          sourceUrl: input.sourceUrl,
+          audioCodec: shouldStreamCopyAudio(selectedAudioFile) ? 'copy' : 'aac',
+          audioBitrate: '320k',
+          output: outputName,
+        }), undefined, { signal: input.signal }))
 
-      input.onProgress?.({ stage: 'saving', progress: 97 })
-      const outputData = await ffmpeg.readFile(outputName, undefined, { signal: input.signal })
-      if (typeof outputData === 'string') throw new Error('Unexpected FFmpeg output')
-      downloadBlob(new Blob([copyToArrayBuffer(outputData)], { type: 'video/mp4' }), `${safeTitle}.mp4`)
-      input.onProgress?.({ stage: 'completed', progress: 100 })
-    } finally {
-      ffmpeg.off('progress', handleProgress)
-      await Promise.all(ffmpegTempFiles.map((name) => ffmpeg.deleteFile(name).catch(() => undefined)))
-    }
+        input.onProgress?.({ stage: 'saving', progress: 97 })
+        const outputData = await ffmpeg.readFile(outputName, undefined, { signal: input.signal })
+        if (typeof outputData === 'string' || !outputData.byteLength) throw new Error('Unexpected FFmpeg output')
+        input.signal?.throwIfAborted();
+        downloadBlob(new Blob([copyToArrayBuffer(outputData)], { type: 'video/mp4' }), `${safeTitle}.mp4`)
+        input.onProgress?.({ stage: 'completed', progress: 100 })
+      } finally {
+        ffmpeg.off('progress', handleProgress)
+        await Promise.all(ffmpegTempFiles.map((name) => ffmpeg.deleteFile(name).catch(() => undefined)))
+      }
+    }, (loaded) => input.onProgress?.({stage:'loading-ffmpeg', progress:64, loaded}));
   } finally {
     await Promise.allSettled(mounts.reverse().map((mount) => mount.cleanup()))
     await Promise.allSettled(localResources.map((resource) => resource.cleanup()))

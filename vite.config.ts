@@ -83,7 +83,7 @@ export default defineConfig(({ command, mode }) => {
             ],
             // The name-only extractor index must remain on demand;
             // an eager service-worker precache defeats its dynamic import.
-            globIgnores: ["sw.js", "workbox-*.js", "worker-*.js", "assets/platform-extractor-catalog-*.js"],
+            globIgnores: ["sw.js", "workbox-*.js", "worker-*.js", "assets/*worker*.js", "assets/platform-extractor-catalog-*.js"],
             injectionPoint: "self.__SW_MANIFEST",
             rollupFormat: "iife",
           })

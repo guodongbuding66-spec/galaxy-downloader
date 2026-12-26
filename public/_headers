@@ -1,0 +1,8 @@
+# Static Assets are served before the application Worker, so its dynamic
+# COEP header does not apply here. Match the isolated document policy on
+# Vite's bundled worker entry points and the service worker itself.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+  Cross-Origin-Embedder-Policy: credentialless
+/sw.js
+  Cross-Origin-Embedder-Policy: credentialless

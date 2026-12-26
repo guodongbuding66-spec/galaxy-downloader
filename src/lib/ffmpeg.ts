@@ -1,13 +1,12 @@
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
+import muxWorkerURL from './galaxy-mux-worker.mjs?worker&url';
 
 import { detectLocalProcessingCapabilities } from '@/lib/local-engine';
 
-let ffmpegInstance: FFmpeg | null = null;
-let loadPromise: Promise<FFmpeg> | null = null;
 
 const FFMPEG_CORE_VERSION = '0.12.9';
-const FFMPEG_ASSET_TIMEOUT_MS = 45_000;
-const FFMPEG_INITIALIZATION_TIMEOUT_MS = 45_000;
+const STARTUP_BUDGET_MS = 90_000;
+const CANDIDATE_BUDGET_MS = 45_000;
 const LOCAL_FFMPEG_CORE_BASE_URL = '/ffmpeg-core';
 const LOCAL_FFMPEG_WASM_PART_URLS = [
   `${LOCAL_FFMPEG_CORE_BASE_URL}/ffmpeg-core.wasm.part-0`,
@@ -57,87 +56,107 @@ export function getPreferredFFmpegCoreCandidates(): readonly CoreCandidate[] {
   ];
 }
 
-async function fetchBlobURL(url: string, mimeType: string, signal: AbortSignal): Promise<string> {
-  const response = await fetch(url, { method: 'GET', cache: 'force-cache', signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const buffer = await response.arrayBuffer();
-  return URL.createObjectURL(new Blob([buffer], { type: mimeType }));
+// The upstream class does not surface Worker.onerror, and its AbortSignal only
+// rejects a message promise: it does not stop a worker. A worker belongs to
+// ONE operation (including its fixed MEMFS filenames), from startup to cleanup.
+function abortable<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const aborted = () => reject(signal.reason);
+    signal.addEventListener('abort', aborted, {once: true});
+    Promise.resolve().then(() => { signal.throwIfAborted(); return operation(); })
+      .then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted));
+  });
 }
 
-async function fetchCombinedBlobURL(urls: readonly string[], mimeType: string, signal: AbortSignal): Promise<string> {
-  const parts = await Promise.all(urls.map(async (url) => {
-    const response = await fetch(url, { method: 'GET', cache: 'force-cache', signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response.arrayBuffer();
-  }));
-  return URL.createObjectURL(new Blob(parts, { type: mimeType }));
-}
+export class EngineStartupError extends Error {}
 
-async function withTimeout<T>(timeoutMs: number, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(new DOMException(`Timed out after ${timeoutMs}ms`, 'AbortError')), timeoutMs);
-  try {
-    return await operation(controller.signal);
-  } finally {
-    clearTimeout(timeoutId);
-  }
-}
-
-async function loadFFmpegCoreFromSource(ffmpeg: FFmpeg, candidate: CoreCandidate) {
-  const { baseURL, multithread } = candidate;
-  let coreURL: string | null = null;
-  let wasmURL: string | null = null;
-  let workerURL: string | null = null;
-  try {
-    coreURL = await withTimeout(FFMPEG_ASSET_TIMEOUT_MS, (signal) => fetchBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript', signal));
-    wasmURL = await withTimeout(FFMPEG_ASSET_TIMEOUT_MS, (signal) => baseURL === LOCAL_FFMPEG_CORE_BASE_URL
-      ? fetchCombinedBlobURL(LOCAL_FFMPEG_WASM_PART_URLS, 'application/wasm', signal)
-      : fetchBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm', signal));
-    if (multithread) {
-      workerURL = await withTimeout(FFMPEG_ASSET_TIMEOUT_MS, (signal) => fetchBlobURL(`${baseURL}/ffmpeg-core.worker.js`, 'text/javascript', signal));
+export async function withFFmpeg<T>(
+  userSignal: AbortSignal | undefined,
+  run: (ffmpeg: FFmpeg) => Promise<T>,
+  onAssetBytes?: (bytes: number) => void,
+): Promise<T> {
+  const started = performance.now();
+  const user = userSignal ?? new AbortController().signal;
+  user.throwIfAborted();
+  for (const {baseURL, multithread} of getPreferredFFmpegCoreCandidates()) {
+    const remaining = STARTUP_BUDGET_MS - (performance.now() - started);
+    if (remaining <= 0) break;
+    const controller = new AbortController();
+    const stop = () => controller.abort(user.reason);
+    user.addEventListener('abort', stop, {once:true});
+    const signal = controller.signal;
+    const timer = setTimeout(() => controller.abort(new DOMException('Engine startup timed out', 'TimeoutError')),
+      Math.min(CANDIDATE_BUDGET_MS, remaining));
+    const ffmpeg = new FFmpeg();
+    const urls: string[] = [];
+    let ready = false;
+    let bytes = 0;
+    let lastReport = 0;
+    function objectURL(parts: BlobPart[], type: string) {
+      signal.throwIfAborted();
+      const url = URL.createObjectURL(new Blob(parts, {type}));
+      urls.push(url);
+      return url;
     }
-    const coreConfig = { coreURL, wasmURL, ...(workerURL ? { workerURL } : {}) };
-    await withTimeout(FFMPEG_INITIALIZATION_TIMEOUT_MS, (signal) => ffmpeg.load(coreConfig, { signal }));
-  } finally {
-    if (!ffmpeg.loaded) {
-      if (coreURL) URL.revokeObjectURL(coreURL);
-      if (wasmURL) URL.revokeObjectURL(wasmURL);
-      if (workerURL) URL.revokeObjectURL(workerURL);
-    }
-  }
-}
-
-export async function getFFmpeg(): Promise<FFmpeg> {
-  if (ffmpegInstance?.loaded) return ffmpegInstance;
-  if (loadPromise) return loadPromise;
-  loadPromise = (async () => {
-    let lastError: unknown = null;
-    for (const candidate of getPreferredFFmpegCoreCandidates()) {
-      const ffmpeg = new FFmpeg();
-      ffmpeg.on('log', ({ message }) => console.log('[FFmpeg]', message));
-      try {
-        await loadFFmpegCoreFromSource(ffmpeg, candidate);
-        console.log(`[FFmpeg] Loaded ${candidate.multithread ? 'multi-thread' : 'single-thread'} core from:`, candidate.baseURL);
-        ffmpegInstance = ffmpeg;
-        return ffmpeg;
-      } catch (candidateError) {
-        lastError = candidateError;
-        ffmpeg.terminate();
-        console.warn('[FFmpeg] Failed to load core from:', candidate.baseURL, candidateError);
+    async function asset(path: string): Promise<BlobPart[]> {
+      const response = await fetch(path, {cache:'force-cache', signal});
+      if (!response.ok || /text\/html/i.test(response.headers.get('content-type') ?? '')) throw new Error('Invalid engine asset');
+      // Keep bytes observable even when a Worker asset has no Content-Length.
+      const reader = response.body?.getReader();
+      if (!reader) {
+        const buf = await response.arrayBuffer();
+        bytes += buf.byteLength;
+        if (!signal.aborted) onAssetBytes?.(bytes);
+        return [buf];
       }
+      const parts: BlobPart[] = [];
+      try {
+        for (;;) {
+          const {done,value} = await reader.read();
+          signal.throwIfAborted();
+          if (done) break;
+          parts.push(value as Uint8Array<ArrayBuffer>);
+          bytes += value.byteLength;
+          if (bytes - lastReport >= 262144) { lastReport = bytes; onAssetBytes?.(bytes); }
+        }
+      } finally { reader.releaseLock(); }
+      return parts;
     }
-    loadPromise = null;
-    throw new Error(`Failed to load FFmpeg: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
-  })();
-  return loadPromise;
+    try {
+      onAssetBytes?.(0);
+      await abortable(signal, async () => {
+        const wasmParts = baseURL === LOCAL_FFMPEG_CORE_BASE_URL ? LOCAL_FFMPEG_WASM_PART_URLS : [baseURL + '/ffmpeg-core.wasm'];
+        const [js, wasm, worker] = await Promise.all([
+          asset(baseURL + '/ffmpeg-core.js'), Promise.all(wasmParts.map(asset)),
+          multithread ? asset(baseURL + '/ffmpeg-core.worker.js') : undefined,
+        ]);
+        signal.throwIfAborted();
+        onAssetBytes?.(bytes);
+        await ffmpeg.load({classWorkerURL: muxWorkerURL, coreURL:objectURL(js, 'text/javascript'), wasmURL:objectURL(wasm.flat(), 'application/wasm'),
+          ...(worker ? {workerURL:objectURL(worker, 'text/javascript')} : {})}, {signal});
+      });
+      signal.throwIfAborted();
+      ready = true;
+      clearTimeout(timer);
+      return await abortable(signal, () => run(ffmpeg));
+    } catch (error) {
+      if (user.aborted) throw user.reason;
+      if (ready) throw error;
+      console.warn('[FFmpeg] Engine source failed:', baseURL, error);
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
+      ffmpeg.terminate();
+      for (const url of urls) URL.revokeObjectURL(url);
+      user.removeEventListener('abort', stop);
+    }
+  }
+  throw new EngineStartupError('Unable to start the browser media engine');
 }
 
-export function terminateFFmpeg() {
-  if (ffmpegInstance) {
-    ffmpegInstance.terminate();
-    ffmpegInstance = null;
-  }
-  loadPromise = null;
+export function checkFFmpegExit(code: number) {
+  if (code !== 0) throw new Error('FFmpeg exited with code ' + code);
 }
 
 export type FFmpegStage = 'downloading' | 'converting' | 'reading-video' | 'reading-audio' | 'merging';
@@ -243,67 +262,69 @@ async function downloadVideoData(videoUrl: string, signal?: AbortSignal, onProgr
 }
 
 export async function extractAudioFromVideo({ videoUrl, videoFile, signal, onProgress }: ExtractAudioOptions): Promise<Blob> {
-  const ffmpeg = await getFFmpeg();
-  let inputPath = 'input.mp4';
-  let mountedCleanup: (() => Promise<void>) | null = null;
-  try {
-    onProgress?.(0, 'downloading');
-    if (videoFile) {
-      const mounted = await mountWorkerFile(ffmpeg, videoFile, '/galaxy-audio-source');
-      inputPath = mounted.path;
-      mountedCleanup = mounted.cleanup;
-      onProgress?.(100, 'downloading', { loaded: videoFile.size, total: videoFile.size });
-    } else if (videoUrl) {
-      const videoData = await downloadVideoData(videoUrl, signal, onProgress);
-      await ffmpeg.writeFile(inputPath, videoData, { signal });
-    } else throw new Error('Either videoUrl or videoFile must be provided');
-    const handleProgress = ({ progress }: { progress: number }) => onProgress?.(Math.round(progress * 100), 'converting');
-    ffmpeg.on('progress', handleProgress);
+  return withFFmpeg(signal, async (ffmpeg) => {
+    let inputPath = 'input.mp4';
+    let mountedCleanup: (() => Promise<void>) | null = null;
     try {
-      await ffmpeg.exec(['-i', inputPath, '-vn', '-acodec', 'libmp3lame', '-q:a', '2', 'output.mp3'], undefined, { signal });
-      const outputData = await ffmpeg.readFile('output.mp3', undefined, { signal });
-      if (typeof outputData === 'string') throw new Error('Unexpected string output from ffmpeg');
-      const buffer = new ArrayBuffer(outputData.byteLength);
-      new Uint8Array(buffer).set(outputData);
-      return new Blob([buffer], { type: 'audio/mpeg' });
+      onProgress?.(0, 'downloading');
+      if (videoFile) {
+        const mounted = await mountWorkerFile(ffmpeg, videoFile, '/galaxy-audio-source');
+        inputPath = mounted.path;
+        mountedCleanup = mounted.cleanup;
+        onProgress?.(100, 'downloading', { loaded: videoFile.size, total: videoFile.size });
+      } else if (videoUrl) {
+        const videoData = await downloadVideoData(videoUrl, signal, onProgress);
+        await ffmpeg.writeFile(inputPath, videoData, { signal });
+      } else throw new Error('Either videoUrl or videoFile must be provided');
+      const handleProgress = ({ progress }: { progress: number }) => onProgress?.(Math.round(progress * 100), 'converting');
+      ffmpeg.on('progress', handleProgress);
+      try {
+        checkFFmpegExit(await ffmpeg.exec(['-i', inputPath, '-vn', '-acodec', 'libmp3lame', '-q:a', '2', 'output.mp3'], undefined, { signal }));
+        const outputData = await ffmpeg.readFile('output.mp3', undefined, { signal });
+        if (typeof outputData === 'string' || !outputData.byteLength) throw new Error('Unexpected string output from ffmpeg');
+        const buffer = new ArrayBuffer(outputData.byteLength);
+        new Uint8Array(buffer).set(outputData);
+        return new Blob([buffer], { type: 'audio/mpeg' });
+      } finally {
+        ffmpeg.off('progress', handleProgress);
+        await ffmpeg.deleteFile('output.mp3').catch(() => undefined);
+      }
     } finally {
-      ffmpeg.off('progress', handleProgress);
-      await ffmpeg.deleteFile('output.mp3').catch(() => undefined);
+      if (mountedCleanup) await mountedCleanup();
+      else await ffmpeg.deleteFile(inputPath).catch(() => undefined);
     }
-  } finally {
-    if (mountedCleanup) await mountedCleanup();
-    else await ffmpeg.deleteFile(inputPath).catch(() => undefined);
-  }
+  });
 }
 
 export async function mergeVideoAudio({ videoFile, audioFile, signal, onProgress }: MergeVideoAudioOptions): Promise<Blob> {
-  const ffmpeg = await getFFmpeg();
-  const outputName = 'merged-output.mp4';
-  onProgress?.(10, 'reading-video', { loaded: videoFile.size, total: videoFile.size });
-  const videoMount = await mountWorkerFile(ffmpeg, videoFile, '/galaxy-video-input');
-  onProgress?.(40, 'reading-video', { loaded: videoFile.size, total: videoFile.size });
-  let audioMount: Awaited<ReturnType<typeof mountWorkerFile>> | null = null;
-  try {
-    onProgress?.(40, 'reading-audio', { loaded: audioFile.size, total: audioFile.size });
-    audioMount = await mountWorkerFile(ffmpeg, audioFile, '/galaxy-audio-input');
-    onProgress?.(50, 'reading-audio', { loaded: audioFile.size, total: audioFile.size });
-    const handleProgress = ({ progress }: { progress: number }) => onProgress?.(50 + Math.round(progress * 50), 'merging');
-    ffmpeg.on('progress', handleProgress);
+  return withFFmpeg(signal, async (ffmpeg) => {
+    const outputName = 'merged-output.mp4';
+    onProgress?.(10, 'reading-video', { loaded: videoFile.size, total: videoFile.size });
+    const videoMount = await mountWorkerFile(ffmpeg, videoFile, '/galaxy-video-input');
+    onProgress?.(40, 'reading-video', { loaded: videoFile.size, total: videoFile.size });
+    let audioMount: Awaited<ReturnType<typeof mountWorkerFile>> | null = null;
     try {
-      await ffmpeg.exec(['-i', videoMount.path, '-i', audioMount.path, '-c:v', 'copy', '-c:a', 'aac', '-map', '0:v:0', '-map', '1:a:0', '-shortest', '-movflags', '+faststart', outputName], undefined, { signal });
-      const outputData = await ffmpeg.readFile(outputName, undefined, { signal });
-      if (typeof outputData === 'string') throw new Error('Unexpected string output from ffmpeg during merge');
-      const buffer = new ArrayBuffer(outputData.byteLength);
-      new Uint8Array(buffer).set(outputData);
-      return new Blob([buffer], { type: 'video/mp4' });
+      onProgress?.(40, 'reading-audio', { loaded: audioFile.size, total: audioFile.size });
+      audioMount = await mountWorkerFile(ffmpeg, audioFile, '/galaxy-audio-input');
+      onProgress?.(50, 'reading-audio', { loaded: audioFile.size, total: audioFile.size });
+      const handleProgress = ({ progress }: { progress: number }) => onProgress?.(50 + Math.round(progress * 50), 'merging');
+      ffmpeg.on('progress', handleProgress);
+      try {
+        checkFFmpegExit(await ffmpeg.exec(['-i', videoMount.path, '-i', audioMount.path, '-c:v', 'copy', '-c:a', 'aac', '-map', '0:v:0', '-map', '1:a:0', '-shortest', '-movflags', '+faststart', outputName], undefined, { signal }));
+        const outputData = await ffmpeg.readFile(outputName, undefined, { signal });
+        if (typeof outputData === 'string' || !outputData.byteLength) throw new Error('Unexpected string output from ffmpeg during merge');
+        const buffer = new ArrayBuffer(outputData.byteLength);
+        new Uint8Array(buffer).set(outputData);
+        return new Blob([buffer], { type: 'video/mp4' });
+      } finally {
+        ffmpeg.off('progress', handleProgress);
+        await ffmpeg.deleteFile(outputName).catch(() => undefined);
+      }
     } finally {
-      ffmpeg.off('progress', handleProgress);
-      await ffmpeg.deleteFile(outputName).catch(() => undefined);
+      if (audioMount) await audioMount.cleanup();
+      await videoMount.cleanup();
     }
-  } finally {
-    if (audioMount) await audioMount.cleanup();
-    await videoMount.cleanup();
-  }
+  });
 }
 
 export function downloadBlob(blob: Blob, filename: string) {

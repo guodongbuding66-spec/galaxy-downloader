@@ -15,6 +15,7 @@ export interface ResultDict {
     playAudio: string;
     sharePlayLink: string;
     sharePlayLinkCopied: string;
+    previewLoadFailed: string;
     previewPlayerTitle: string;
     previewPlayerClose: string;
     sharePlayPlayerTitle: string;
