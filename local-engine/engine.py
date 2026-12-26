@@ -364,7 +364,9 @@ class EngineWindow(tk.Tk):
         self.job = job
         self.cancel_event = threading.Event()
         self.last_path: Path | None = None
-        self._pending_output_path: Path | None = None
+        self._output_receipts: list[dict[str, Any]] = []
+        self._expected_playlist_count: int | None = None
+        self._archive_hit = False
         self.running = False
         self._galaxy_worker_in_flight = False
         self._galaxy_dispatch_reserved = bool(job)
@@ -378,6 +380,8 @@ class EngineWindow(tk.Tk):
             "progress": 0.0,
             "progressScope": "job",
             "progressDeterminate": True,
+            "outputOutcome": "",
+            "verifiedOutputCount": 0,
             "speed": "—",
             "eta": "—",
             "downloaded": "—",
@@ -556,6 +560,11 @@ class EngineWindow(tk.Tk):
             "Cancelling": "cancelling",
             "Cancelled": "cancelled",
             "Download failed": "failed",
+            # Keep existing terminal-state compatibility for all queue/bridge
+            # consumers. The title/detail/outputOutcome disambiguate outcomes.
+            "No output produced": "failed",
+            "Archive skipped": "failed",
+            "Partial output": "failed",
         }
         changes: dict[str, Any] = {
             "status": title,
@@ -570,7 +579,7 @@ class EngineWindow(tk.Tk):
             changes.update(progressScope="processing", progressDeterminate=False, speed="—", eta="—")
         elif title in {"Starting", "Extractor ready", "Preparing media", "Retrying with embedded extractor", "Cancelling", "Pausing"}:
             changes.update(progressScope="job", progressDeterminate=False)
-        elif title in {"Cancelled", "Paused", "Download failed"}:
+        elif title in {"Cancelled", "Paused", "Download failed", "No output produced", "Archive skipped", "Partial output"}:
             changes.update(progressScope="job", progressDeterminate=False, speed="—", eta="—")
         if detail is not None:
             changes["detail"] = detail
@@ -629,7 +638,7 @@ class EngineWindow(tk.Tk):
             info = data.get("info_dict") or {}
             filepath = info.get("filepath") or info.get("_filename")
             if filepath and name in {"MoveFiles", "MoveFilesAfterDownload"}:
-                self._pending_output_path = Path(filepath)
+                self._record_output({**info, "filepath": filepath})
             self.set_status("Finalizing", f"{name} completed")
 
     def _local_stream_progress_hook(
@@ -771,7 +780,9 @@ class EngineWindow(tk.Tk):
 
     def _reset_job_ui(self) -> None:
         self.last_path = None
-        self._pending_output_path = None
+        self._output_receipts.clear()
+        self._expected_playlist_count = None
+        self._archive_hit = False
         button = getattr(self, "_open_file_button", None)
         if button is not None:
             button.state(["disabled"])
@@ -779,7 +790,7 @@ class EngineWindow(tk.Tk):
         self.speed_var.set("—")
         self.eta_var.set("—")
         self.size_var.set("—")
-        self._update_bridge(progress=0.0, progressScope="job", progressDeterminate=False, speed="—", eta="—", downloaded="—")
+        self._update_bridge(progress=0.0, progressScope="job", progressDeterminate=False, outputOutcome="", verifiedOutputCount=0, verifiedItemCount=0, expectedItemCount=None, speed="—", eta="—", downloaded="—")
 
     def start_job(self) -> None:
         if not self.job or media_worker_running(self):
@@ -891,7 +902,7 @@ class EngineWindow(tk.Tk):
             on_progress=self.wechat_progress_hook,
             on_status=self.wechat_status_hook,
         )
-        self._pending_output_path = final_path
+        self._record_output({"filepath": final_path})
         return True
 
     def _run_external_job(self, executable: Path) -> bool:
@@ -900,7 +911,7 @@ class EngineWindow(tk.Tk):
 
         output_dir = default_download_dir()
         try:
-            final_path = download_with_external_ytdlp(
+            download_with_external_ytdlp(
                 executable,
                 self.job.source_url,
                 format_selector=format_selector(self.job),
@@ -916,33 +927,120 @@ class EngineWindow(tk.Tk):
                 cancelled=self.cancel_event.is_set,
                 on_progress=self.external_progress_hook,
                 on_status=self.external_status_hook,
+                on_output=self._record_output,
             )
         except ExternalYtDlpError as exc:
             if self.cancel_event.is_set():
                 raise DownloadCancelled("Cancelled by user") from exc
+            # A failed attempt may leave valid files, but do not mix its
+            # receipts into a later attempt's claimed collection result.
+            self._output_receipts.clear()
+            self._archive_hit = False
             self.set_status("Retrying with embedded extractor", str(exc)[:220])
             return False
 
-        if final_path:
-            self._pending_output_path = final_path
         return True
 
-    def _completed_detail(self) -> str:
-        assert self.job is not None
-        if self.job.collection_mode == "all":
-            return "All requested collection items were saved; each item is one finished media file"
-        if self.job.collection_mode == "selected":
-            return "Selected collection items were saved; each item is one finished media file"
-        return "The finished media file is saved in the portable downloads folder"
+    @staticmethod
+    def _positive_index(value: object) -> int | None:
+        return value if type(value) is int and value > 0 else None
 
-    def _finish_job(self, detail: str) -> None:
+    def _record_output(self, receipt: dict[str, Any]) -> None:
+        # Only trusted post-move events may supply a receipt. A predicted
+        # prepare_filename or arbitrary directory scan cannot prove output.
+        value = receipt.get("filepath")
+        if not isinstance(value, (str, Path)) or not value:
+            return
+        self._output_receipts.append({
+            "filepath": Path(value),
+            "playlist_index": self._positive_index(receipt.get("playlist_index")),
+            "playlist_count": self._positive_index(receipt.get("playlist_count")),
+        })
+
+    def _finish_job(self, detail: str | None = None) -> None:
         if self.cancel_event.is_set():
             raise DownloadCancelled("Cancelled by user")
-        # Publish an open-file target only after the extractor returns success,
-        # all postprocessors have finished, and the final file exists.
-        path = self._pending_output_path
-        self.last_path = path if path and path.is_file() else None
-        self.set_status("Completed", detail)
+        assert self.job is not None
+        # Validate after all postprocessors and the backend have returned.
+        # Never delete or alter a previously existing or partial output.
+        verified: dict[Path, set[int]] = {}
+        declared_counts: set[int] = set()
+        download_root = default_download_dir().resolve()
+        for receipt in self._output_receipts:
+            try:
+                path = receipt["filepath"].resolve(strict=True)
+                path.relative_to(download_root)
+                if not path.is_file() or path.stat().st_size <= 0:
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            indexes = verified.setdefault(path, set())
+            index = receipt["playlist_index"]
+            if index is not None:
+                indexes.add(index)
+            count = receipt["playlist_count"]
+            if count is not None:
+                declared_counts.add(count)
+        # If different item identities report the same path, the single
+        # physical file cannot validate both items.
+        indexes = {next(iter(values)) for values in verified.values() if len(values) == 1}
+        count = len(verified)
+        self.last_path = next(reversed(verified), None)
+        archive_enabled = bool(getattr(self.job, "skip_previously_downloaded", False))
+        expected: int | None = 1 if self.job.collection_mode == "single" else None
+        verified_items = 1 if count and self.job.collection_mode == "single" else len(indexes)
+        missing = ""
+        if not count:
+            if self._archive_hit:
+                outcome, title, message = "archive-skip", "Archive skipped", "本次检测到归档跳过，未确认任何最终文件。未自动重新下载。"
+            elif archive_enabled:
+                outcome, title, message = "archive-unverified", "No output produced", "未确认任何最终文件。归档已开启，可能已跳过或没有可下载项目；未自动重新下载。"
+            else:
+                outcome, title, message = "no-output", "No output produced", "未确认任何最终文件；可能没有可下载项目，请检查链接或选择。"
+        elif self.job.collection_mode == "single":
+            outcome, title, message = "complete", "Completed", detail or f"已确认 {count} 个最终文件，已保存至本机下载目录。"
+            expected = 1
+        else:
+            if self.job.collection_mode == "selected":
+                wanted = set(self.job.collection_items)
+                expected = len(wanted)
+                verified_items = len(wanted & indexes)
+                complete = bool(wanted) and wanted == indexes
+                if not complete:
+                    absent = sorted(wanted - indexes)
+                    extra = sorted(indexes - wanted)
+                    if absent:
+                        missing = "；未核对所选项目：" + "、".join(map(str, absent[:20]))
+                        if len(absent) > 20:
+                            missing += " 等"
+                    if extra:
+                        missing += "；收到非所选项目的成品：" + "、".join(map(str, extra[:20]))
+            else:
+                if self._expected_playlist_count is not None:
+                    declared_counts.add(self._expected_playlist_count)
+                expected = next(iter(declared_counts)) if len(declared_counts) == 1 else None
+                complete = bool(expected and len(indexes) == expected and min(indexes) == 1 and max(indexes) == expected)
+                if not complete:
+                    missing = f"；集合总数 {expected}，已核对 {len(indexes)} 项" if expected else "；无法核对集合总数"
+            outcome = "complete" if complete else "partial"
+            title = "Completed" if complete else "Partial output"
+            message = f"已确认 {count} 个最终文件"
+            if complete:
+                message += f"，{expected} 项均已核对。"
+            else:
+                message += missing + "。已保留成品，未自动重新下载。"
+                if archive_enabled:
+                    message += " 部分项目可能已按归档跳过。"
+        changes: dict[str, Any] = {"outputOutcome": outcome, "verifiedOutputCount": count,
+                                  "verifiedItemCount": verified_items, "expectedItemCount": expected}
+        if outcome != "complete":
+            # The last track's 99% is not a collection completion estimate.
+            # Show only an explicitly verified fraction, or unknown/zero.
+            progress = min(99.0, verified_items * 100 / expected) if expected else 0.0
+            changes["progress"] = progress
+            self.ui(self.percent_var.set, progress)
+        self._update_bridge(**changes)
+        self.set_status(title, message)
 
     def _run_job(self) -> None:
         assert self.job is not None
@@ -954,19 +1052,24 @@ class EngineWindow(tk.Tk):
 
             external = external_ytdlp_path(app_dir())
             if external and self._run_external_job(external):
-                self._finish_job(self._completed_detail())
+                self._finish_job()
                 return
 
             with YoutubeDL(self.build_options()) as ydl:
+                # The embedded extractor exposes an actual archive-membership
+                # result. Do not infer a skip from an empty result alone.
+                archive_check = getattr(ydl, "in_download_archive", None)
+                if getattr(self.job, "skip_previously_downloaded", False) and callable(archive_check):
+                    def record_archive_hit(info):
+                        found = archive_check(info)
+                        if found:
+                            self._archive_hit = True
+                        return found
+                    ydl.in_download_archive = record_archive_hit
                 result = ydl.extract_info(self.job.source_url, download=True)
-                if self._pending_output_path is None and result:
-                    # A backend can skip the move hook when an existing final
-                    # file is reused. Only use the extractor's final path,
-                    # never the last track from a download hook.
-                    path = result.get("filepath") or ydl.prepare_filename(result)
-                    if path:
-                        self._pending_output_path = Path(path)
-            self._finish_job(self._completed_detail())
+                if isinstance(result, dict):
+                    self._expected_playlist_count = self._positive_index(result.get("playlist_count"))
+            self._finish_job()
         except DownloadCancelled:
             self.set_status("Cancelled", "The local download was cancelled")
         except WeChatChannelsError as exc:

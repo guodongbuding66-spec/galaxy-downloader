@@ -71,7 +71,10 @@ def _current_file(window) -> Path | None:
     if getattr(window, "running", False):
         return None
     with window._state_lock:
-        if window._bridge_snapshot.get("state") != "completed":
+        snapshot = window._bridge_snapshot
+        if snapshot.get("state") != "completed" and not (
+            snapshot.get("state") == "failed" and snapshot.get("outputOutcome") == "partial"
+        ):
             return None
     value = getattr(window, "last_path", None)
     if not value:

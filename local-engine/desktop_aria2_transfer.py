@@ -9,7 +9,7 @@ from tkinter import filedialog, ttk
 import desktop_ui as ui
 from aria2_task_provider import register_aria2_session
 from aria2_transfer import Aria2Progress, Aria2TransferSnapshot, direct_integrity_note
-from desktop_design_tokens import LAYOUT
+from desktop_design_tokens import LAYOUT, font
 from transfer_center import start_torrent_transfer
 
 _STATE_TEXT = {
@@ -82,9 +82,9 @@ def _install_torrent_tab(window, dialog: tk.Toplevel, engine_module) -> None:
     pct = tk.DoubleVar(value=0.0)
     ui._label(tab, "Torrent / Magnet", size=11, weight="bold").pack(anchor="w")
     ui._label(tab, "Magnet 链接或 .torrent 文件；失败最多自动重试 3 次。每个任务使用独立目录，暂停保留本任务控制文件。",
-              size=7, color=ui.SUBTLE, wraplength=760, justify="left").pack(anchor="w", pady=(4, 12))
+              size=7, color=ui.SUBTLE, wraplength=760, justify="left").pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["content"]))
     row = tk.Frame(tab, bg=ui.PANEL); row.pack(fill="x")
-    entry = tk.Entry(row, textvariable=source, font=("Segoe UI", 10), bg=ui.PANEL_3, fg=ui.TEXT,
+    entry = tk.Entry(row, textvariable=source, font=font("body_sm"), bg=ui.PANEL_3, fg=ui.TEXT,
                      insertbackground=ui.TEXT, relief="flat", bd=0, highlightthickness=1,
                      highlightbackground=ui.BORDER, highlightcolor=ui.ACCENT)
     entry.pack(side="left", fill="x", expand=True, ipady=7)
@@ -92,18 +92,18 @@ def _install_torrent_tab(window, dialog: tk.Toplevel, engine_module) -> None:
         value = filedialog.askopenfilename(parent=dialog, title="选择 Torrent", filetypes=(("Torrent", "*.torrent"),))
         if value: source.set(value)
     choose_btn = ui.ActionButton(row, text="选择文件", command=choose, kind="ghost", compact=True)
-    choose_btn.pack(side="right", padx=(8, 0))
+    choose_btn.pack(side="right", padx=(LAYOUT["inline"], LAYOUT["none"]))
 
-    ui._label(tab, variable=status, size=9, weight="bold").pack(anchor="w", pady=(16, 0))
-    ttk.Progressbar(tab, variable=pct, maximum=100, mode="determinate").pack(fill="x", pady=(8, 8))
+    ui._label(tab, variable=status, size=9, weight="bold").pack(anchor="w", pady=(LAYOUT["section"], LAYOUT["none"]))
+    ttk.Progressbar(tab, variable=pct, maximum=100, mode="determinate").pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["inline"]))
     ui._label(tab, variable=detail, size=7, color=ui.MUTED, wraplength=760, justify="left").pack(anchor="w")
-    actions = tk.Frame(tab, bg=ui.PANEL); actions.pack(fill="x", pady=(16, 0))
+    actions = tk.Frame(tab, bg=ui.PANEL); actions.pack(fill="x", pady=(LAYOUT["section"], LAYOUT["none"]))
     start_btn = ui.ActionButton(actions, text="开始下载", command=lambda: None, kind="secondary", compact=True)
     pause_btn = ui.ActionButton(actions, text="暂停", command=lambda: None, kind="ghost", compact=True)
     resume_btn = ui.ActionButton(actions, text="继续", command=lambda: None, kind="ghost", compact=True)
     retry_btn = ui.ActionButton(actions, text="重试", command=lambda: None, kind="ghost", compact=True)
     cancel_btn = ui.ActionButton(actions, text="取消", command=lambda: None, kind="ghost", compact=True)
-    start_btn.pack(side="left"); pause_btn.pack(side="left", padx=(8,0)); resume_btn.pack(side="left", padx=(8,0)); retry_btn.pack(side="left", padx=(8,0)); cancel_btn.pack(side="right")
+    start_btn.pack(side="left"); pause_btn.pack(side="left", padx=(LAYOUT["inline"], LAYOUT["none"])); resume_btn.pack(side="left", padx=(LAYOUT["inline"], LAYOUT["none"])); retry_btn.pack(side="left", padx=(LAYOUT["inline"], LAYOUT["none"])); cancel_btn.pack(side="right")
 
     def session(): return getattr(window, "_galaxy_aria2_torrent_session", None)
     def render(_snapshot: Aria2TransferSnapshot) -> None:

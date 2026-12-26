@@ -6,7 +6,8 @@ import webbrowser
 from tkinter import messagebox, ttk
 from typing import Any, Callable
 
-from desktop_design_tokens import COLOR, LAYOUT
+from desktop_design_tokens import COLOR
+from desktop_design_tokens import LAYOUT
 from desktop_hooks import run_after_build_ui_hooks, run_queue_row_hooks, run_queue_tick_hooks
 from media_policy import aria2c_available, load_preferences, save_preferences
 from update_check import check_latest_stable
@@ -490,7 +491,10 @@ def install_desktop_ui(engine_module):
                 "paused": "已暂停", "cancelling": "正在取消", "cancelled": "已取消",
                 "failed": "下载失败",
             }.get(state, title)
-            if title == "Download finished":
+            if title in {"No output produced", "Archive skipped", "Partial output"}:
+                display_title = {"No output produced": "未生成最终文件", "Archive skipped": "归档跳过", "Partial output": "部分完成"}[title]
+                display_detail = detail
+            elif title == "Download finished":
                 display_detail = "当前文件或轨道已下载；等待其他文件及最终处理。"
             elif state == "processing":
                 display_detail = (
@@ -498,7 +502,7 @@ def install_desktop_ui(engine_module):
                     if "Merger" in detail else "正在处理并保存最终文件；完成后即可打开。"
                 )
             elif title == "Completed":
-                display_detail = "已将所选媒体文件保存至下载目录。"
+                display_detail = detail if detail.startswith("已确认") else "已将确认的媒体文件保存至下载目录。"
             elif title == "Cancelled":
                 display_detail = "本次下载已取消。"
             elif title == "Ready" and detail == "Waiting for a download job":
@@ -517,7 +521,7 @@ def install_desktop_ui(engine_module):
             elif state == "paused":
                 label = "已暂停"
             elif state in {"failed", "cancelled"}:
-                label = "未完成"
+                label = "部分完成" if status.get("outputOutcome") == "partial" else "未完成"
             elif state in {"pausing", "cancelling"}:
                 label = "正在停止"
             elif state == "downloading":

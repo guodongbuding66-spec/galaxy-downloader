@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'local-engine/engine.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/failure_policy.py'
       - 'local-engine/external_ytdlp.py'
       - 'local-engine/_desktop_ui_impl.py'
       - 'local-engine/desktop_native_v16.py'
@@ -17,6 +19,7 @@ on:
       - 'local-engine/requirements.txt'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-native-media-output-receipts.py'
       - 'scripts/test-local-media-playback-integrity.py'
       - 'scripts/test-local-external-merge-progress.py'
       - '.github/workflows/native-media-playback.yml'
@@ -24,6 +27,8 @@ on:
     branches: [main]
     paths:
       - 'local-engine/engine.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/failure_policy.py'
       - 'local-engine/external_ytdlp.py'
       - 'local-engine/_desktop_ui_impl.py'
       - 'local-engine/desktop_native_v16.py'
@@ -37,6 +42,7 @@ on:
       - 'local-engine/requirements.txt'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-native-media-output-receipts.py'
       - 'scripts/test-local-media-playback-integrity.py'
       - 'scripts/test-local-external-merge-progress.py'
       - '.github/workflows/native-media-playback.yml'
@@ -84,6 +90,8 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --cancel --screens "${{ runner.temp }}/media-qa"
           export GALAXY_LOCAL_BRIDGE_PORT=18198
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --fail --screens "${{ runner.temp }}/media-qa"
+          export GALAXY_LOCAL_BRIDGE_PORT=18199
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-output-receipts.py --screens "${{ runner.temp }}/media-qa/output-receipts"
       - name: Upload original fixture reports and screenshots
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
