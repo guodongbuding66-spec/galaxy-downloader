@@ -18,6 +18,7 @@ on:
       - 'scripts/test-local-desktop-transfers.py'
       - 'scripts/test-local-desktop-qr-transfer.py'
       - 'scripts/test-local-aria2-transfer.py'
+      - 'scripts/test-native-aria2-interaction.py'
       - 'scripts/test-local-qr-transfer.py'
       - '.github/workflows/desktop-transfers.yml'
   push:
@@ -38,6 +39,7 @@ on:
       - 'scripts/test-local-desktop-transfers.py'
       - 'scripts/test-local-desktop-qr-transfer.py'
       - 'scripts/test-local-aria2-transfer.py'
+      - 'scripts/test-native-aria2-interaction.py'
       - 'scripts/test-local-qr-transfer.py'
       - '.github/workflows/desktop-transfers.yml'
 permissions: {contents: read}
@@ -75,3 +77,33 @@ jobs:
       - run: python scripts/test-local-desktop-transfers.py
       - run: python scripts/test-local-desktop-qr-transfer.py
       - run: python scripts/test-local-qr-transfer.py
+
+      - name: Install Linux real interaction fixture tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2 xvfb xauth python3-tk
+      - name: Real Tk task controls and aria2 integrity
+        if: runner.os == 'Linux'
+        env:
+          GALAXY_HOME: ${{ runner.temp }}/galaxy-native-fixture
+          GALAXY_LOCAL_BRIDGE_PORT: '18187'
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          http_proxy: http://127.0.0.1:9
+          https_proxy: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: |
+          mkdir -p "$GALAXY_HOME"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-interaction.py --screens "${{ runner.temp }}/galaxy-native-screens"
+      - name: Upload native interaction screenshot evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-native-transfer-screens
+          path: ${{ runner.temp }}/galaxy-native-screens/
+          if-no-files-found: warn
+          retention-days: 7
