@@ -29,6 +29,7 @@ interface ResultCardProps {
     onOpenExtractAudio: (task: AudioExtractTask) => void;
     onRequestPreview: (request: MediaPreviewRequest) => void;
     onClearPreview: () => void;
+    onReparse?: (source: string) => void;
     activePreview?: MediaPreviewRequest | null;
 }
 
@@ -38,6 +39,7 @@ export function ResultCard({
     onOpenExtractAudio,
     onRequestPreview,
     onClearPreview,
+    onReparse,
     activePreview,
 }: ResultCardProps) {
     if (!result) return null;
@@ -48,5 +50,5 @@ export function ResultCard({
     }
     if (kind === 'audio') return <AudioResultPanel result={result} onClose={onClose} onOpenExtractAudio={onOpenExtractAudio} onRequestPreview={onRequestPreview} activePreview={activePreview} />;
     if (kind === 'image') return <ImageResultPanel result={result} onClose={onClose} onOpenExtractAudio={onOpenExtractAudio} onRequestPreview={onRequestPreview} activePreview={activePreview} />;
-    return <VideoResultPanel result={result} onClose={onClose} onOpenExtractAudio={onOpenExtractAudio} onRequestPreview={onRequestPreview} onClearPreview={onClearPreview} activePreview={activePreview} />;
+    return <VideoResultPanel onReparse={onReparse} result={result} onClose={onClose} onOpenExtractAudio={onOpenExtractAudio} onRequestPreview={onRequestPreview} onClearPreview={onClearPreview} activePreview={activePreview} />;
 }

@@ -33,7 +33,9 @@ async def profile(browser, origin, mode):
     page = await context.new_page()
     errors, hits = [], []
     page.on('pageerror', lambda exc: errors.append(str(exc)))
-    broken = mode in ('retry', 'replay', 'denied', 'stall')
+    broken = mode in ('retry', 'replay', 'denied', 'stall', 'reparse')
+    parse_count = 0
+    refreshed_media = MEDIA + '?refreshed=1'
     stalled = asyncio.Event()
     legacy = mode.startswith('job-')
     audio = mode in ('job-audio', 'job-audio-share', 'job-picker')
@@ -53,11 +55,13 @@ async def profile(browser, origin, mode):
         return await route.fulfill(status=206 if match else 200, headers=headers, body=body[start:end + 1])
 
     async def intercept(route):
+        nonlocal parse_count
         url = urlsplit(route.request.url)
         if legacy and route.request.url.startswith(origin + '/') and url.path in ('/api/web-document', '/api/local-parse'):
             return await route.fulfill(status=422, json={'success': False, 'code': 'UNSUPPORTED_PLATFORM'})
         if ((not legacy and route.request.url.startswith(origin + '/') and url.path == '/api/web-document')
                 or (legacy and url.hostname == 'downloader-api.bhwa233.com' and url.path == '/api/parse')):
+            parse_count += 1
             job_url = 'https://downloader-api.bhwa233.com/api/download?' + urlencode({
                 'url': target_source, 'type': 'audio' if audio else 'video'})
             return await route.fulfill(headers={'Access-Control-Allow-Origin': '*'}, json={'success': True, 'data': {
@@ -67,7 +71,7 @@ async def profile(browser, origin, mode):
                 'mediaActions': {'video': 'hide' if audio else ('browser-hls-download' if mode == 'job-hls' else 'direct-download'),
                                  'audio': 'direct-download' if audio else 'extract-audio'},
                 'downloadVideoUrl': None if audio else job_url,
-                'originDownloadVideoUrl': None if legacy else target_media,
+                'originDownloadVideoUrl': None if legacy else refreshed_media if mode == 'reparse' and parse_count == 2 else target_media,
                 'downloadAudioUrl': job_url if audio and mode != 'job-picker' else None, 'originDownloadAudioUrl': None,
                 **({'episodes': [{'id': 'one', 'title': 'Synthetic silent episode', 'downloadAudioUrl': job_url}]}
                    if mode == 'job-picker' else {})
@@ -90,6 +94,9 @@ async def profile(browser, origin, mode):
                 return await route.fulfill(status=200, json={'success': True, 'data': {'downloadUrl': target_media}},
                                            headers={'Access-Control-Allow-Origin': '*'})
             return await route.fulfill(status=200, json={'success': False, 'message': 'Synthetic job, not a media stream'})
+        if mode == 'reparse' and route.request.url == refreshed_media:
+            hits.append('fresh-clip')
+            return await stream(route, CLIP, 'video/webm')
         if route.request.url == target_media:
             hits.append('clip')
             if mode == 'stall':
@@ -128,11 +135,26 @@ async def profile(browser, origin, mode):
         if mode in ('job-denied', 'job-invalid', 'job-cancel', 'job-stall'):
             await page.get_by_text('来源拒绝访问该资源。' if mode == 'job-denied' else '未能加载视频。', exact=False).wait_for(timeout=35000)
             assert hits == ['job'] and not errors, (hits, errors)
+            expected_reason = {'job-denied':'ACCESS_DENIED', 'job-invalid':'RESOLVER', 'job-cancel':'CANCELLED', 'job-stall':'RESOLVER'}[mode]
+            assert await page.locator('[data-preview-error]').get_attribute('data-preview-error') == expected_reason
+            if mode == 'job-denied':
+                assert not await page.get_by_role('button', name='重试', exact=True).count()
+                assert not await page.get_by_role('button', name='重新解析原链接', exact=True).count()
             print(mode, 'honest failure, single resolver request, no alternate', flush=True)
             return
         if broken:
             await page.get_by_text('未能加载视频。', exact=False).wait_for(timeout=35000)
             assert hits and set(hits) == {'clip'}, hits
+            reason = await page.locator('[data-preview-error]').get_attribute('data-preview-error')
+            assert reason in ('MEDIA_NETWORK', 'MEDIA_UNSUPPORTED', 'TIMEOUT'), reason
+            if mode == 'reparse':
+                button = page.get_by_role('button', name='重新解析原链接', exact=True)
+                await button.click(timeout=10000)
+                await page.get_by_role('button', name='播放视频', exact=True).click(timeout=30000)
+                await page.wait_for_function('document.querySelector("video")?.currentTime > 0.15', timeout=15000)
+                assert parse_count == 2 and hits == ['clip', 'fresh-clip'] and not errors, (parse_count, hits, errors)
+                print(mode, reason, 'fresh original-link parse, new stream played', flush=True)
+                return
             if mode in ('denied', 'stall'):
                 assert not errors, errors
                 print(mode, 'honest failure, no alternate request', flush=True)
@@ -168,7 +190,7 @@ async def main(args):
         raise ValueError('Loopback required; --production allows only the exact official site')
     async with async_playwright() as playwright:
         for mode in args.profiles.split(','):
-            if mode not in ('home', 'share', 'retry', 'replay', 'denied', 'stall',
+            if mode not in ('home', 'share', 'retry', 'replay', 'denied', 'stall', 'reparse',
                             'job-home', 'job-share', 'job-stream', 'job-denied', 'job-invalid',
                             'job-cancel', 'job-stall', 'job-audio', 'job-audio-share', 'job-picker', 'job-hls', 'job-retry'):
                 raise ValueError('Unknown profile')
@@ -188,5 +210,5 @@ if __name__ == '__main__':
     parser.add_argument('--executable-path')
     parser.add_argument('--production', action='store_true')
     parser.add_argument('--proxy-server', help='Optional configured Chromium proxy URL')
-    parser.add_argument('--profiles', default='home,share,retry,replay,denied,stall,job-home,job-share,job-stream,job-denied,job-invalid,job-cancel,job-stall,job-audio,job-audio-share,job-picker,job-hls,job-retry')
+    parser.add_argument('--profiles', default='home,share,retry,replay,denied,stall,reparse,job-home,job-share,job-stream,job-denied,job-invalid,job-cancel,job-stall,job-audio,job-audio-share,job-picker,job-hls,job-retry')
     asyncio.run(main(parser.parse_args()))
