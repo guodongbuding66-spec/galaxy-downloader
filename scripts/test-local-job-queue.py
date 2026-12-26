@@ -10,6 +10,7 @@ LOCAL_ENGINE = ROOT / "local-engine"
 sys.path.insert(0, str(LOCAL_ENGINE))
 
 import job_queue  # noqa: E402
+from queue_controls import install_queue_controls  # noqa: E402
 from batch_input import parse_batch_input  # noqa: E402
 from batch_submission import run_batch_submission_self_test  # noqa: E402
 from bridge_submission_policy import StructuredLocalBridge  # noqa: E402
@@ -102,6 +103,98 @@ class LocalJobQueueTests(unittest.TestCase):
         self.assertIs(window.pending_jobs, window.scheduler.waiting)
         self.assertEqual(window.scheduler.max_waiting, job_queue.MAX_QUEUED_MEDIA_JOBS)
         self.assertEqual(window.scheduler.concurrency_limit, 1)
+
+    def test_paused_idle_admission_waits_until_explicit_resume(self):
+        engine, window = self.make_window()
+        install_queue_controls(engine)
+        self.assertTrue(window.set_queue_paused(True))
+        first = window.submit_bridge_job({"sourceUrl": "https://example.com/first"})
+        second = window.submit_bridge_job({"sourceUrl": "https://example.com/second"})
+        self.assertEqual((first.code, second.code), ("QUEUED", "QUEUED"))
+        self.assertFalse(window.running)
+        self.assertEqual(window.started, [])
+        self.assertEqual([q.job["sourceUrl"] for q in window.pending_jobs],
+                         ["/".join(("https://example.com", name)) for name in ("first", "second")])
+        self.assertFalse(window.set_queue_paused(False))
+        self.assertEqual([job["sourceUrl"] for job in window.started], ["https://example.com/first"])
+        window._run_job()
+        self.assertEqual([job["sourceUrl"] for job in window.started], ["https://example.com/first", "https://example.com/second"])
+
+    def test_existing_waiter_cannot_be_overtaken_when_idle(self):
+        _, window = self.make_window()
+        old = self.queue(window, "https://example.com/old")
+        window.running = False  # completion callback not yet drained
+        submitted = window.submit_bridge_job({"sourceUrl": "https://example.com/new"})
+        self.assertEqual(submitted.code, "QUEUED")
+        self.assertEqual(window.job["sourceUrl"], old.job["sourceUrl"])
+        self.assertEqual([item.job["sourceUrl"] for item in window.pending_jobs], ["https://example.com/new"])
+
+    def test_finalizing_worker_still_owns_slot(self):
+        _, window = self.make_window()
+        window.running = False
+        window._galaxy_worker_in_flight = True
+        response = window.submit_bridge_job({"sourceUrl": "https://example.com/wait"})
+        self.assertEqual(response.code, "QUEUED")
+        self.assertEqual(window.started, [])
+        window._start_next_queued_job()
+        self.assertEqual(window.started, [])
+        window._galaxy_worker_in_flight = False
+        window._start_next_queued_job()
+        self.assertEqual(len(window.started), 1)
+
+    def test_eligible_waiting_and_dequeued_prestart_are_busy(self):
+        _, window = self.make_window()
+        self.queue(window, "https://example.com/first")
+        window.running = False
+        self.assertTrue(window.bridge_status()["busy"])
+        window.queue_paused = True
+        self.assertFalse(window.bridge_status()["busy"])
+        window.queue_paused = False
+        observed = []
+        original = window.start_job
+        def probe():
+            observed.append((window.running, window.bridge_status()["busy"], len(window.pending_jobs)))
+            original()
+        window.start_job = probe
+        window._start_next_queued_job()
+        # Even with no waiting rows and before running=True, reservation
+        # makes the claimed task visible as busy.
+        self.assertEqual(observed, [(False, True, 0)])
+
+    def test_immediate_admission_reserves_before_start(self):
+        _, window = self.make_window()
+        observed = []
+        original = window.start_job
+        def probe():
+            observed.append((window.running, window.bridge_status()["busy"]))
+            original()
+        window.start_job = probe
+        result = window.submit_bridge_job({"sourceUrl": "https://example.com/new"})
+        self.assertEqual(result.code, "ACCEPTED")
+        self.assertEqual(observed, [(False, True)])
+
+    def test_paused_full_queue_cannot_bypass_capacity(self):
+        _, window = self.make_window()
+        window.queue_paused = True
+        for i in range(job_queue.MAX_QUEUED_MEDIA_JOBS):
+            result = window.submit_bridge_job({"sourceUrl": f"https://example.com/{i}"})
+            self.assertEqual(result.code, "QUEUED")
+        denied = window.submit_bridge_job({"sourceUrl": "https://example.com/overflow"})
+        self.assertEqual((denied.status, denied.code), (409, "QUEUE_FULL"))
+        self.assertFalse(window.running)
+        self.assertEqual(len(window.pending_jobs), job_queue.MAX_QUEUED_MEDIA_JOBS)
+
+    def test_failed_start_preserves_the_previously_accepted_head(self):
+        _, window = self.make_window()
+        waiting = self.queue(window, "https://example.com/first")
+        window.running = False
+        def unavailable():
+            raise RuntimeError("worker unavailable")
+        window.start_job = unavailable
+        window._start_next_queued_job()
+        self.assertTrue(window.queue_paused)
+        self.assertEqual(window.pending_jobs, [waiting])
+        self.assertFalse(window.running)
 
     def test_batch_submission_starts_first_and_queues_remaining_in_order(self):
         _engine, window = self.make_window()

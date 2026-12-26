@@ -57,7 +57,7 @@ from image_download import (
 )
 from job_history import install_history_policy, run_history_self_test
 from job_queue import install_job_queue_policy
-from job_scheduler import run_job_scheduler_self_test
+from job_scheduler import media_worker_slot_busy, run_job_scheduler_self_test
 from media_cleanup import run_media_cleanup_self_test
 from media_cleanup_workbench import (
     cancel_active_media_cleanup,
@@ -261,7 +261,7 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
     if callable(clear_queue):
         clear_queue()
 
-    media_active = bool(window.running)
+    media_active = media_worker_slot_busy(window)
     image_active = _IMAGE_JOB_LOCK.locked()
     cleanup_active = media_cleanup_active(window)
     if not media_active and not image_active and not cleanup_active:
@@ -270,7 +270,7 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
 
     setattr(window, "_galaxy_close_pending", True)
     pausing_for_exit = False
-    if media_active:
+    if window.running:
         pause_for_exit = getattr(window, "pause_for_exit", None)
         if callable(pause_for_exit):
             pausing_for_exit = bool(pause_for_exit())
@@ -282,7 +282,7 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
         cancel_active_media_cleanup(window)
     if pausing_for_exit:
         window.set_status("Pausing", "Saving resumable download state before exit")
-    else:
+    elif window.running or image_active or cleanup_active:
         window.set_status("Cancelling", "Waiting for local downloads to stop safely before exit")
     try:
         window.cancel_button.state(["disabled"])
@@ -290,7 +290,7 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
         pass
 
     def finish_when_idle() -> None:
-        if window.running or _IMAGE_JOB_LOCK.locked() or media_cleanup_active(window):
+        if media_worker_slot_busy(window) or _IMAGE_JOB_LOCK.locked() or media_cleanup_active(window):
             window.after(100, finish_when_idle)
             return
         _original_close_app(window)

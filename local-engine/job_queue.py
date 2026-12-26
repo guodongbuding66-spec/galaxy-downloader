@@ -15,7 +15,7 @@ from bridge_submission_policy import (
     QueueCancellationResult,
     StructuredLocalBridge,
 )
-from job_scheduler import JobScheduler
+from job_scheduler import JobScheduler, media_worker_running, media_worker_slot_busy
 
 MAX_QUEUED_MEDIA_JOBS = 25
 MAX_QUEUE_LABEL_CHARS = 120
@@ -153,6 +153,15 @@ def install_job_queue_policy(engine_module):
                     }
                     for position, queued in enumerate(self.pending_jobs, start=1)
                 ]
+                paused = bool(getattr(self, "queue_paused", False))
+                # Same lock as queue-pop/reservation. A non-paused eligible
+                # waiting head owns pending dispatch, even as a previous
+                # worker relinquishes its execution flag. Recheck the live
+                # owner because super().bridge_status() was an earlier read.
+                payload["busy"] = bool(payload.get("busy") or media_worker_slot_busy(self) or (queued_jobs and not paused))
+                if "canResume" in payload:
+                    payload["canResume"] = bool(payload["canResume"] and not payload["busy"])
+                payload["queuePaused"] = paused
             payload["queueLength"] = len(queued_jobs)
             payload["queueCapacity"] = MAX_QUEUED_MEDIA_JOBS
             payload["queuedJobs"] = queued_jobs
@@ -179,10 +188,21 @@ def install_job_queue_policy(engine_module):
                         status=503,
                         code="ENGINE_SHUTTING_DOWN",
                     )
-                elif self.running:
-                    queued = _queued_media_job(payload, job)
-                    with self._queue_lock:
+                    return
+                # Queue pause and earlier accepted tasks apply to new
+                # admissions too, not only automatic dispatch after a job.
+                with self._queue_lock:
+                    must_wait = (
+                        media_worker_slot_busy(self)
+                        or bool(getattr(self, "queue_paused", False))
+                        or bool(self.scheduler.waiting_count)
+                    )
+                    if must_wait:
+                        queued = _queued_media_job(payload, job)
                         queue_position = self.scheduler.enqueue(queued)
+                    else:
+                        self._galaxy_dispatch_reserved = True
+                if must_wait:
                     if queue_position is None:
                         result.update(
                             accepted=False,
@@ -197,21 +217,28 @@ def install_job_queue_policy(engine_module):
                             status=202,
                             code="QUEUED",
                         )
+                    # If the earlier waiting list is idle and resumed, dispatch
+                    # its head, never the newly submitted item out of order.
+                    # The starter checks the slot and pause flag itself.
+                    self._start_next_queued_job()
                 else:
-                    self.job = job
-                    self.deiconify()
-                    self.lift()
                     try:
-                        self.focus_force()
-                    except Exception:
-                        pass
-                    self.start_job()
-                    result.update(
-                        accepted=True,
-                        message="Download job accepted",
-                        status=202,
-                        code="ACCEPTED",
-                    )
+                        self.job = job
+                        self.deiconify()
+                        self.lift()
+                        try:
+                            self.focus_force()
+                        except Exception:
+                            pass
+                        self.start_job()
+                        result.update(
+                            accepted=True,
+                            message="Download job accepted",
+                            status=202,
+                            code="ACCEPTED",
+                        )
+                    finally:
+                        self._galaxy_dispatch_reserved = False
 
             outcome = _tk_handoff(self.after, accept)
             if outcome == "failed":
@@ -249,17 +276,43 @@ def install_job_queue_policy(engine_module):
             if getattr(self, "_galaxy_close_pending", False):
                 self.clear_queued_jobs()
                 return
-            if self.running:
+            if media_worker_slot_busy(self) or bool(getattr(self, "queue_paused", False)):
                 return
             with self._queue_lock:
+                # No observable free gap between removing a waiting head and
+                # synchronously preparing/persisting its worker.
                 queued = self.scheduler.pop_next()
+                if queued is not None:
+                    self._galaxy_dispatch_reserved = True
             if queued is None:
                 return
             self.job = queued.job
-            self.start_job()
+            try:
+                self.start_job()
+            except Exception:
+                # start_job failed before a worker could take ownership.
+                # Keep the accepted task, pause the queue, and let the user
+                # correct the failure instead of silently losing or retrying it.
+                if not media_worker_running(self):
+                    with self._queue_lock:
+                        self.scheduler.waiting.insert(0, queued)
+                        self.queue_paused = True
+                status = getattr(self, "set_status", None)
+                if callable(status):
+                    try:
+                        status("Download failed", "Could not start a queued download; queue paused")
+                    except Exception:
+                        pass
+            finally:
+                self._galaxy_dispatch_reserved = False
 
         def _run_job(self) -> None:
             super()._run_job()
+            # Real EngineWindow releases only after outer history, library and
+            # runtime wrappers also return. Keep lightweight legacy/self-test
+            # window compatibility when there is no owned worker.
+            if getattr(self, "_galaxy_worker_in_flight", False):
+                return
             try:
                 self.ui(self._start_next_queued_job)
             except Exception:
