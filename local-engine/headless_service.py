@@ -26,6 +26,7 @@ from media_format_catalog import (
     validate_format_id,
 )
 from url_policy import validated_public_http_url
+from native_media_output import MediaOutputError, MediaOutputSession, _dir_identity
 from yt_dlp import YoutubeDL
 
 DEFAULT_HOST = "127.0.0.1"
@@ -74,7 +75,7 @@ def _loopback_host(host: str) -> bool:
 def _download_root(value: object | None = None) -> Path:
     raw = str(value or os.getenv("GALAXY_DOWNLOAD_DIR") or "").strip()
     root = Path(raw).expanduser() if raw else Path.home() / "Downloads" / "Galaxy"
-    if root.exists() and root.is_symlink():
+    if root.is_symlink():
         raise HeadlessServiceError("download root cannot be a symbolic link")
     root = root.resolve(strict=False)
     root.mkdir(parents=True, exist_ok=True)
@@ -121,12 +122,31 @@ def _format_selector(payload: dict[str, Any]) -> str:
     return "bestvideo+bestaudio/best" if include_audio else "bestvideo/best"
 
 
+def _collection_selection(payload: dict[str, Any]) -> tuple[str, tuple[int, ...]]:
+    mode = str(payload.get("collectionMode") or "single").lower()
+    if mode not in {"single", "all", "selected"}:
+        raise HeadlessServiceError("unsupported collection mode")
+    if mode != "selected":
+        return mode, ()
+    selected = payload.get("selectedItems")
+    if not isinstance(selected, list) or not 1 <= len(selected) <= 10000:
+        raise HeadlessServiceError("selected collection requires selectedItems")
+    if any(type(index) is not int or not 1 <= index <= 100000 for index in selected):
+        raise HeadlessServiceError("invalid selected collection index")
+    return mode, tuple(dict.fromkeys(selected))
+
+
+def _positive_output_index(value: object) -> int | None:
+    return value if type(value) is int and 1 <= value <= 100000 else None
+
+
 def _download_options(payload: dict[str, Any], root: Path, progress_hook) -> dict[str, Any]:
+    mode, selection = _collection_selection(payload)
     options: dict[str, Any] = {
         "ignoreconfig": True,
         "quiet": True,
         "no_warnings": True,
-        "continuedl": True,
+        "continuedl": False,
         "retries": 5,
         "fragment_retries": 5,
         "concurrent_fragment_downloads": _bounded_int(payload.get("concurrentFragments"), 4, 1, 8),
@@ -134,8 +154,13 @@ def _download_options(payload: dict[str, Any], root: Path, progress_hook) -> dic
         "paths": {"home": str(root)},
         "outtmpl": {"default": "%(title).180B [%(id)s].%(ext)s"},
         "progress_hooks": [progress_hook],
-        "noplaylist": str(payload.get("collectionMode") or "single") == "single",
+        "noplaylist": mode == "single",
     }
+    if selection:
+        options["playlist_items"] = ",".join(map(str, selection))
+    elif mode == "single":
+        # noplaylist alone does not restrict an explicit playlist link.
+        options["playlist_items"] = "1"
     if bool(payload.get("includeSubtitle", False)):
         options["writesubtitles"] = True
         options["writeautomaticsub"] = True
@@ -196,6 +221,12 @@ class HeadlessJob:
     progress: float = 0.0
     detail: str = ""
     file_name: str = ""
+    output_outcome: str = ""
+    verified_output_count: int = 0
+    verified_item_count: int = 0
+    expected_item_count: int | None = None
+    recovery_directory_name: str = ""
+    terminal_progress: float | None = field(default=None, repr=False)
     attempt: int = 1
     generation: int = 1
     created_at: str = field(default_factory=_utc_now)
@@ -211,6 +242,11 @@ class HeadlessJob:
             "progress": round(max(0.0, min(float(self.progress), 100.0)), 1),
             "detail": self.detail,
             "fileName": self.file_name,
+            "outputOutcome": self.output_outcome,
+            "verifiedOutputCount": self.verified_output_count,
+            "verifiedItemCount": self.verified_item_count,
+            "expectedItemCount": self.expected_item_count,
+            "recoveryDirectoryName": self.recovery_directory_name,
             "attempt": max(1, int(self.attempt)),
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
@@ -262,8 +298,14 @@ class EventBroker:
 
 class HeadlessRuntime:
     def __init__(self, download_root: Path, *, max_queue_size: int = MAX_QUEUE_SIZE) -> None:
-        self.download_root = Path(download_root).resolve(strict=False)
-        self.download_root.mkdir(parents=True, exist_ok=True)
+        initial_root = Path(download_root).expanduser().absolute()
+        if initial_root.is_symlink():
+            raise HeadlessServiceError("download root cannot be a symbolic link")
+        initial_root.mkdir(parents=True, exist_ok=True)
+        self._download_identity = _dir_identity(initial_root)
+        self.download_root = initial_root.resolve(strict=True)
+        if _dir_identity(self.download_root) != self._download_identity:
+            raise HeadlessServiceError("download root identity changed")
         self._capacity = max(1, min(int(max_queue_size), MAX_QUEUE_SIZE))
         self._queue: queue.Queue[_QueuedDownload | None] = queue.Queue(maxsize=self._capacity * 4)
         self._jobs: dict[str, HeadlessJob] = {}
@@ -313,6 +355,9 @@ class HeadlessRuntime:
             raise HeadlessServiceError("download request must be a JSON object")
         source = validated_public_http_url(str(payload.get("sourceUrl") or ""))
         _format_selector(payload)
+        _collection_selection(payload)
+        if payload.get("skipPreviouslyDownloaded"):
+            raise HeadlessServiceError("headless archive skipping is not supported")
         job_id = uuid.uuid4().hex
         job = HeadlessJob(job_id=job_id, source_host=_safe_host(source))
         with self._lock:
@@ -432,6 +477,12 @@ class HeadlessRuntime:
             job.attempt = min(job.attempt + 1, 1_000_000)
             job.progress = 0.0
             job.file_name = ""
+            job.output_outcome = ""
+            job.verified_output_count = 0
+            job.verified_item_count = 0
+            job.expected_item_count = None
+            job.recovery_directory_name = ""
+            job.terminal_progress = None
             job.cancel_event = threading.Event()
             job.resume_event = _set_event()
             snapshot = self._touch_locked(job, state="queued", detail="queued")
@@ -533,8 +584,11 @@ class HeadlessRuntime:
                 cancelled = job.cancel_event.is_set() or self._stopping.is_set() or state == "cancelled"
                 if cancelled:
                     job.file_name = ""
+                    job.output_outcome = "cancelled"
                     cancelled_detail = ("cancelled before completion; received files preserved"
                                         if state == "completed" else "cancelled")
+                    if job.recovery_directory_name:
+                        cancelled_detail += "; temporary files retained beside download folder"
                     snapshot = self._touch_locked(job, state="cancelled", detail=cancelled_detail)
                 elif state == "completed" and (job.state != "running" or not job.resume_event.is_set()):
                     # Completion is not published while a pause is accepted.
@@ -549,67 +603,229 @@ class HeadlessRuntime:
                         job.progress = 100.0
                         job.file_name = file_name
                     else:
-                        job.file_name = ""
+                        if job.terminal_progress is not None:
+                            job.progress = job.terminal_progress
+                        job.file_name = file_name if job.verified_output_count and state == "failed" else ""
                     snapshot = self._touch_locked(job, state=state, detail=detail)
                 if snapshot is not None:
                     self.events.publish({"event": "job.updated", "job": snapshot})
                     return
             resume_event.wait(timeout=0.2)
 
+    def _worker_cancelled(self, task: _QueuedDownload) -> bool:
+        with self._lock:
+            job = self._owned_worker_locked(task.job_id, task.generation)
+            return job is None or job.cancel_event.is_set() or self._stopping.is_set()
+
     def _execute(self, task: _QueuedDownload) -> None:
-        last_name = ""
+        # A progress event and prepare_filename are not receipts. Keep safe
+        # metadata separately and only admit an actual final post_hook path.
+        session: MediaOutputSession | None = None
+        final_paths: list[Path] = []
+        move_metadata: dict[Path, dict[str, Any]] = {}
+        verified: list[dict[str, Any]] = []
+        state, detail, outcome = "failed", "no confirmed final output", "no-output"
+        expected: int | None = None
+        verified_items = 0
+        progress_override: float | None = None
+        recovery = ""
+        admitted = False
 
         def progress_hook(event: dict[str, Any]) -> None:
-            nonlocal last_name
             status = str(event.get("status") or "")
-            filename = str(event.get("filename") or "")
-            if filename:
-                with suppress(OSError, RuntimeError, ValueError):
-                    path = Path(filename).resolve(strict=False)
-                    path.relative_to(self.download_root)
-                    last_name = path.name[:240]
             total = _bounded_float(
                 event.get("total_bytes") or event.get("total_bytes_estimate"),
-                0.0,
-                0.0,
-                10**15,
+                0.0, 0.0, 10**15,
             )
             downloaded = _bounded_float(event.get("downloaded_bytes"), 0.0, 0.0, 10**15)
             progress = downloaded * 100.0 / total if total > 0 else 0.0
-            detail = "merging" if status == "finished" else "downloading"
-            self._commit_progress(task, progress=progress, detail=detail, file_name=last_name)
+            status_detail = "merging" if status == "finished" else "downloading"
+            self._commit_progress(task, progress=progress, detail=status_detail, file_name="")
 
-        # Admission and every control checkpoint, including the first one,
-        # belong inside the exception path. An early cancel must not kill the
-        # sole queue worker and strand future downloads.
+        def capture_move(event: dict[str, Any]) -> None:
+            if not self._wait_if_paused(task.job_id, task.generation):
+                raise HeadlessCancelled("download superseded")
+            if event.get("status") != "finished" or event.get("postprocessor") not in {"MoveFiles", "MoveFilesAfterDownload"}:
+                return
+            info = event.get("info_dict")
+            if not isinstance(info, dict):
+                return
+            raw = info.get("filepath") or info.get("_filename")
+            if not isinstance(raw, str) or not raw:
+                return
+            path = Path(raw)
+            finaldir = info.get("__finaldir")
+            if isinstance(finaldir, str) and finaldir:
+                path = Path(finaldir) / path.name
+            path = path.absolute()
+            receipt = {
+                "id": info.get("id"), "extractor_key": info.get("extractor_key"),
+                "playlist_index": _positive_output_index(info.get("playlist_index")),
+                "playlist_count": _positive_output_index(info.get("playlist_count")),
+            }
+            if tracking_id:
+                # Do not retain the full extractor info (may contain signed
+                # source URLs and private request data).
+                from headless_course_metadata_tracking import _udemy_metadata
+                receipt["course_metadata"] = _udemy_metadata(info)
+            move_metadata[path] = receipt
+
+        def capture_final(filename: str) -> None:
+            if not self._wait_if_paused(task.job_id, task.generation):
+                raise HeadlessCancelled("download superseded")
+            if isinstance(filename, str) and filename:
+                path = Path(filename).absolute()
+                if path not in final_paths:
+                    final_paths.append(path)
+
+        tracking_id = ""
         try:
             with self._lock:
                 spec = self._specs.get(task.job_id)
             if spec is None or not self._claim_queued(task):
                 return
+            admitted = True
             if not self._wait_if_paused(task.job_id, task.generation):
-                return
-            options = _download_options(spec.payload, self.download_root, progress_hook)
+                raise HeadlessCancelled("download superseded")
+            mode, selection = _collection_selection(spec.payload)
+            if _dir_identity(self.download_root) != self._download_identity:
+                raise MediaOutputError("download directory changed; original files preserved")
+            if spec.payload.get("_outputTrackingId") not in (None, ""):
+                from headless_output_tracking import _clean_tracking_id
+                tracking_id = _clean_tracking_id(spec.payload["_outputTrackingId"])
+            # Keep authorization/format/extractor option wrappers, but defer
+            # the legacy tracking hooks until the receipt is genuinely in the
+            # final directory. A staged file must not enter the course library.
+            payload = dict(spec.payload)
+            payload.pop("_outputTrackingId", None)
+            options = _download_options(payload, self.download_root, progress_hook)
+            # The shared native guard expects absolute templates under the
+            # original root. Headless options use a relative default template.
+            template_value = options.get("outtmpl")
+            templates = dict(template_value) if isinstance(template_value, dict) else {"default": str(template_value or "")}
+            options["outtmpl"] = {
+                key: str(self.download_root / value) if not Path(value).is_absolute() else value
+                for key, value in templates.items()
+            }
             if not self._wait_if_paused(task.job_id, task.generation):
-                return
+                raise HeadlessCancelled("download superseded")
+            # Receipt reuse is deliberately disabled for headless jobs.
+            # The state directory argument is unused in this mode; no new
+            # persistent key or source fingerprint is written.
+            session = MediaOutputSession(
+                self.download_root, self.download_root, spec.payload,
+                "headless-v1", lambda: self._worker_cancelled(task),
+            )
+            session.can_reuse = False
+            if session.identity != self._download_identity:
+                raise MediaOutputError("download directory changed; original files preserved")
+            options = session.embedded_options(options)
+            options["postprocessor_hooks"] = [*(options.get("postprocessor_hooks") or []), capture_move]
+            options["post_hooks"] = [*(options.get("post_hooks") or []), capture_final]
+            if not self._wait_if_paused(task.job_id, task.generation):
+                raise HeadlessCancelled("download superseded")
             with YoutubeDL(options) as ydl:
                 if not self._wait_if_paused(task.job_id, task.generation):
-                    return
-                # Once admitted, provider I/O is cooperatively controlled by
-                # hooks; do not hold the runtime lock over network work.
+                    raise HeadlessCancelled("download superseded")
                 info = ydl.extract_info(spec.source_url, download=True)
-                if isinstance(info, dict):
-                    with suppress(OSError, RuntimeError, ValueError):
-                        prepared = ydl.prepare_filename(info)
-                        if prepared:
-                            path = Path(prepared).resolve(strict=False)
-                            path.relative_to(self.download_root)
-                            last_name = path.name[:240]
-            self._commit_terminal(task, "completed", "completed", last_name)
+            if not self._wait_if_paused(task.job_id, task.generation):
+                raise HeadlessCancelled("download superseded")
+            receipts = [{"filepath": path, **move_metadata.get(path, {})} for path in final_paths]
+            # Final callback proves a postprocessed output path; the shared
+            # guard still checks current bytes, file/root identity and
+            # ownership before the actual atomic no-replace publication.
+            for receipt in session.publish_receipts(receipts):
+                path = receipt["filepath"]
+                try:
+                    session.verify_published(path)
+                except (OSError, RuntimeError, ValueError):
+                    session.conflicts.append("final output identity changed")
+                    continue
+                verified.append(receipt)
+                if tracking_id:
+                    from headless_output_tracking import _record_output
+                    from headless_course_metadata_tracking import _record_published_metadata
+                    _record_output(tracking_id, self.download_root, path)
+                    metadata = receipt.get("course_metadata")
+                    if isinstance(metadata, dict):
+                        _record_published_metadata(tracking_id, self.download_root, path, metadata)
+
+            indexes = {_positive_output_index(item.get("playlist_index")) for item in verified}
+            indexes.discard(None)
+            counts = {_positive_output_index(item.get("playlist_count")) for item in receipts}
+            counts.discard(None)
+            is_collection = isinstance(info, dict) and (info.get("_type") in {"playlist", "multi_video"} or "entries" in info)
+            if mode == "selected":
+                expected = len(selection)
+                verified_items = len(indexes.intersection(selection))
+                complete = indexes == set(selection) and len(verified) == expected
+            elif mode == "single":
+                expected = 1
+                verified_items = min(1, len(verified))
+                complete = len(verified) == 1 and (not is_collection or indexes == {1})
+            elif is_collection:
+                top_count = _positive_output_index(info.get("playlist_count"))
+                if top_count is not None:
+                    counts.add(top_count)
+                if not counts and isinstance(info.get("entries"), list):
+                    counts.add(len(info["entries"]))
+                expected = next(iter(counts)) if len(counts) == 1 else None
+                verified_items = len(indexes)
+                complete = bool(expected and len(verified) == expected and indexes == set(range(1, expected + 1)))
+            else:
+                expected = 1
+                verified_items = min(1, len(verified))
+                complete = len(verified) == 1
+            if not verified:
+                outcome, detail, progress_override = "no-output", "no confirmed final output", 0.0
+            elif complete and not session.conflicts:
+                state, outcome = "completed", "complete"
+                detail = f"completed: {len(verified)} verified final file(s)"
+            else:
+                outcome = "partial"
+                detail = f"partial: {len(verified)} verified final file(s); other outputs not confirmed"
+                if expected:
+                    progress_override = min(99.0, 100.0 * verified_items / expected)
+            if session.conflicts:
+                detail += "; existing files preserved; output conflict or identity check failed"
+            if session.warnings:
+                detail += "; additional output metadata could not be saved"
         except HeadlessCancelled:
-            self._commit_terminal(task, "cancelled", "cancelled")
+            state, detail, outcome = "cancelled", "cancelled", "cancelled"
         except Exception as exc:
-            self._commit_terminal(task, "failed", _safe_detail(exc))
+            state, detail, outcome = "failed", _safe_detail(exc), "failed"
+            # The public job status should not expose private filesystem
+            # locations or a signed URL. Keep the safe host and diagnostic.
+            paths = [str(self.download_root)]
+            if session is not None:
+                paths.append(str(session.stage))
+            for private_path in paths:
+                detail = detail.replace(private_path, "[download location]")
+            detail = re.sub(r"https?://[^\s]+", lambda match: _safe_host(match.group()) or "[source]", detail, flags=re.I)
+        finally:
+            if session is not None:
+                try:
+                    retained = session.finish()
+                    if retained is not None and retained == session.recovery_directory():
+                        recovery = retained.name
+                except (OSError, RuntimeError, ValueError):
+                    # Keep any uncertain staging content rather than delete
+                    # it. No guessed recovery location goes into API status.
+                    pass
+            if admitted:
+                with self._lock:
+                    job = self._owned_worker_locked(task.job_id, task.generation)
+                    if job is not None:
+                        job.output_outcome = outcome
+                        job.verified_output_count = len(verified)
+                        job.verified_item_count = verified_items
+                        job.expected_item_count = expected
+                        job.recovery_directory_name = recovery
+                        job.terminal_progress = progress_override
+                if recovery:
+                    detail += "; temporary files retained beside download folder"
+                final_name = verified[-1]["filepath"].name[:240] if verified else ""
+                self._commit_terminal(task, state, detail, final_name)
 
     def _run(self) -> None:
         while not self._stopping.is_set():

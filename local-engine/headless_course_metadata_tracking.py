@@ -179,11 +179,15 @@ def _ensure_session_locked(tracking_id: str) -> OrderedDict[str, dict[str, Any]]
 
 
 def _record_metadata(tracking_id: str, root: Path, filename: object, info: dict[str, Any]) -> None:
+    metadata = _udemy_metadata(info)
+    if metadata is not None:
+        _record_published_metadata(tracking_id, root, filename, metadata)
+
+
+def _record_published_metadata(tracking_id: str, root: Path, filename: object, metadata: dict[str, Any]) -> None:
+    """Commit the already-sanitized metadata against a verified final output."""
     output = _safe_output_path(root, filename)
     if output is None:
-        return
-    metadata = _udemy_metadata(info)
-    if metadata is None:
         return
     rendered = str(output)
     with _LOCK:
