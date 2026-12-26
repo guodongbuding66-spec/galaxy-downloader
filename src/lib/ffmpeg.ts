@@ -310,7 +310,7 @@ export async function mergeVideoAudio({ videoFile, audioFile, signal, onProgress
       const handleProgress = ({ progress }: { progress: number }) => onProgress?.(50 + Math.round(progress * 50), 'merging');
       ffmpeg.on('progress', handleProgress);
       try {
-        checkFFmpegExit(await ffmpeg.exec(['-i', videoMount.path, '-i', audioMount.path, '-c:v', 'copy', '-c:a', 'aac', '-map', '0:v:0', '-map', '1:a:0', '-shortest', '-movflags', '+faststart', outputName], undefined, { signal }));
+        checkFFmpegExit(await ffmpeg.exec(['-i', videoMount.path, '-i', audioMount.path, '-c:v', 'copy', '-c:a', 'aac', '-map', '0:v:0', '-map', '1:a:0', '-movflags', '+faststart', outputName], undefined, { signal }));
         const outputData = await ffmpeg.readFile(outputName, undefined, { signal });
         if (typeof outputData === 'string' || !outputData.byteLength) throw new Error('Unexpected string output from ffmpeg during merge');
         const buffer = new ArrayBuffer(outputData.byteLength);

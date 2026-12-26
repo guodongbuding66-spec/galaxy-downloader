@@ -863,6 +863,7 @@
         "sharePlayLink": "Share to Play",
         "sharePlayLinkCopied": "Playback share link copied",
         "previewLoadFailed": "The video could not be loaded. Retry, or parse the original link again if it has expired.",
+        "previewAudioLoadFailed": "Could not load audio. Retry, or parse the original link again if it expired.",
         "previewPlayerTitle": "Inline Preview",
         "previewPlayerClose": "Close Preview",
         "sharePlayPlayerTitle": "Shared Video Playback",

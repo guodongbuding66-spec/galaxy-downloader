@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { PreviewAudio } from '@/components/preview-video';
 import type { AudioExtractTask } from '@/components/audio-tool/types';
 import { Card, CardContent } from '@/components/ui/card';
 import { useDictionary } from '@/i18n/client';
@@ -9,6 +10,7 @@ import type { UnifiedParseResult } from '@/lib/types';
 import { ImageNoteGrid } from './ImageNoteGrid';
 import {
     buildMediaPreviewUrl,
+    buildEpisodePreview,
     canPreviewEpisodeAudio,
     type MediaPreviewRequest,
 } from './media-preview';
@@ -64,26 +66,16 @@ export function PodcastPickerPanel({
     const canSharePlayLink =
         shareSourceUrl.length > 0 && Boolean(selectedEpisode) && canPreviewEpisodeAudio(selectedEpisode!);
 
-    const playerPreview: MediaPreviewRequest | null =
-        shareSourceUrl && selectedEpisode && canPreviewEpisodeAudio(selectedEpisode)
-            ? {
-                  mediaType: 'audio',
-                  sourceUrl: shareSourceUrl,
-                  title: selectedEpisode.title,
-                  item: selectedEpisode.id,
-                  autoplay: false,
-              }
-            : null;
-
-    const effectivePreview =
-        playerPreview && activePreview?.mediaType === 'audio' &&
-        activePreview?.sourceUrl === shareSourceUrl &&
-        activePreview?.item === selectedEpisode?.id
-            ? activePreview
-            : playerPreview;
-
+    const playerPreview = selectedEpisode && shareSourceUrl
+        ? buildEpisodePreview(shareSourceUrl, selectedEpisode, { autoplay: false })
+        : null;
+    // Resolve the selected episode only after an explicit request. A job-based
+    // episode must not begin a backend download merely because its picker opened.
+    const effectivePreview = playerPreview && activePreview?.mediaType === 'audio'
+        && activePreview?.sourceUrl === shareSourceUrl && activePreview?.item === selectedEpisode?.id
+        ? { ...playerPreview, autoplay: activePreview.autoplay }
+        : null;
     const activePlayerUrl = effectivePreview ? buildMediaPreviewUrl(effectivePreview) : null;
-    const autoPlayActive = effectivePreview === activePreview && (activePreview?.autoplay ?? false);
 
     const coverUrl = selectedEpisode?.cover ?? result.cover ?? '';
     const coverSrc = typeof coverUrl === 'string' && coverUrl.trim() ? resolveCoverSrc(coverUrl.trim()) : '';
@@ -104,6 +96,7 @@ export function PodcastPickerPanel({
             const shareUrl = new URL(`${window.location.origin}${localePrefix}/play`);
             shareUrl.searchParams.set('play', shareSourceUrl);
             shareUrl.searchParams.set('autoplay', '1');
+            shareUrl.searchParams.set('type', 'audio');
             shareUrl.searchParams.set('item', selectedEpisode.id);
             await navigator.clipboard.writeText(shareUrl.toString());
             toast.success(dict.result.sharePlayLinkCopied);
@@ -131,12 +124,11 @@ export function PodcastPickerPanel({
                 <div className="space-y-4">
                     {activePlayerUrl && effectivePreview ? (
                         <div className="overflow-hidden rounded-xl bg-black ring-1 ring-border/70">
-                            <audio
-                                key={activePlayerUrl}
+                            <PreviewAudio
+                                key={`${activePlayerUrl}:${activePreview?.attempt ?? 0}`}
                                 src={activePlayerUrl}
-                                controls
-                                autoPlay={autoPlayActive}
-                                preload="metadata"
+                                sourceUrl={effectivePreview.sourceUrl}
+                                autoPlay={effectivePreview.autoplay}
                                 className="w-full"
                             />
                         </div>

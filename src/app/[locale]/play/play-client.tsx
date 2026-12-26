@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Loader2, ExternalLink } from 'lucide-react'
-import { PreviewVideo } from '@/components/preview-video'
+import { PreviewAudio, PreviewVideo } from '@/components/preview-video'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { PlatformBadge } from '@/components/platform-badge'
@@ -27,7 +27,10 @@ export function PlayPageClient() {
     const sourceUrl = (searchParams.get('url') || searchParams.get('play') || '').trim()
     const autoplay = searchParams.get('autoplay') === '1'
     const requestedItem = searchParams.get('item')?.trim() || undefined
-    const requestedMediaType = searchParams.get('type') === 'audio' ? 'audio' : 'video'
+    const requestedTypeParam = searchParams.get('type')
+    const requestedMediaType = requestedTypeParam === 'audio' || requestedTypeParam === 'video'
+        ? requestedTypeParam
+        : undefined
 
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState('')
@@ -143,17 +146,17 @@ export function PlayPageClient() {
                         </div>
                     ) : (canPlay && playbackUrl) ? (
                         selectedPreview?.mediaType === 'audio' ? (
-                            <audio
+                            <PreviewAudio
                                 src={playbackUrl}
-                                controls
+                                sourceUrl={selectedPreview.sourceUrl}
                                 autoPlay={autoplay}
-                                preload="metadata"
                                 className="block w-full"
                             />
                         ) : (
                             <PreviewVideo
                                 key={playbackUrl}
                                 src={playbackUrl}
+                                sourceUrl={selectedPreview?.sourceUrl || canonicalSourceUrl}
                                 hls={Boolean(hlsPlaybackUrl)}
                                 autoPlay={autoplay}
                                 muted={autoplay}

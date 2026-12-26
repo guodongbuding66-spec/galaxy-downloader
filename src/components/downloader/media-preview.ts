@@ -283,7 +283,7 @@ export function buildEpisodePreview(
     return {
         mediaType: 'audio',
         sourceUrl,
-        directUrl: episode.downloadAudioUrl || episode.originDownloadAudioUrl || null,
+        directUrl: previewStream(episode.downloadAudioUrl, episode.originDownloadAudioUrl, sourceUrl),
         title: episode.title,
         item: episode.id,
         autoplay: options.autoplay,

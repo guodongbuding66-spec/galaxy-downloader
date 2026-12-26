@@ -6,11 +6,12 @@ import {
   buildFinalMediaFfmpegArgs,
   createFinalMediaFile as createLegacyFinalMediaFile,
   shouldStreamCopyAudio,
+  requireMatchingRelatedMedia,
   type FinalMediaInput,
   type FinalMediaProgress,
   type FinalMediaStage,
 } from './final-media-export'
-import { getProxiedDownloadUrl, sanitizeFilename } from '@/lib/utils'
+import { sanitizeFilename } from '@/lib/utils'
 
 export type { FinalMediaInput, FinalMediaProgress, FinalMediaStage }
 export {
@@ -19,6 +20,7 @@ export {
   isHlsMediaResponse,
   resolveLogicalHlsBaseUrl,
   shouldStreamCopyAudio,
+  RelatedMediaDurationError,
 } from './final-media-export'
 
 interface MountedFile {
@@ -116,35 +118,17 @@ async function downloadLocalCandidate({
   progressEnd: number
   onProgress?: (progress: FinalMediaProgress) => void
 }): Promise<BrowserLocalFile> {
-  const direct = url.trim()
-  const proxied = getProxiedDownloadUrl(direct)
-  const candidates = [...new Set([direct, proxied].filter(Boolean))]
-  let lastError: unknown = null
+  return await downloadToBrowserLocalFile({
+    url: url.trim(),
+    filename,
+    selectedMedia: true,
+    signal,
+    onProgress: ({ loaded, total }) => {
+      const ratio = total > 0 ? Math.min(1, loaded / total) : 0
+      onProgress?.({ stage, progress: Math.round(progressStart + ((progressEnd - progressStart) * ratio)), loaded, total })
+    },
+  })
 
-  for (const candidate of candidates) {
-    try {
-      return await downloadToBrowserLocalFile({
-        url: candidate,
-        filename,
-        signal,
-        onProgress: ({ loaded, total }) => {
-          const ratio = total > 0 ? Math.min(1, loaded / total) : 0
-          onProgress?.({
-            stage,
-            progress: Math.round(progressStart + ((progressEnd - progressStart) * ratio)),
-            loaded,
-            total,
-          })
-        },
-      })
-    } catch (error) {
-      if (isAbortError(error)) throw error
-      lastError = error
-      console.warn('[Galaxy Local] media candidate failed:', candidate, error)
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error('Unable to download media locally')
 }
 
 async function writeSmallFile(ffmpeg: FFmpeg, name: string, file: File, signal?: AbortSignal) {
@@ -258,6 +242,7 @@ async function createBrowserLocalFinalMediaFile(input: FinalMediaInput): Promise
       ffmpeg.on('progress', handleProgress)
 
       try {
+        if (audioMount && !await requireMatchingRelatedMedia(ffmpeg, videoMount.path, audioMount.path, input.signal)) input.onWarning?.('duration-unverified')
         const selectedAudioFile = audio?.file || video.file
         checkFFmpegExit(await ffmpeg.exec(buildFinalMediaFfmpegArgs({
           videoInput: videoMount.path,

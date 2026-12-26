@@ -4,7 +4,7 @@ import type { AudioExtractTask } from '@/components/audio-tool/types';
 import { DeferredHlsDownloadDialog } from '@/components/deferred-hls-download-dialog';
 import type { HlsDownloadDialogRequest } from '@/components/hls-download-dialog';
 import { Button } from '@/components/ui/button';
-import { PreviewVideo } from '@/components/preview-video';
+import { PreviewAudio, PreviewVideo } from '@/components/preview-video';
 import { useDictionary } from '@/i18n/client';
 import { toast } from '@/lib/deferred-toast';
 import { isHlsPlaylistUrl } from '@/lib/hls-playback';
@@ -283,18 +283,18 @@ export function VideoResultPanel({
     const primaryVisual = playerPreview && playerUrl ? (
         <div className="overflow-hidden rounded-lg bg-black outline outline-1 outline-black/10 dark:outline-white/10">
             {playerPreview.mediaType === 'audio' ? (
-                <audio
-                    key={playerUrl}
+                <PreviewAudio
+                    key={`${playerUrl}:${activePreview?.attempt ?? 0}`}
                     src={playerUrl}
-                    controls
+                    sourceUrl={playerPreview.sourceUrl}
                     autoPlay={playerPreview.autoplay}
-                    preload="metadata"
                     className="w-full"
                 />
             ) : (
                 <PreviewVideo
                     key={`${playerUrl}:${activePreview?.attempt ?? 0}`}
                     src={playerUrl}
+                    sourceUrl={playerPreview.sourceUrl}
                     hls={Boolean(hlsPlaybackUrl)}
                     autoPlay={playerPreview.autoplay}
                     muted={playerPreview.origin === 'share' && playerPreview.autoplay}
