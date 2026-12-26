@@ -18,7 +18,7 @@ export function PlatformSupportGrid({ dict, copy }: PlatformSupportGridProps) {
         <ul
             role="list"
             data-platform-support-grid
-            className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,5.5rem),1fr))] gap-1.5"
+            className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,6.25rem),1fr))] gap-2"
         >
             {items.map((item) => (
                 <li
@@ -26,8 +26,7 @@ export function PlatformSupportGrid({ dict, copy }: PlatformSupportGridProps) {
                     data-platform-support-item={item.key}
                     title={item.name}
                     className={cn(
-                        'flex min-w-0 flex-col items-center gap-1 rounded-lg border px-1.5 py-1.5 text-center',
-                        'transition-colors duration-150 hover:border-primary/30',
+                        'flex min-w-0 flex-col items-center gap-1.5 rounded-lg border px-2 py-2 text-center',
                         item.visual.frameClassName,
                     )}
                 >
@@ -54,7 +53,7 @@ export function PlatformSupportGrid({ dict, copy }: PlatformSupportGridProps) {
                             </span>
                         ) : null}
                     </span>
-                    <span data-platform-support-name className="w-full min-w-0 text-xs font-medium leading-tight text-foreground [overflow-wrap:anywhere]">
+                    <span data-platform-support-name className="w-full min-w-0 text-[13px] font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
                         {item.name}
                     </span>
                     <PlatformDirectoryStatus entry={featuredPlatformDirectoryEntry(item)} copy={copy} className="w-full" />
