@@ -13,13 +13,13 @@ interface PlatformGuideCardProps {
 export function PlatformGuideCard({ className, locale }: PlatformGuideCardProps) {
     return (
         <Card className={cn('overflow-hidden', className)}>
-            <CardHeader className="p-5 pb-3 sm:p-6 sm:pb-4">
-                <CardTitle className="flex items-center gap-2 text-base">
+            <CardHeader className="p-4 pb-3 sm:p-4 sm:pb-3">
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
                     <Globe className="h-4 w-4 text-primary" />
                     {getPlatformDirectoryCopy(locale).title}
                 </CardTitle>
             </CardHeader>
-            <CardContent className="p-5 pt-0 sm:p-6 sm:pt-0">
+            <CardContent className="p-4 pt-0 sm:p-4 sm:pt-0">
                 <PlatformDirectory />
             </CardContent>
         </Card>

@@ -17,7 +17,7 @@ import { PlatformDirectoryStatus } from './PlatformDirectoryStatus'
 
 const PAGE_SIZE = 12
 const EMPTY_FILTERS: DirectoryFilters = { query: '', category: 'all', status: 'all' }
-const FIELD_CLASS = 'block h-9 w-full min-w-0 max-w-full rounded-md border border-input bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring'
+const FIELD_CLASS = 'block min-h-11 w-full min-w-0 max-w-full rounded-lg border border-input bg-background px-2.5 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset'
 const DATE = '2026-12-24'
 
 const subscribeReady = () => () => {}
@@ -93,12 +93,12 @@ export function PlatformDirectory() {
     }
 
     return (
-        <div data-platform-directory className="min-w-0 space-y-2.5">
-            <p className="text-xs leading-5 text-muted-foreground">{browsing ? copy.intro : copy.quickIntro}</p>
-            <div className="min-w-0 space-y-1.5">
-                <label htmlFor={searchId} className="block text-xs font-medium leading-4">{copy.searchLabel}</label>
+        <div data-platform-directory className="min-w-0 space-y-3">
+            <p className="text-[13px] leading-5 text-muted-foreground">{browsing ? copy.intro : copy.quickIntro}</p>
+            <div className="min-w-0 space-y-2">
+                <label htmlFor={searchId} className="block text-sm font-medium leading-snug">{copy.searchLabel}</label>
                 <div className="relative min-w-0">
-                    <Search aria-hidden="true" className="pointer-events-none absolute start-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Search aria-hidden="true" className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                     <Input
                         ref={searchRef}
                         id={searchId}
@@ -108,7 +108,7 @@ export function PlatformDirectory() {
                         value={filters.query}
                         onChange={event => updateFilters({query:event.currentTarget.value})}
                         placeholder={ready ? copy.searchPlaceholder : copy.preparing}
-                        className="min-w-0 ps-8 pe-2 text-sm"
+                        className="h-11 min-w-0 ps-9 pe-2.5 text-sm"
                     />
                 </div>
                 <Button
@@ -123,7 +123,7 @@ export function PlatformDirectory() {
                             setBrowsing(false)
                         } else openCatalog()
                     }}
-                    className="h-auto min-h-8 w-full min-w-0 whitespace-normal px-2 py-1.5 text-xs leading-4 [overflow-wrap:anywhere]"
+                    className="h-auto min-h-11 w-full min-w-0 whitespace-normal px-3 py-2 text-sm leading-snug [overflow-wrap:anywhere]"
                 >
                     <ListFilter aria-hidden="true" />
                     {browsing ? copy.back : copy.browse}
@@ -131,27 +131,27 @@ export function PlatformDirectory() {
             </div>
             {browsing ? (
                 <>
-                    <p className="text-xs leading-5 text-muted-foreground" data-platform-directory-engine-scope>{copy.engineScope}</p>
-                    <div className="space-y-1 border-y py-2 text-[0.6875rem] leading-4 text-muted-foreground">
+                    <p className="text-[13px] leading-5 text-muted-foreground" data-platform-directory-engine-scope>{copy.engineScope}</p>
+                    <div className="space-y-2 border-y py-3 text-[13px] leading-5 text-muted-foreground">
                         {PLATFORM_DIRECTORY_STATUSES.map(status => (
-                            <p key={status}><span className="font-medium text-foreground">{copy.statusShort[status]}:</span> {copy.statusMeaning[status]}</p>
+                            <p key={status}><span className="text-sm font-semibold text-foreground">{copy.statusShort[status]}:</span> {copy.statusMeaning[status]}</p>
                         ))}
                         <p>{directoryMessage(copy.sampleDate,{date:DATE})}</p>
                     </div>
                 </>
             ) : (
-                <p className="text-[0.6875rem] leading-4 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:DATE})}</p>
+                <p className="text-[13px] leading-5 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:DATE})}</p>
             )}
-            <div id={resultsId} className="min-w-0 space-y-2">
+            <div id={resultsId} className="min-w-0 space-y-3">
                 {!browsing ? (
                     <>
-                        <h3 className="text-xs font-medium">{copy.featured}</h3>
+                        <h3 className="text-sm font-semibold">{copy.featured}</h3>
                         <PlatformSupportGrid dict={dict} copy={copy} />
                     </>
                 ) : (
                     <>
                         <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-2">
-                            <label className="min-w-0 space-y-1 text-xs font-medium">
+                            <label className="min-w-0 space-y-1.5 text-sm font-medium">
                                 <span>{copy.category}</span>
                                 <select
                                     data-platform-directory-category
@@ -163,7 +163,7 @@ export function PlatformDirectory() {
                                     {PLATFORM_DIRECTORY_CATEGORIES.map(category=><option key={category} value={category}>{copy.categories[category]}</option>)}
                                 </select>
                             </label>
-                            <label className="min-w-0 space-y-1 text-xs font-medium">
+                            <label className="min-w-0 space-y-1.5 text-sm font-medium">
                                 <span>{copy.status}</span>
                                 <select
                                     data-platform-directory-filter-status
@@ -178,47 +178,47 @@ export function PlatformDirectory() {
                         </div>
                         {(filters.query || filters.category !== 'all' || filters.status !== 'all') && (
                             <Button type="button" variant="ghost" size="sm" onClick={resetFilters}
-                                data-platform-directory-reset className="h-auto min-h-8 whitespace-normal py-1.5 text-xs">{copy.filtersReset}</Button>
+                                data-platform-directory-reset className="h-auto min-h-11 whitespace-normal px-3 py-2 text-sm leading-snug">{copy.filtersReset}</Button>
                         )}
-                        <div role="status" aria-live="polite" className="space-y-1 text-xs text-muted-foreground">
+                        <div role="status" aria-live="polite" className="space-y-1.5 text-[13px] leading-5 text-muted-foreground">
                             {phase === 'loading' && <p>{copy.loading}</p>}
                             {phase === 'error' && <p>{copy.loadFailed}</p>}
                             {catalog && <p data-platform-directory-source>{directoryMessage(copy.source,{version:catalog.sourceVersion,groups:catalog.groupCount,extractors:catalog.longtailExtractorCount,mapped:catalog.curatedMatchingExtractorCount})}</p>}
-                            <h3 ref={resultRef} tabIndex={-1} data-platform-directory-count className="font-medium text-foreground">
+                            <h3 ref={resultRef} tabIndex={-1} data-platform-directory-count className="text-sm font-semibold text-foreground">
                                 {directoryMessage(copy.count,{count:results.length})}
                             </h3>
                         </div>
                         {phase === 'error' && (
                             <Button type="button" variant="outline" size="sm" onClick={() => void loadCatalog()}
-                                className="h-auto min-h-8 w-full whitespace-normal py-1.5 text-xs">{copy.retry}</Button>
+                                className="h-auto min-h-11 w-full whitespace-normal py-2 text-sm">{copy.retry}</Button>
                         )}
                         {results.length === 0 ? (
-                            <p className="py-2 text-xs text-muted-foreground" data-platform-directory-empty>{copy.empty}</p>
+                            <p className="py-3 text-[13px] leading-5 text-muted-foreground" data-platform-directory-empty>{copy.empty}</p>
                         ) : (
                             <>
                                 <ul role="list" data-platform-directory-results className="divide-y">
                                     {visible.map(entry=>(
-                                        <li key={entry.key} data-platform-directory-entry={entry.key} className="flex min-w-0 flex-col gap-1 py-2 [overflow-wrap:anywhere]">
-                                            <span data-platform-directory-entry-name className="min-w-0 text-sm font-medium">{entry.name}</span>
-                                            <span className="text-xs text-muted-foreground">{copy.categories[entry.category]}</span>
+                                        <li key={entry.key} data-platform-directory-entry={entry.key} className="flex min-w-0 flex-col gap-1.5 py-3 [overflow-wrap:anywhere]">
+                                            <span data-platform-directory-entry-name className="min-w-0 text-sm font-semibold">{entry.name}</span>
+                                            <span className="text-[13px] leading-5 text-muted-foreground">{copy.categories[entry.category]}</span>
                                             <PlatformDirectoryStatus entry={entry} copy={copy} className="items-start [&>span:first-child]:justify-start" />
-                                            {entry.evidence && <span className="text-[0.6875rem] text-muted-foreground">{directoryMessage(copy.sampleDate,{date:entry.evidence.checkedAt})}</span>}
-                                            {entry.key.startsWith('extractor:') && <span className="text-[0.6875rem] text-muted-foreground">{copy.engineEntry}</span>}
+                                            {entry.evidence && <span className="text-[13px] leading-5 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:entry.evidence.checkedAt})}</span>}
+                                            {entry.key.startsWith('extractor:') && <span className="text-[13px] leading-5 text-muted-foreground">{copy.engineEntry}</span>}
                                         </li>
                                     ))}
                                 </ul>
                                 <div className="flex min-w-0 flex-col gap-1.5">
-                                    <span className="text-xs text-muted-foreground" data-platform-directory-range>
+                                    <span className="text-[13px] leading-5 text-muted-foreground" data-platform-directory-range>
                                         {directoryMessage(copy.range,{from:offset+1,to:Math.min(offset+PAGE_SIZE,results.length),total:results.length})}
                                     </span>
                                     {maxPage>1 && (
                                         <div className="grid min-w-0 grid-cols-2 gap-1.5">
                                             <Button type="button" variant="outline" size="sm" disabled={activePage===1}
                                                 data-platform-directory-previous onClick={()=>changePage(activePage-1)}
-                                                className="h-auto min-h-8 min-w-0 whitespace-normal px-1.5 py-1.5 text-xs [overflow-wrap:anywhere]">{copy.previous}</Button>
+                                                className="h-auto min-h-11 min-w-0 whitespace-normal px-2 py-2 text-sm leading-snug [overflow-wrap:anywhere]">{copy.previous}</Button>
                                             <Button type="button" variant="outline" size="sm" disabled={activePage===maxPage}
                                                 data-platform-directory-next onClick={()=>changePage(activePage+1)}
-                                                className="h-auto min-h-8 min-w-0 whitespace-normal px-1.5 py-1.5 text-xs [overflow-wrap:anywhere]">{copy.next}</Button>
+                                                className="h-auto min-h-11 min-w-0 whitespace-normal px-2 py-2 text-sm leading-snug [overflow-wrap:anywhere]">{copy.next}</Button>
                                         </div>
                                     )}
                                 </div>
@@ -227,7 +227,7 @@ export function PlatformDirectory() {
                     </>
                 )}
             </div>
-            {browsing && <p className="text-xs leading-5 text-muted-foreground">{copy.unknownHint}</p>}
+            {browsing && <p className="text-[13px] leading-5 text-muted-foreground">{copy.unknownHint}</p>}
         </div>
     )
 }
