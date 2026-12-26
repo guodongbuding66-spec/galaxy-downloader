@@ -1,3 +1,4 @@
+import {stopOnUpstreamRefusal} from './parser-upstream-refusal'
 import { isSafePublicHttpUrl } from './public-url'
 import { declaredContentLength, limitReadableStream } from './stream-byte-limit'
 
@@ -169,6 +170,7 @@ export async function fetchAppleEpisodePage(source: ApplePodcastSource, request:
         const parsed = applePodcastSource(target)
         return target.protocol === 'https:' && parsed?.showId === source.showId && parsed.episodeId === source.episodeId
     })
+    stopOnUpstreamRefusal(response)
     if (!response.ok) { void response.body?.cancel(); return null }
     return extractAppleEpisodeOffer(await readMetadata(response), source)
 }
@@ -185,6 +187,7 @@ export async function fetchApplePodcastLookup(showId: string, request: SafeReque
         target.searchParams.getAll('id').length === 1 && target.searchParams.get('id') === showId &&
         target.searchParams.get('entity') === 'podcastEpisode'
     )
+    stopOnUpstreamRefusal(response)
     if (!response.ok) { void response.body?.cancel(); throw new Error('Apple podcast lookup failed') }
     const payload = JSON.parse(await readMetadata(response))
     return record(payload) ? payload as AppleLookupPayload : {}

@@ -1,3 +1,4 @@
+import {consumeUpstreamRefusal, ParserUpstreamRefusal, stopOnUpstreamRefusal} from '@/lib/parser-upstream-refusal';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { DAILYMOTION_HLS_USER_AGENT, DailymotionHlsAccessError, dailymotionHlsAccessError, fetchDailymotionHlsResource, readDailymotionHlsPlaylist, safeDailymotionTarget, selectDailymotionHlsTarget, validatedDailymotionUri } from '@/lib/dailymotion-hls';
@@ -107,6 +108,7 @@ function extractBalancedJson(text: string, marker: RegExp): unknown | null {
 
 async function fetchJson<T>(url: string, headers: HeadersInit = JSON_HEADERS): Promise<T> {
     const response = await fetch(url, { headers, redirect: 'follow', cache: 'no-store' });
+    stopOnUpstreamRefusal(response);
     if (!response.ok) throw new Error(`Metadata request failed (${response.status})`);
     return response.json() as Promise<T>;
 }
@@ -145,6 +147,7 @@ async function fetchVimeoConfig(id: string): Promise<{ config: VimeoConfig; embe
         cache: 'no-store',
     });
 
+    stopOnUpstreamRefusal(page);
     if (page.ok) {
         const html = await page.text();
         for (const marker of [/\bplayerConfig\s*=\s*/i, /\bvimeo\.config\s*=\s*/i, /\bconfig\s*=\s*/i]) {
@@ -336,7 +339,6 @@ async function handleDailymotionHls(request: NextRequest, headOnly: boolean) {
         void upstream.body?.cancel();
         const denial = dailymotionHlsAccessError(upstream.status);
         if (denial) return failure(denial.message, denial.status, denial.code);
-        if (upstream.status === 429) return failure('Dailymotion rate limited this HLS resource', 429, 'RATE_LIMITED');
         return failure(`Dailymotion HLS resource returned ${upstream.status}`, 502);
     }
 
@@ -473,6 +475,7 @@ async function handleApplePodcastMedia(request: NextRequest, headOnly: boolean) 
     try {
         media = await resolveApplePodcast(request);
     } catch (error) {
+        if (error instanceof ParserUpstreamRefusal) return failure(error.message,error.status,error.code);
         return failure(error instanceof Error ? error.message : 'Unable to resolve Apple podcast', 400);
     }
     const headers = new Headers({
@@ -491,6 +494,8 @@ async function handleApplePodcastMedia(request: NextRequest, headOnly: boolean) 
     } catch {
         return failure('Unable to fetch resolved podcast media', 502);
     }
+    const refusal = consumeUpstreamRefusal(upstream);
+    if (refusal) return failure(refusal.message, refusal.status, refusal.code);
     const reject = (message: string, status: number) => {
         void upstream.body?.cancel();
         return failure(message, status);
@@ -549,6 +554,7 @@ async function handleDirectMedia(request: NextRequest, headOnly: boolean) {
     try {
         media = await resolveMedia(request);
     } catch (error) {
+        if (error instanceof ParserUpstreamRefusal) return failure(error.message,error.status,error.code);
         return failure(error instanceof Error ? error.message : 'Unable to resolve local media', 400);
     }
 
@@ -577,6 +583,8 @@ async function handleDirectMedia(request: NextRequest, headOnly: boolean) {
         return failure('Unable to fetch resolved media', 502);
     }
 
+    const refusal = consumeUpstreamRefusal(upstream);
+    if (refusal) return failure(refusal.message, refusal.status, refusal.code);
     if (!upstream.ok || !upstream.body) {
         void upstream.body?.cancel();
         return failure(`Resolved media returned ${upstream.status}`, 502);

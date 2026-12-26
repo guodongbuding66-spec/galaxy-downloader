@@ -98,25 +98,24 @@ it('local parse/body cancellation ends the bridge without another address, brows
     await new Promise(resolve=>setTimeout(resolve,0))
     expect(calls).toHaveLength(3)
 })
-it('does not turn cancelled existing local authorization flow into a denial or retry other browsers',async()=>{
+it('cancels an in-flight local parse without applying its stale rejection or switching identity',async()=>{
     browserWindow()
     const gate=deferred<Response>(), browsers:string[]=[], signals:AbortSignal[]=[]
     const mock=vi.fn(async(url:RequestInfo|URL,init?:RequestInit)=>{
         if(String(url).endsWith('/status'))return json(status)
         const browser=JSON.parse(String(init?.body)).browser
         browsers.push(browser)
-        if(browser==='none')return json({success:false,code:'AUTH_REQUIRED'},401)
         signals.push(init!.signal!);return gate.promise
     })
     vi.stubGlobal('fetch',mock)
     const controller=new AbortController(), pending=parseWithLocalEngine(source,controller.signal)
-    await vi.waitFor(()=>expect(browsers).toHaveLength(2))
+    await vi.waitFor(()=>expect(browsers).toEqual(['none']))
     controller.abort()
     await expect(pending).rejects.toMatchObject({name:'AbortError'})
     expect(signals[0]!.aborted).toBe(true)
     gate.resolve(json({success:false,code:'AUTH_REQUIRED'},401))
     await new Promise(resolve=>setTimeout(resolve,0))
-    expect(browsers).toHaveLength(2)
+    expect(browsers).toEqual(['none'])
 })
 it.each(['AUTH_REQUIRED','DRM_PROTECTED','ACCESS_DENIED','CONTENT_RESTRICTED'])('optional signal does not bypass explicit %s',async code=>{
     browserWindow()

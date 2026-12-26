@@ -3,6 +3,7 @@ import { API_ENDPOINTS } from '@/lib/config'
 import { isHlsPlaylistUrl } from '@/lib/hls-playback'
 import { isTerminalParseCode } from '@/lib/parse-access-policy'
 import { isSafePublicHttpUrl } from '@/lib/public-url'
+import { classifyPreviewMime, type PreviewEvidence } from '@/lib/preview-diagnostic'
 
 const MAX_RESOLVER_BYTES = 64 * 1024
 const MAX_RESOLVER_WAIT_MS = 30_000
@@ -109,7 +110,8 @@ function resolvedUrl(payload: unknown, resolver: URL, source: URL): URL {
  * endpoint, with the one-byte probe discarded rather than buffered.
  */
 export async function resolveLegacyPlaybackJob(input: string, sourceUrl: string, mediaType: 'video' | 'audio',
-    externalSignal: AbortSignal, origin = window.location.origin): Promise<ResolvedPreview> {
+    externalSignal: AbortSignal, origin = window.location.origin,
+    onResponse?: (evidence: PreviewEvidence) => void): Promise<ResolvedPreview> {
     const url = new URL(input, origin)
     const configured = new URL(API_ENDPOINTS.unified.play, origin)
     const source = new URL(sourceUrl)
@@ -136,6 +138,7 @@ export async function resolveLegacyPlaybackJob(input: string, sourceUrl: string,
             headers: { Range: 'bytes=0-0' },
             signal,
         }), signal)
+        onResponse?.({ httpStatus: response.status, mime: classifyPreviewMime(response.headers.get('content-type')) })
         if (!response.ok || response.redirected) {
             void response.body?.cancel().catch(() => undefined)
             rejectAccess(response.status)

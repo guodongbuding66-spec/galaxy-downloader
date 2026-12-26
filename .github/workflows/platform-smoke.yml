@@ -34,9 +34,6 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install fixture discovery dependency
-        run: python -m pip install --disable-pip-version-check --no-cache-dir yt-dlp
-
       - name: Probe production parser and downloads
         env:
           PLATFORM_SMOKE_API_BASE: https://downloader-api.bhwa233.com

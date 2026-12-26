@@ -11,10 +11,10 @@ import { isTikTokPhotoPlaceholder } from '@/lib/tiktok-photo'
 import { isKuaishouMarketingShell } from '@/lib/document-media-priority'
 import { notifyTodayParseStatsChanged } from '@/lib/parse-stats'
 import { explicitPublicParseLink, publicParseSource } from '@/lib/parse-source'
-import { isTerminalParseCode } from '@/lib/parse-access-policy'
+import { isTerminalParseCode, terminalParseRefusal } from '@/lib/parse-access-policy'
 import type { UnifiedParseResult } from '@/lib/types'
 
-const UNIFIED_PARSE_RELOAD_THRESHOLD = 60
+const UNIFIED_PARSE_PAGE_LIMIT = 60
 
 export type UnifiedParseSuccessResult = UnifiedParseResult & {
     success: true
@@ -23,29 +23,14 @@ export type UnifiedParseSuccessResult = UnifiedParseResult & {
 
 let unifiedParseAttemptCount = 0
 
-export class UnifiedParseReloadError extends Error {
-    constructor() {
-        super('Unified parse threshold reached')
-        this.name = 'UnifiedParseReloadError'
-    }
-}
-
 export function resetUnifiedParseAttemptCountForTests() {
     unifiedParseAttemptCount = 0
 }
 
-function maybeReloadUnifiedParsePage(deferReload = false): boolean {
-    if (typeof window === 'undefined') {
-        return false
-    }
-
-    if (!deferReload && unifiedParseAttemptCount >= UNIFIED_PARSE_RELOAD_THRESHOLD) {
-        window.location.reload()
-        return true
-    }
-
-    unifiedParseAttemptCount += 1
-    return false
+// Keep the per-page limit, but never discard another workbench's unsaved
+// results by navigating the document from within the request layer.
+export function isUnifiedParseRefreshRequired(): boolean {
+    return typeof window !== 'undefined' && unifiedParseAttemptCount >= UNIFIED_PARSE_PAGE_LIMIT
 }
 
 function normalizeSuccessPayload(payload: UnifiedParseResult, sourceUrl: string): UnifiedParseSuccessResult {
@@ -103,10 +88,11 @@ async function requestParseCandidate(endpoint: string, params: URLSearchParams, 
         signal?.throwIfAborted()
     } catch {
         signal?.throwIfAborted()
-        throw new ApiRequestError({
-            status: response.status,
-        })
+        throw new ApiRequestError(terminalParseRefusal(response.status, null) ?? {status:response.status})
     }
+
+    const refusal = terminalParseRefusal(response.status, payload)
+    if (refusal) throw new ApiRequestError({...refusal, requestId:payload?.requestId, details:payload?.details})
 
     if (!response.ok || !payload?.success || !payload.data) {
         throw new ApiRequestError({
@@ -186,11 +172,12 @@ export async function requestUnifiedParse(input: string, signal?: AbortSignal, o
         fallbackMessage: 'Enter one public HTTP(S) link or share text with one public link',
     })
     // Batch collection depends on the current document for resumable rows.
-    // Count its attempts as usual, but defer the legacy reload to a later
-    // ordinary parse instead of destroying an in-progress or resumed batch.
-    if (maybeReloadUnifiedParsePage(options?.deferReload)) {
-        throw new UnifiedParseReloadError()
+    // Count its attempts as before. Ordinary requests at the limit remain
+    // blocked, without invalidating earlier results or in-flight work.
+    if (!options?.deferReload && isUnifiedParseRefreshRequired()) {
+        throw new ApiRequestError({code:'PAGE_PARSE_LIMIT'})
     }
+    if (typeof window !== 'undefined') unifiedParseAttemptCount += 1
 
     // Vimeo currently has an upstream yt-dlp anonymous-auth regression. Try
     // Vimeo's own player/config data first so public videos never touch browser
@@ -222,6 +209,8 @@ export async function requestUnifiedParse(input: string, signal?: AbortSignal, o
     if (typeof window !== 'undefined') {
         const localPayload = await parseWithLocalEngine(videoUrl, signal)
         signal?.throwIfAborted()
+        const refusal = terminalParseRefusal(localPayload?.status, localPayload)
+        if (refusal) throw new ApiRequestError({...refusal, requestId:localPayload?.requestId, details:localPayload?.details})
         if (localPayload?.success && localPayload.data) {
             const normalized = normalizeSuccessPayload(localPayload, videoUrl)
             if (!isEmptyImagePlaceholder(normalized.data) && !isTikTokPhotoPlaceholder(videoUrl, normalized.data)
@@ -229,15 +218,6 @@ export async function requestUnifiedParse(input: string, signal?: AbortSignal, o
                 notifyTodayParseStatsChanged()
                 return normalized
             }
-        }
-        if (localPayload && !localPayload.success && isTerminalParseCode(localPayload.code)) {
-            throw new ApiRequestError({
-                code: localPayload.code,
-                status: localPayload.status,
-                requestId: localPayload.requestId,
-                details: localPayload.details,
-                fallbackMessage: localPayload.error || localPayload.message || getLastLocalEngineBridgeDiagnostic() || undefined,
-            })
         }
         localDiagnostic = getLastLocalEngineBridgeDiagnostic()
     }

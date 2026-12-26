@@ -94,16 +94,25 @@ def evaluate_report(payload: Any, platforms: Iterable[str] | None = None) -> lis
         if not fixture_url.startswith(("http://", "https://")):
             problems.append(f"{platform}: PASS row has no live HTTP(S) fixture")
 
-        # PASS is produced by platform-smoke.py only after expected primary media
-        # probes succeed. Require at least one positive media/resource probe too,
-        # preventing a malformed hand-written report from bypassing the gate.
-        probe_keys = ("video", "audio", "cover", "subtitle")
-        positive_probe = any(
-            isinstance(row.get(key), dict) and row[key].get("ok") is True
-            for key in probe_keys
-        )
-        if not positive_probe:
-            problems.append(f"{platform}: PASS row has no successful real resource probe")
+        # Covers, subtitles and HTTP headers alone cannot validate primary
+        # media. Require recognized media bytes and accepted HTTP status.
+        valid_kinds = {"iso-bmff", "webm", "ogg", "mpeg-ts", "audio", "hls"}
+        def positive_primary(key: str) -> bool:
+            probe = row.get(key)
+            if not isinstance(probe, dict) or probe.get("ok") is not True:
+                return False
+            kind = str(probe.get("kind") or "")
+            while kind.startswith("resolver→"):
+                kind = kind.removeprefix("resolver→")
+            byte_count = probe.get("bytes_read")
+            return (kind in valid_kinds and not (key == "video" and kind == "audio")
+                    and probe.get("status") in (200, 206)
+                    and type(byte_count) is int and byte_count > 0)
+        declared = row.get("fixture_media")
+        if not isinstance(declared, list) or not declared or any(key not in ("video", "audio") for key in declared):
+            problems.append(f"{platform}: PASS row lacks declared fixture media types")
+        elif not all(positive_primary(key) for key in declared):
+            problems.append(f"{platform}: PASS row has no successful real primary media prefix for every declared type")
 
     for critical in sorted(CRITICAL_PLATFORMS):
         if critical not in seen or str(seen[critical].get("status") or "").upper() != "PASS":
@@ -151,7 +160,7 @@ def run_live_gate(
         for problem in problems:
             print(f"- {problem}", file=sys.stderr)
         return 1
-    print(f"33-platform release gate PASSED ({EXPECTED_PLATFORM_COUNT}/{EXPECTED_PLATFORM_COUNT}).")
+    print(f"33-platform media-prefix release gate PASSED ({EXPECTED_PLATFORM_COUNT}/{EXPECTED_PLATFORM_COUNT}).")
     return 0
 
 

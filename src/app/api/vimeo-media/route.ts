@@ -1,3 +1,4 @@
+import {consumeUpstreamRefusal, ParserUpstreamRefusal} from '@/lib/parser-upstream-refusal'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { fetchVimeoControlJson, fetchVimeoControlPage } from '@/lib/vimeo-control'
@@ -53,8 +54,8 @@ type ResolvedMedia = {
   filename: string
 }
 
-function failure(message: string, status: number) {
-  const response = NextResponse.json({ success: false, status, error: message }, { status })
+function failure(message: string, status: number, code?:string) {
+  const response = NextResponse.json({ success: false, status, code, error: message }, { status })
   response.headers.set('Cache-Control', 'no-store')
   response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive')
   return response
@@ -271,6 +272,8 @@ async function proxyTarget(request: NextRequest, id: string, target: URL, embedU
     return failure('Unable to fetch Vimeo media resource', 502)
   }
 
+  const refusal = consumeUpstreamRefusal(upstream)
+  if (refusal) return failure(refusal.message,refusal.status,refusal.code)
   if (!upstream.ok || (!upstream.body && !headOnly)) {
     void upstream.body?.cancel()
     return failure(`Vimeo media resource returned ${upstream.status}`, 502)
@@ -340,6 +343,7 @@ async function handle(request: NextRequest, headOnly: boolean) {
     }
     return response
   } catch (error) {
+    if (error instanceof ParserUpstreamRefusal) return failure(error.message,error.status,error.code)
     return failure(error instanceof Error ? error.message : 'Unable to resolve Vimeo media', 502)
   }
 }

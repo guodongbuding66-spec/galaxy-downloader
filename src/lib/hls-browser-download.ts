@@ -1,4 +1,5 @@
 import { parse as parseHls } from 'hls-parser'
+import { IncompleteMediaError } from './whole-media-response'
 
 export interface VariantCandidate {
     bandwidth: number
@@ -78,15 +79,13 @@ export function buildSequenceIv(sequence: number): Uint8Array {
 }
 
 function toByteRange(value?: { length: number, offset?: number }): ByteRange | undefined {
-    if (!value || !Number.isFinite(value.length) || value.length <= 0) {
-        return undefined
-    }
-
-    const start = Number.isFinite(value.offset) ? Number(value.offset) : 0
-    return {
-        start,
-        end: start + Number(value.length) - 1,
-    }
+    if (!value) return undefined
+    // A malformed explicit interval must not silently become a full-file GET.
+    const start = value.offset ?? 0
+    const end = start + (value.length - 1)
+    if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(value.length) ||
+        value.length <= 0 || !Number.isSafeInteger(end)) throw new IncompleteMediaError()
+    return { start, end }
 }
 
 function normalizeIv(iv?: ArrayBuffer): Uint8Array | undefined {
@@ -117,10 +116,38 @@ export function pickBestVariant(playlistText: string, playlistUrl: string): Vari
     return variants.sort((left, right) => right.bandwidth - left.bandwidth)[0] || null
 }
 
+// hls-parser accepts parseFloat-style prefixes (e.g. "3@8junk") and can
+// turn malformed offsets into zero. Validate the original tokens first.
+function validateDeclaredRanges(raw: string) {
+    const valid = (s: string) => /^\d+(?:@\d+)?$/.test(s)
+    for (const line of raw.split(/\r?\n/)) {
+        const tag = line.trim()
+        if (tag === '#EXT-X-BYTERANGE' ||
+            (tag.startsWith('#EXT-X-BYTERANGE:') && !valid(tag.slice('#EXT-X-BYTERANGE:'.length))))
+            throw new IncompleteMediaError()
+        if (!tag.startsWith('#EXT-X-MAP:')) continue
+        const attrs = tag.slice('#EXT-X-MAP:'.length)
+        let quoted = false, found = false, from = 0
+        // Commas within quoted URI values are data, not attribute separators.
+        for (let i = 0; i <= attrs.length; i++) {
+            if (attrs[i] === '"') quoted = !quoted
+            if (i !== attrs.length && (attrs[i] !== ',' || quoted)) continue
+            const attr = attrs.slice(from,i).trim()
+            from = i+1
+            if (!/^BYTERANGE(?:\s*=|$)/.test(attr)) continue
+            const value = /^BYTERANGE="([^"]*)"$/.exec(attr)
+            if (found || !value || !valid(value[1])) throw new IncompleteMediaError()
+            found = true
+        }
+        if (quoted) throw new IncompleteMediaError()
+    }
+}
+
 export function parseHlsMediaPlaylist(
     playlistText: string,
     playlistUrl: string
 ): ParsedHlsMediaPlaylist {
+    validateDeclaredRanges(playlistText)
     const parsed = parsePlaylist(playlistText)
     if (parsed.isMasterPlaylist) {
         throw new Error('Expected an HLS media playlist but received a master playlist')
@@ -159,11 +186,64 @@ export function parseHlsMediaPlaylist(
     }
 }
 
-export function inferHlsOutputExtension(
-    _mapUrl: string | null,
-    _segments: Array<Pick<HlsSegment, 'url'>>
-): 'mp4' {
-    return 'mp4'
+// HLS fragmented MP4 requires an initialization map. Without a map the
+// raw video compatibility path expects MPEG-TS. URI suffixes on Worker
+// resources are not evidence of a file type; validate received bytes below.
+export type HlsOutputExtension = 'mp4' | 'ts'
+
+export function inferHlsOutputExtension(mapUrl: string | null): HlsOutputExtension {
+    return mapUrl ? 'mp4' : 'ts'
+}
+
+export class HlsContainerError extends Error {
+    constructor() {
+        super('The raw media container did not match the expected HLS output')
+        this.name = 'HlsContainerError'
+    }
+}
+
+/** Validate the top-level ISO BMFF box boundaries without trusting filenames. */
+function mp4Boxes(bytes: Uint8Array): Set<string> | null {
+    const names = new Set<string>()
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let i = 0
+    while (i < bytes.byteLength) {
+        if (bytes.byteLength - i < 8) return null
+        const type = String.fromCharCode(...bytes.subarray(i+4,i+8))
+        let size = view.getUint32(i), header = 8
+        if (size === 1) {
+            if (bytes.byteLength - i < 16) return null
+            size = view.getUint32(i+8)*0x100000000 + view.getUint32(i+12)
+            header = 16
+        } else if (size === 0) {
+            size = bytes.byteLength - i
+        }
+        if (!Number.isSafeInteger(size) || size < header || size > bytes.byteLength-i) return null
+        names.add(type)
+        i += size
+    }
+    return names
+}
+
+/** Container-level validation, not a claim of full codec/frame integrity. */
+export function assertHlsOutputContainer(bytes: Uint8Array, extension: HlsOutputExtension, isMap: boolean): void {
+    if (extension === 'ts') {
+        if (!isMap && bytes.length >= 188 && bytes.length % 188 === 0) {
+            let aligned = true
+            for (let i = 0; i < bytes.length; i += 188) {
+                // Check packet sync and that the adaptation-control field is legal.
+                if (bytes[i] !== 0x47 || (bytes[i+3] & 0x30) === 0) {
+                    aligned = false
+                    break
+                }
+            }
+            if (aligned) return
+        }
+    } else {
+        const names = mp4Boxes(bytes)
+        if (isMap ? names?.has('ftyp') && names.has('moov') : names?.has('moof') && names.has('mdat')) return
+    }
+    throw new HlsContainerError()
 }
 
 export function shouldBlockLargeHlsDownloadWithoutStreamingSave(

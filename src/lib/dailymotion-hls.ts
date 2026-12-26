@@ -16,14 +16,14 @@ export type DailymotionHlsFetchOptions = {
 }
 
 export class DailymotionHlsAccessError extends Error {
-  readonly code: 'AUTH_REQUIRED' | 'ACCESS_DENIED' | 'DRM_PROTECTED'
-  readonly status: 401 | 403
-  constructor(status: 401 | 403, drm = false) {
+  readonly code: 'AUTH_REQUIRED' | 'ACCESS_DENIED' | 'DRM_PROTECTED' | 'RATE_LIMITED' | 'CONTENT_RESTRICTED'
+  readonly status: 401 | 403 | 429 | 451
+  constructor(status: 401 | 403 | 429 | 451, drm = false) {
     super(drm
       ? 'Dailymotion HLS declares protected media; no key or media segment was requested'
       : `Dailymotion denied access to this HLS resource (HTTP ${status})`)
     this.name = 'DailymotionHlsAccessError'
-    this.code = drm ? 'DRM_PROTECTED' : status === 401 ? 'AUTH_REQUIRED' : 'ACCESS_DENIED'
+    this.code = drm ? 'DRM_PROTECTED' : status === 401 ? 'AUTH_REQUIRED' : status === 429 ? 'RATE_LIMITED' : status === 451 ? 'CONTENT_RESTRICTED' : 'ACCESS_DENIED'
     this.status = status
   }
 }
@@ -121,7 +121,7 @@ export async function fetchDailymotionHlsResource(options: DailymotionHlsFetchOp
 }
 
 export function dailymotionHlsAccessError(status: number): DailymotionHlsAccessError | null {
-  return status === 401 || status === 403 ? new DailymotionHlsAccessError(status) : null
+  return status === 401 || status === 403 || status === 429 || status === 451 ? new DailymotionHlsAccessError(status) : null
 }
 
 export function validatedDailymotionUri(base: URL, raw: string): URL {

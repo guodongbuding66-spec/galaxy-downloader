@@ -1,3 +1,5 @@
+import { readHlsRange } from './hls-range-response';
+import { IncompleteMediaError, wholeMediaLength, verifyWholeMediaSize } from './whole-media-response';
 import pRetry from 'p-retry';
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
 
@@ -178,7 +180,8 @@ async function readResponseBytes({
   progressEnd: number;
   onProgress?: (progress: FinalMediaProgress) => void;
 }): Promise<Uint8Array<ArrayBuffer>> {
-  const total = Number(response.headers.get('content-length') || '0');
+  const expected = wholeMediaLength(response);
+  const total = expected || 0;
   const chunks: Uint8Array[] = [];
   let loaded = 0;
 
@@ -209,9 +212,8 @@ async function readResponseBytes({
     loaded = buffer.byteLength;
   }
 
-  if (loaded === 0) {
-    throw new Error('Downloaded media is empty');
-  }
+  signal?.throwIfAborted();
+  verifyWholeMediaSize(loaded, expected);
 
   const bytes = new Uint8Array(loaded);
   let offset = 0;
@@ -274,12 +276,13 @@ async function fetchHlsBytes(url: string, signal?: AbortSignal, byterange?: Byte
     });
     assertMediaAccess(response);
     if (!response.ok) throw new Error(`HLS media request failed (${response.status})`);
+    if (byterange) return readHlsRange(response, byterange);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength === 0) throw new Error('HLS media resource is empty');
     return bytes;
   }, {
     retries: HLS_DOWNLOAD_RETRIES,
-    shouldRetry: ({error}) => !(error instanceof MediaAccessRestrictionError),
+    shouldRetry: ({error}) => !(error instanceof MediaAccessRestrictionError || error instanceof IncompleteMediaError),
     factor: 2,
     minTimeout: 350,
     maxTimeout: 2500,
@@ -539,7 +542,8 @@ export function buildFinalMediaFfmpegArgs({
   audioBitrate?: string;
   output?: string;
 }): string[] {
-  const args: string[] = ['-i', videoInput];
+  // Stream copy otherwise may exit 0 after a demux error and save a short file.
+  const args: string[] = ['-xerror', '-i', videoInput];
   let inputIndex = 1;
   const audioIndex = audioInput ? inputIndex++ : null;
   if (audioInput) args.push('-i', audioInput);

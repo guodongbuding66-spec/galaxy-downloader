@@ -25,13 +25,10 @@ sys.modules[spec.name] = smoke
 spec.loader.exec_module(smoke)
 
 TARGETS = ('youtube', 'weibo', 'vimeo', 'xiaohongshu', 'twitch', 'rumble')
-TWITCH_CLIP = 'https://m.twitch.tv/ninja/clip/SuaveNeighborlySrirachaHeyGirl-1J8kzeLFWxdUBZ4C'
 TIMEOUT = 75
 
 
 def pick_fixture(platform: str, candidates: dict[str, list[Any]]) -> str | None:
-    if platform == 'twitch':
-        return TWITCH_CLIP
     items = candidates.get(platform, [])
     return items[0].url if items else None
 
@@ -107,15 +104,19 @@ def probe_format(fmt: dict[str, Any] | None) -> dict[str, Any] | None:
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             chunk = response.read(65536)
+            if smoke.body_access_refused(chunk):
+                return {'ok': False, 'kind': 'refused', 'status': getattr(response, 'status', 200)}
+            kind = smoke.verified_prefix_kind(chunk, (response.headers.get('content-type') or '').split(';')[0].strip().lower())
             return {
-                'ok': bool(chunk),
+                'ok': kind is not None and getattr(response, 'status', 200) in (200, 206),
+                'kind': kind,
                 'status': getattr(response, 'status', 200),
                 'bytes': len(chunk),
                 'contentType': response.headers.get('content-type'),
                 'host': urllib.request.urlparse(fmt['url']).netloc if False else None,
             }
     except urllib.error.HTTPError as exc:
-        return {'ok': False, 'status': exc.code, 'error': str(exc)}
+        return {'ok': False, 'status': exc.code, 'kind': 'refused' if smoke.body_access_refused(exc.read(4096)) else 'http'}
     except Exception as exc:
         return {'ok': False, 'error': f'{type(exc).__name__}: {exc}'}
 
@@ -136,11 +137,14 @@ def main() -> int:
             print(f'[PARSE_FAIL] {platform}: {error}')
             continue
 
-        video = best_video_format(info)
-        audio = best_audio_format(info)
+        declared = fixture_candidates[platform][0].media
+        video = best_video_format(info) if 'video' in declared else None
+        audio = best_audio_format(info) if 'audio' in declared else None
         video_probe = probe_format(video)
-        audio_probe = probe_format(audio) if audio and audio is not video else video_probe
-        status = 'PASS' if video_probe and video_probe.get('ok') else 'MEDIA_FAIL'
+        audio_probe = probe_format(audio) if audio and audio is not video and (not video_probe or (video_probe.get('kind') != 'refused' and video_probe.get('status') not in smoke.DENIED_STATUSES)) else None
+        probes = [video_probe if 'video' in declared else None, audio_probe if 'audio' in declared else None]
+        expected = len(declared)
+        status = 'PASS' if sum(bool(probe and probe.get('ok')) for probe in probes) == expected else 'MEDIA_FAIL'
         report[platform] = {
             'status': status,
             'url': url,

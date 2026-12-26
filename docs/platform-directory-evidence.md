@@ -51,3 +51,35 @@ entries are omitted. The public website does not have the container backend
 configured by default; these entries are a reference for an appropriately
 connected local or configured engine. Gallery-dl is a separately installed
 optional desktop tool for galleries, not built-in web compatibility.
+
+
+## Live smoke safety and acceptance (R10)
+
+A scheduled check tests only the known CC0 MDN flower video by default.
+Other platform rows without a reviewed fixture are **SKIP / not tested**.
+Do not silently obtain test URLs from a third-party extractor's unit tests;
+those strings do not establish permission to fetch their media. An operator
+may configure a manifest of reviewed non-musical, user-owned, public-domain
+or CC0 test assets via `PLATFORM_SMOKE_FIXTURES_JSON`:
+
+```json
+{
+  "vimeo": {
+    "url": "https://example.invalid/your-authorized-test",
+    "rights": "user-owned",
+    "content": "non-musical",
+    "media": ["video"]
+  }
+}
+```
+
+The example URL is a placeholder, not a live fixture. Use only assets whose
+rights and content were verified by the operator. Bare URL strings from old
+configurations are deliberately ignored; a platform's absence is not a pass.
+Only the declared media types are probed. Explicit access refusal stops
+requests rather than attempting another endpoint. HTTP 200 with HTML,
+an empty body, or an unrecognized media prefix is not a successful test;
+a cover or subtitle alone cannot satisfy the primary media gate. The
+33-platform gate demands an identified primary media prefix for every
+platform, not a complete decode or download. The earlier complete-file
+sample evidence above remains separately scoped.

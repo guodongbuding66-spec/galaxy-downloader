@@ -8,8 +8,10 @@ import pRetry from 'p-retry'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { useDictionary } from '@/i18n/client'
-import type { ByteRange, HlsSegment } from '@/lib/hls-browser-download'
+import type { ByteRange, HlsOutputExtension, HlsSegment } from '@/lib/hls-browser-download'
 import {
+    assertHlsOutputContainer,
+    HlsContainerError,
     buildRangeHeader,
     decryptAes128Cbc,
     importAes128Key,
@@ -19,6 +21,8 @@ import {
     shouldBlockLargeHlsDownloadWithoutStreamingSave,
     sliceHlsSegments,
 } from '@/lib/hls-browser-download'
+import { readHlsRange } from '@/lib/hls-range-response'
+import { IncompleteMediaError } from '@/lib/whole-media-response'
 import { HLS_PLAYLIST_ACCEPT } from '@/lib/hls-playback'
 import { requestUnifiedParse } from '@/lib/unified-parse'
 import { cn, sanitizeFilename } from '@/lib/utils'
@@ -98,7 +102,7 @@ function isRetryableStatus(status: number): boolean {
 }
 
 function shouldRetryDownload(error: unknown): boolean {
-    if (isAbortError(error)) {
+    if (isAbortError(error) || error instanceof IncompleteMediaError) {
         return false
     }
 
@@ -155,6 +159,7 @@ async function fetchWorkerBytes(
         throw new HttpStatusError(response.status, `Worker request failed with HTTP ${response.status}`)
     }
 
+    if (byterange) return readHlsRange(response, byterange)
     return new Uint8Array(await response.arrayBuffer())
 }
 
@@ -269,13 +274,19 @@ async function runWithConcurrency<T>(
 function createStreamingDownloadResponse({
     targets,
     resolution,
+    extension,
+    mimeType,
     signal,
     onChunkDownloaded,
+    onFormatMismatch,
 }: {
     targets: Array<{ url: string; byterange?: ByteRange; keyUrl?: string; iv?: Uint8Array }>
     resolution: PlaylistResolution
+    extension: HlsOutputExtension
+    mimeType: string
     signal: AbortSignal
     onChunkDownloaded: (bytes: number) => void
+    onFormatMismatch: () => void
 }): Response {
     const keyCache = new Map<string, Promise<CryptoKey>>()
     let started = false
@@ -334,6 +345,7 @@ function createStreamingDownloadResponse({
                             outputChunk = await decryptAes128Cbc(bytes, cryptoKey, target.iv)
                         }
 
+                        assertHlsOutputContainer(outputChunk, extension, Boolean(resolution.mapUrl && index === 0))
                         pendingChunks.set(index, outputChunk)
                         onChunkDownloaded(outputChunk.byteLength)
                         flushReadyChunks()
@@ -342,13 +354,16 @@ function createStreamingDownloadResponse({
                     flushReadyChunks()
                     controller.close()
                 } catch (error) {
+                    // Response.blob() may replace a stream's error with a
+                    // generic TypeError. Preserve the observed local cause.
+                    if (error instanceof HlsContainerError) onFormatMismatch()
                     controller.error(error)
                 }
             })()
         },
     })
 
-    return new Response(stream)
+    return new Response(stream, { headers: { 'Content-Type': mimeType } })
 }
 
 function formatSpeed(bytesPerSecond: number): string {
@@ -533,6 +548,7 @@ export function HlsBrowserDownloadPanel({
         setPhase('downloading')
         resetDownloadMetrics()
         setStatus(dict.hlsDownload.downloadingStatus)
+        let formatMismatch = false
 
         try {
             const targets = [
@@ -546,7 +562,7 @@ export function HlsBrowserDownloadPanel({
             ]
             let completedResources = 0
             let downloadedBytes = 0
-            const extension = inferHlsOutputExtension(resolution.mapUrl, resolution.selectedSegments)
+            const extension = inferHlsOutputExtension(resolution.mapUrl)
             const baseTitle = sanitizeFilename(initialTitle || resolution.title || dict.history.unknownTitle)
             const outputName = `${baseTitle || 'hls-browser-download'}-${resolution.selectedSegments.length}-segments.${extension}`
             const mimeType = extension === 'mp4' ? 'video/mp4' : 'video/mp2t'
@@ -557,7 +573,10 @@ export function HlsBrowserDownloadPanel({
             const response = createStreamingDownloadResponse({
                 targets,
                 resolution,
+                extension,
+                mimeType,
                 signal: controller.signal,
+                onFormatMismatch: () => { formatMismatch = true },
                 onChunkDownloaded: (bytes) => {
                     if (!mountedRef.current || taskVersionRef.current !== version || controller.signal.aborted) {
                         return
@@ -587,7 +606,7 @@ export function HlsBrowserDownloadPanel({
                     const averageBytesPerResource = downloadedBytes / completedResources
                     const remainingResources = targets.length - completedResources
 
-                    setProgress(Math.round((completedResources * 100) / targets.length))
+                    setProgress(Math.min(99, Math.round((completedResources * 100) / targets.length)))
                     setSpeedBytesPerSecond(nextSpeed)
                     setEtaSeconds(
                         nextSpeed && averageBytesPerResource > 0
@@ -626,12 +645,12 @@ export function HlsBrowserDownloadPanel({
             cancelActiveTask()
             resetDownloadMetrics()
             setPhase('failed')
-            setStatus(dict.hlsDownload.downloadFailedStatus)
+            setStatus(formatMismatch || error instanceof HlsContainerError ? dict.hlsDownload.formatMismatchStatus : dict.hlsDownload.downloadFailedStatus)
             console.error('Browser HLS download failed:', error)
         } finally {
             finishTask(controller)
         }
-    }, [cancelActiveTask, dict.history.unknownTitle, dict.hlsDownload.downloadCompletedStatus, dict.hlsDownload.downloadFailedStatus, dict.hlsDownload.downloadingStatus, dict.hlsDownload.idleStatus, finishTask, initialTitle, resetDownloadMetrics, resolution, startTask])
+    }, [cancelActiveTask, dict.history.unknownTitle, dict.hlsDownload.downloadCompletedStatus, dict.hlsDownload.downloadFailedStatus, dict.hlsDownload.formatMismatchStatus, dict.hlsDownload.downloadingStatus, dict.hlsDownload.idleStatus, finishTask, initialTitle, resetDownloadMetrics, resolution, startTask])
 
     return (
         <div className="space-y-4">
@@ -675,6 +694,9 @@ export function HlsBrowserDownloadPanel({
                         )}>
                             {status}
                         </p>
+                        {resolution && <p className="mt-1 break-words text-xs text-muted-foreground">
+                            {dict.hlsDownload.rawOutputFormat.replace('{format}', inferHlsOutputExtension(resolution.mapUrl) === 'mp4' ? 'fMP4 (.mp4)' : 'MPEG-TS (.ts)')}
+                        </p>}
                     </div>
                 </div>
 

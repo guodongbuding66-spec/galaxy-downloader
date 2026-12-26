@@ -1,3 +1,4 @@
+import {ParserUpstreamRefusal, stopOnUpstreamRefusal} from '@/lib/parser-upstream-refusal';
 import { NextRequest, NextResponse } from 'next/server';
 
 import { isSafePublicHttpUrl } from '@/lib/public-url';
@@ -79,7 +80,7 @@ function unsupported(sourceUrl: string) {
 }
 
 function upstreamFailure(sourceUrl: string, platform: string, error: unknown) {
-    if (error instanceof DailymotionHlsAccessError) {
+    if (error instanceof DailymotionHlsAccessError || error instanceof ParserUpstreamRefusal) {
         return noStoreJson({
             success: false, code: error.code, status: error.status, error: error.message,
             details: { platform, parser: 'galaxy-local' }, url: sourceUrl,
@@ -180,6 +181,7 @@ function extractBalancedJson(text: string, marker: RegExp): unknown | null {
 
 async function fetchJson<T>(url: string, headers: HeadersInit = JSON_HEADERS): Promise<T> {
     const response = await fetch(url, { headers, redirect: 'follow', cache: 'no-store' });
+    stopOnUpstreamRefusal(response);
     if (!response.ok) throw new Error(`Metadata request failed (${response.status})`);
     return response.json() as Promise<T>;
 }
@@ -214,6 +216,7 @@ async function fetchVimeoConfig(id: string): Promise<{ config: VimeoConfig; oemb
         cache: 'no-store',
     });
 
+    stopOnUpstreamRefusal(page);
     if (page.ok) {
         const html = await page.text();
         for (const marker of [/\bplayerConfig\s*=\s*/i, /\bvimeo\.config\s*=\s*/i, /\bconfig\s*=\s*/i]) {

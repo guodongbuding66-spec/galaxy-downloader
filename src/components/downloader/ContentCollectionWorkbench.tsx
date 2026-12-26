@@ -5,7 +5,7 @@ import { collectionLabels } from '@/lib/collection-labels'
 import { CollectionSnapshotCompare } from './CollectionSnapshotCompare'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { requestUnifiedParse, UnifiedParseReloadError } from '@/lib/unified-parse'
+import { requestUnifiedParse } from '@/lib/unified-parse'
 import { CollectionInputError, collectionCsv, collectionText, imageSources, parseCollectionLinks, type CollectionRow } from '@/lib/content-collection'
 
 function save(blob: Blob, name: string) {
@@ -84,8 +84,8 @@ export function ContentCollectionWorkbench() {
           if(signal.aborted||active.current!==task)break
           row={url,data:result.data}
         } catch(error) {
-          // A cancellation/reload is not a parser failure nor a successful row.
-          if(signal.aborted||active.current!==task||error instanceof UnifiedParseReloadError)break
+          // A cancellation is not a parser failure nor a successful row.
+          if(signal.aborted||active.current!==task)break
           row={url,error:error instanceof Error?error.message:String(error)}
         }
         if(signal.aborted||active.current!==task)break
