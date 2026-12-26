@@ -92,11 +92,9 @@ jobs:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           ALL_PROXY: http://127.0.0.1:9
-          http_proxy: http://127.0.0.1:9
-          https_proxy: http://127.0.0.1:9
           NO_PROXY: 127.0.0.1,localhost
-          no_proxy: 127.0.0.1,localhost
         run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
           mkdir -p "$GALAXY_HOME"
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-interaction.py --screens "${{ runner.temp }}/galaxy-native-screens"
       - name: Upload native interaction screenshot evidence
