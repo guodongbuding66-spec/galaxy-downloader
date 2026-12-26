@@ -10,6 +10,9 @@
     sortKey: 'createdAt',
     sortDirection: 'desc',
     refreshTimer: 0,
+    refreshGeneration: 0,
+    appliedRefreshGeneration: 0,
+    authGeneration: 0,
     eventController: null,
     mediaSummary: null,
     mediaItems: [],
@@ -45,11 +48,16 @@
     return headers
   }
 
-  async function api(path, options = {}) {
+  async function api(path, options = {}, isCurrent = () => true) {
+    const authGeneration = state.authGeneration
     const response = await fetch(path, { ...options, headers: requestHeaders(options.headers || {}), cache: 'no-store' })
     if (response.status === 401) {
-      showCredentials(true)
-      setConnection(false, 'Authentication required')
+      // An obsolete request must not reopen the credential panel or change
+      // the connection indicator after the user connected successfully.
+      if (authGeneration === state.authGeneration && isCurrent()) {
+        showCredentials(true)
+        setConnection(false, 'Authentication required')
+      }
       throw new Error('Headless API requires a valid Bearer token')
     }
     const payload = await response.json().catch(() => ({}))
@@ -244,21 +252,55 @@
   }
 
   async function refreshCore({ quiet = false } = {}) {
+    // Manual refresh, SSE and post-action refresh may overlap. Only the
+    // newest request in the same credential context may change the UI.
+    const generation = ++state.refreshGeneration
+    const authGeneration = state.authGeneration
+    const current = () => generation === state.refreshGeneration && authGeneration === state.authGeneration
     if (!quiet) $('refreshButton').disabled = true
     try {
-      const [status, jobs] = await Promise.all([api('/v1/status'), api('/v1/jobs')])
+      const [status, jobs] = await Promise.all([api('/v1/status', {}, current), api('/v1/jobs', {}, current)])
+      if (!current()) return
       state.status = status
       state.jobs = Array.isArray(jobs.jobs) ? jobs.jobs : []
+      state.appliedRefreshGeneration = generation
       renderCore()
       setConnection(true, 'Connected')
       showError('')
       if (!$('credentialsPanel').classList.contains('is-hidden') && state.token) showCredentials(false)
     } catch (error) {
+      if (!current()) return
+      // Preserve last acknowledged job states; current engine connectivity
+      // is no longer confirmed. A failed GET must not roll back a POST.
+      state.status = null
+      renderMetrics()
       showError(error instanceof Error ? error.message : 'Unable to load Headless API')
       if (!String(error).includes('Bearer token')) setConnection(false, 'Disconnected')
     } finally {
-      $('refreshButton').disabled = false
+      if (current()) $('refreshButton').disabled = false
     }
+  }
+
+  function acknowledgeJobAction(id, payload, requestGeneration) {
+    // The engine returns its job snapshot with each successful POST. Reflect
+    // it immediately, invalidate earlier GETs, and then reconcile. Missing or
+    // mismatched snapshots fail closed: no unconfirmed job action is offered.
+    ++state.refreshGeneration
+    $('refreshButton').disabled = false
+    const snapshot = payload?.job
+    state.jobs = state.jobs.map(job => {
+      if(job.id!==id)return job
+      const unknown = () => ({ ...job, state:'unknown', detail:'状态待同步', progress:null })
+      if(!snapshot || snapshot.id!==id || typeof snapshot.state!=='string' || !Object.hasOwn(stateLabels, snapshot.state))return unknown()
+      // A GET started after this POST may have seen a newer worker state,
+      // or may have preceded the server's write. Seconds-only timestamps
+      // cannot resolve that ordering. Fail closed on conflicting snapshots
+      // until the post-action reconciliation completes.
+      if(state.appliedRefreshGeneration>requestGeneration &&
+         ['state','detail','progress','attempt','fileName','updatedAt'].some(key=>job[key]!==snapshot[key]))return unknown()
+      return snapshot
+    })
+    renderCore()
   }
 
   function renderLibrarySummary() {
@@ -467,19 +509,44 @@
   async function runJobAction(id, action) {
     const job=state.jobs.find(item=>item.id===id)
     if(!job||!allowedActions(job).includes(action)||state.pendingJobs.has(id)||state.batchPending)return
+    const authGeneration = state.authGeneration
     state.pendingJobs.add(id);renderDownloads()
-    try {await api(`/v1/jobs/${encodeURIComponent(id)}/${action}`, { method:'POST' });await refreshCore({quiet:true})}
-    catch(error){showError(error instanceof Error?error.message:'操作失败')}
-    finally{state.pendingJobs.delete(id);renderDownloads()}
+    try {
+      const requestGeneration = state.refreshGeneration
+      const result=await api(`/v1/jobs/${encodeURIComponent(id)}/${action}`, { method:'POST' })
+      if(authGeneration!==state.authGeneration)return
+      acknowledgeJobAction(id,result,requestGeneration)
+      await refreshCore({quiet:true})
+    } catch(error) {
+      if(authGeneration===state.authGeneration)showError(error instanceof Error?error.message:'操作失败')
+    } finally {
+      if(authGeneration===state.authGeneration){state.pendingJobs.delete(id);renderDownloads()}
+    }
   }
 
   async function batchJobAction(action,predicate) {
     if(state.batchPending)return
     const jobs=state.jobs.filter(job=>predicate(job)&&!state.pendingJobs.has(job.id))
     if(!jobs.length)return
+    const authGeneration = state.authGeneration
     state.batchPending=true;renderDownloads();let message=''
-    try {for(const job of jobs){try{await api(`/v1/jobs/${encodeURIComponent(job.id)}/${action}`,{method:'POST'})}catch(error){message=error instanceof Error?error.message:'批量操作失败';break}}await refreshCore({quiet:true});if(message)showError(message)}
-    finally {state.batchPending=false;renderDownloads()}
+    try {
+      for(const job of jobs){
+        // Never send subsequent batch requests under changed credentials.
+        if(authGeneration!==state.authGeneration)return
+        try{
+          const requestGeneration = state.refreshGeneration
+          const result=await api(`/v1/jobs/${encodeURIComponent(job.id)}/${action}`,{method:'POST'})
+          if(authGeneration!==state.authGeneration)return
+          acknowledgeJobAction(job.id,result,requestGeneration)
+        }catch(error){message=error instanceof Error?error.message:'批量操作失败';break}
+      }
+      if(authGeneration!==state.authGeneration)return
+      await refreshCore({quiet:true})
+      if(message&&authGeneration===state.authGeneration)showError(message)
+    } finally {
+      if(authGeneration===state.authGeneration){state.batchPending=false;renderDownloads()}
+    }
   }
 
   function switchView(view) {
@@ -504,6 +571,7 @@
     state.eventController = controller
     try {
       const response = await fetch('/v1/events', { headers: requestHeaders(), cache: 'no-store', signal: controller.signal })
+      if (controller.signal.aborted || state.eventController !== controller) return
       if (response.status === 401) { showCredentials(true); return }
       if (!response.ok || !response.body) throw new Error(`Events unavailable (${response.status})`)
       const reader = response.body.getReader()
@@ -557,9 +625,25 @@
   $('refreshButton').addEventListener('click', refreshCurrent)
   $('retryButton').addEventListener('click', refreshCurrent)
   $('credentialsButton').addEventListener('click', () => showCredentials())
+  function changeCredentialContext(token) {
+    ++state.authGeneration
+    ++state.refreshGeneration
+    state.token = token
+    // Previous requests may settle later, but they must not keep the new
+    // credential context's queue locked or display its old snapshots.
+    state.pendingJobs.clear()
+    state.batchPending = false
+    state.status = null
+    state.jobs = []
+    state.selectedDownloadId = ''
+    $('refreshButton').disabled = false
+    renderCore()
+    setConnection(false, '正在连接')
+  }
+
   $('credentialsForm').addEventListener('submit', (event) => {
     event.preventDefault()
-    state.token = $('tokenInput').value.trim()
+    changeCredentialContext($('tokenInput').value.trim())
     if (state.token) sessionStorage.setItem('galaxy.headless.token', state.token)
     else sessionStorage.removeItem('galaxy.headless.token')
     showCredentials(false)
@@ -567,7 +651,7 @@
     connectEvents()
   })
   $('clearTokenButton').addEventListener('click', () => {
-    state.token = ''
+    changeCredentialContext('')
     sessionStorage.removeItem('galaxy.headless.token')
     $('tokenInput').value = ''
     refreshCurrent()

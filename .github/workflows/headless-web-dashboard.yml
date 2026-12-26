@@ -9,6 +9,7 @@ on:
       - 'local-engine/test_workbench_v18_contract.py'
       - 'local-engine/test_workbench_v18_browser.py'
       - 'local-engine/test_workbench_r22_browser.py'
+      - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_headless_gallery_dl_dashboard.py'
       - 'local-engine/test_headless_gallery_dl_rate_ui.py'
       - 'local-engine/test_headless_gallery_dl_output_directory_ui.py'
@@ -27,6 +28,7 @@ on:
       - 'local-engine/test_workbench_v18_contract.py'
       - 'local-engine/test_workbench_v18_browser.py'
       - 'local-engine/test_workbench_r22_browser.py'
+      - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_headless_gallery_dl_dashboard.py'
       - 'local-engine/test_headless_gallery_dl_rate_ui.py'
       - 'local-engine/test_headless_gallery_dl_output_directory_ui.py'
@@ -89,7 +91,8 @@ jobs:
           python local-engine/test_headless_learning_progress_ui.py
 
   browser-layout:
-    runs-on: ubuntu-latest
+    # Playwright 1.51 supports Ubuntu 24.04, not the new ubuntu-latest 26.04 image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -100,6 +103,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: python local-engine/test_workbench_v18_browser.py
       - run: python local-engine/test_workbench_r22_browser.py
+      - run: python local-engine/test_workbench_r22_refresh_browser.py
       - name: Upload dashboard screenshots
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
