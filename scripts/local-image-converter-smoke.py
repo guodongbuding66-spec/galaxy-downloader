@@ -594,7 +594,13 @@ async def run(origin, chromium):
                     assert (w,h)==(9,5) and rows[4][8]==(255,255,255)
                     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 await page.get_by_role("combobox").select_option("image/png")
-                await expect(page.get_by_role("combobox").locator("option")).to_have_count(4)
+                assert await page.get_by_role("combobox").locator("option").evaluate_all(
+                    "options => options.map(option => option.value)"
+                ) == ["image/png", "image/jpeg", "image/webp", "image/bmp", "image/tiff"]
+                await page.get_by_role("combobox").select_option("image/tiff")
+                await expect(page.locator('input[name="image-tiff-samples"]')).to_have_count(2)
+                await expect(page.locator('input[name="image-tiff-samples"][value="4"]')).to_be_checked()
+                await page.get_by_role("combobox").select_option("image/png")
                 await expect(page.locator("input[type=file]")).to_have_attribute("accept",re.compile(r"\.gif"))
                 gif_note={"en":"GIF input supports one full-canvas still frame","zh":"GIF 输入支持带调色板",
                     "zh-tw":"GIF 輸入支援帶調色盤","ja":"GIF 入力は色テーブル付き","es":"La entrada GIF admite un único fotograma","ru":"Входной GIF: один статичный кадр"}
@@ -609,7 +615,7 @@ async def run(origin, chromium):
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             assert not errors, errors
             assert not [r for r in requests if r[0]!="GET"],requests
-            print(json.dumps({"batch":"20 supported input/output combinations (4 outputs, GIF as input only), actual bytes and pixels checked","bmp":"24-bit BI_RGB/40-byte header, both row directions, strict padding/offsets and white background, cancel/retry","save":"48 desktop + 8 narrow-screen actual downloads; byte verified","gif":"single full-canvas GIF87a/89a still, validated LZW and palettes, interlace/transparent, 10 invalid inputs rejected, cancel/retry","invalid":"isolated per file","cancelRetry":True,"resize":"portrait/landscape/EXIF orientation, nearest-pixel, no upscale, limits","quality_bytes_1_vs_100":quality_bytes,"native_save_pacing":{"rapidDuplicatePrevented":True,"keyboard":True,"minimum_desktop_interval_ms":shortest},"discovery":"real desktop and mobile menus","locales":6,"pageErrors":errors,"uploads":0},ensure_ascii=False))
+            print(json.dumps({"batch":"20 legacy input/output combinations (PNG/JPEG/WebP/BMP, GIF input), fifth TIFF format and controls verified in all six locales; full TIFF pixel acceptance in dedicated smoke, actual bytes and pixels checked","bmp":"24-bit BI_RGB/40-byte header, both row directions, strict padding/offsets and white background, cancel/retry","save":"48 desktop + 8 narrow-screen actual downloads; byte verified","gif":"single full-canvas GIF87a/89a still, validated LZW and palettes, interlace/transparent, 10 invalid inputs rejected, cancel/retry","invalid":"isolated per file","cancelRetry":True,"resize":"portrait/landscape/EXIF orientation, nearest-pixel, no upscale, limits","quality_bytes_1_vs_100":quality_bytes,"native_save_pacing":{"rapidDuplicatePrevented":True,"keyboard":True,"minimum_desktop_interval_ms":shortest},"discovery":"real desktop and mobile menus","locales":6,"pageErrors":errors,"uploads":0},ensure_ascii=False))
         finally:
             await ctx.close()
             await browser.close()
