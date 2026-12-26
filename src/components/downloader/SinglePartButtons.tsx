@@ -116,7 +116,7 @@ export function SinglePartButtons({
                             label={dict.result.playVideo}
                             icon={MonitorPlay}
                             variant="secondary"
-                            className="h-8 w-full min-w-0"
+                            className="h-auto min-h-11 w-full min-w-0 whitespace-normal text-[13px] sm:min-h-10 [&>span]:text-clip [&>span]:whitespace-normal [&>span]:break-words"
                             onClick={() => onRequestPreview({
                                 mediaType: 'video',
                                 sourceUrl: previewSourceUrl,
@@ -132,7 +132,7 @@ export function SinglePartButtons({
                             label={dict.result.playAudio}
                             icon={Headphones}
                             variant="secondary"
-                            className="h-8 w-full min-w-0"
+                            className="h-auto min-h-11 w-full min-w-0 whitespace-normal text-[13px] sm:min-h-10 [&>span]:text-clip [&>span]:whitespace-normal [&>span]:break-words"
                             onClick={() => onRequestPreview({
                                 mediaType: 'audio',
                                 sourceUrl: previewSourceUrl,
@@ -151,7 +151,7 @@ export function SinglePartButtons({
                     label={dict.result.browserDownloadVideo}
                     icon={Download}
                     variant="outline"
-                    className="h-8 w-full min-w-0"
+                    className="h-auto min-h-11 w-full min-w-0 whitespace-normal text-[13px] sm:min-h-10 [&>span]:text-clip [&>span]:whitespace-normal [&>span]:break-words"
                     onClick={openBrowserHlsDownload}
                 />
             )}
@@ -161,7 +161,7 @@ export function SinglePartButtons({
                     label={audioAction === 'extract-audio' ? dict.extractAudio.button : dict.result.downloadAudio}
                     icon={AudioDownloadIcon}
                     variant="default"
-                    className="h-8 w-full min-w-0"
+                    className="h-auto min-h-11 w-full min-w-0 whitespace-normal text-[13px] sm:min-h-10 [&>span]:text-clip [&>span]:whitespace-normal [&>span]:break-words"
                     onClick={handleStandaloneAudioAction}
                 />
             )}
@@ -173,7 +173,7 @@ export function SinglePartButtons({
                     label={dict.result.downloadVideo}
                     icon={VideoDownloadIcon}
                     variant="default"
-                    className="h-8 w-full min-w-0"
+                    className="h-auto min-h-11 w-full min-w-0 whitespace-normal text-[13px] sm:min-h-10 [&>span]:text-clip [&>span]:whitespace-normal [&>span]:break-words"
                     onClick={() => downloadDirect(rawVideoDownloadUrl)}
                 />
             )}

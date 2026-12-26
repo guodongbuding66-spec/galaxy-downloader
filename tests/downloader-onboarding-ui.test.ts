@@ -22,7 +22,7 @@ describe('downloader Local Engine onboarding UI', () => {
     const downloader = source('src/app/[locale]/unified-downloader.tsx')
     expect(downloader).toContain("clearInput: '清空链接'")
     expect(downloader).toContain('{workbenchCopy.clearInput}')
-    expect(downloader).toContain("variant=\"outline\"")
+    expect(downloader).toMatch(/variant="ghost"\s+data-link-clear/)
   })
 
   it('keeps the four-step guide and explicit optional Local Engine installation links', () => {

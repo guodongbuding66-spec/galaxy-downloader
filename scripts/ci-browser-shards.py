@@ -25,17 +25,18 @@ ORIGINAL_REQUIRED=(
     "collection-offline-reader", "collection-integrity", "collection-cancel",
     "collection-archive-denial", "collection-zip-packing", "collection-snapshot",
 )
-ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption","advanced-controls","local-engine-presentation","back-to-top")
+ADDITIONAL_REQUIRED=("audio-completeness","audio-dialog-state","local-engine-terminal-status","toast-interruption","advanced-controls","local-engine-presentation","back-to-top","downloader-visual-system","navigation-motion")
 EVIDENCE_VERIFIERS={"audio-completeness":"audio_completeness_evidence", "audio-dialog-state":"audio_dialog_state_evidence",
                     "local-engine-terminal-status":"local_engine_terminal_evidence",
                     "toast-interruption":"toast_interruption_evidence", "advanced-controls":"advanced_controls_evidence",
-                    "local-engine-presentation":"local_engine_presentation_evidence", "back-to-top":"back_to_top_evidence"}
+                    "local-engine-presentation":"local_engine_presentation_evidence", "back-to-top":"back_to_top_evidence",
+                    "downloader-visual-system":"downloader_visual_system_evidence", "navigation-motion":"navigation_motion_evidence"}
 REQUIRED=ORIGINAL_REQUIRED+ADDITIONAL_REQUIRED
 SHARDS={
     "navigation": ("navigation-accessibility","locale-navigation","platform-grid-layout",
-                   "web-hydration","history-cross-tab","platform-directory","toast-interruption","back-to-top"),
+                   "web-hydration","history-cross-tab","platform-directory","toast-interruption","back-to-top","navigation-motion"),
     "media": ("browser-finished-file","browser-douyin-export",
-              "public-photo-catalog","image-relay-denial","direct-raster"),
+              "public-photo-catalog","image-relay-denial","direct-raster","downloader-visual-system"),
     "image-conversion": ("local-image-converter","local-image-layout","local-image-size-target","advanced-controls"),
     # Video preview takes ~96 seconds on the measured cloud host. Running
     # it in the lighter queue shard balances the two independent runners.
@@ -54,7 +55,7 @@ def validate_plan(shards=SHARDS):
     require(all(isinstance(group,tuple) and group for group in shards.values()), "Empty or malformed shard")
     members=[item for group in shards.values() for item in group]
     require(len(ORIGINAL_REQUIRED)==24 and len(set(ORIGINAL_REQUIRED))==24, "Original browser test inventory changed")
-    require(len(REQUIRED)==31 and len(set(REQUIRED))==31, "Original or added browser test inventory changed")
+    require(len(REQUIRED)==33 and len(set(REQUIRED))==33, "Original or added browser test inventory changed")
     require(Counter(members)==Counter(REQUIRED),"Browser CI plan contains missing, duplicate or unexpected tests")
 
 def git(repo,*args):

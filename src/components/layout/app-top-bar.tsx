@@ -59,12 +59,13 @@ export function AppTopBar({
 
     return (
         <header
+            data-app-top-bar
             className="sticky top-0 z-40 border-b bg-background/96 supports-[backdrop-filter]:backdrop-blur-sm"
             style={{ paddingTop: 'env(safe-area-inset-top)' }}
         >
             <a
                 href="#main-content"
-                className="sr-only fixed left-3 top-3 z-[60] rounded-md border bg-background px-2.5 py-1.5 text-xs font-medium focus:not-sr-only"
+                className="pointer-events-none fixed start-3 top-[calc(.75rem+env(safe-area-inset-top))] z-[60] inline-flex min-h-11 max-w-[calc(100%-1.5rem)] -translate-y-[200%] items-center rounded-md border bg-background px-3 py-2 text-[13px] font-medium opacity-0 focus:pointer-events-auto focus:translate-y-0 focus:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
                 {navCopy.skip}
             </a>

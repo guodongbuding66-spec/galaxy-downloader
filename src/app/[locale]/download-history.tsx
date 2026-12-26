@@ -152,7 +152,8 @@ export function DownloadHistory({
                 <CollapsibleTrigger asChild>
                     <button
                         type="button"
-                        className="flex min-h-10 w-full items-center gap-2 px-1 py-2 text-left outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        data-recent-parse-trigger
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-1 py-2 text-left outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                     >
                         <History className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="min-w-0 flex-1 text-sm font-medium">{copy.title}</span>

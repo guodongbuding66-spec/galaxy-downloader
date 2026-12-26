@@ -8,6 +8,7 @@ import type { AudioExtractTask } from '@/components/audio-tool/types';
 import type { MediaPreviewRequest } from '@/components/downloader/media-preview';
 import type { UnifiedParseResult } from '@/lib/types';
 import { ResultCard } from '@/components/downloader/ResultCard';
+import { useDictionary } from '@/i18n/client';
 import type { RecentParseRecord } from './download-history';
 
 const DownloadHistory = dynamic(
@@ -54,6 +55,7 @@ export function UnifiedDownloaderLowerSections({
     // shape stable for compatibility, but never treat them as proof that a file
     // was downloaded; Local Engine download archive owns that responsibility.
     const hasRecentParses = downloadHistory.length > 0;
+    const dict = useDictionary();
 
     return (
         <div className="space-y-3">
@@ -73,7 +75,7 @@ export function UnifiedDownloaderLowerSections({
 
             {batchWorkbench}
 
-            <section ref={historyRef} className="scroll-mt-20">
+            <section ref={historyRef} tabIndex={-1} aria-label={dict.history.title} className="scroll-mt-20 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 {hasRecentParses ? (
                     <DownloadHistory
                         downloadHistory={downloadHistory}
