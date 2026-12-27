@@ -14,6 +14,7 @@ on:
       - 'local-engine/desktop_appearance.py'
       - 'scripts/test-native-reader-workspace-layout.py'
       - 'scripts/test-native-reader-cross-context.py'
+      - 'scripts/test-native-pdf-reader-visual.py'
       - 'scripts/test-local-desktop-pdf-reader.py'
       - 'scripts/test-local-desktop-epub-reader.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
@@ -33,6 +34,7 @@ on:
       - 'local-engine/desktop_appearance.py'
       - 'scripts/test-native-reader-workspace-layout.py'
       - 'scripts/test-native-reader-cross-context.py'
+      - 'scripts/test-native-pdf-reader-visual.py'
       - 'scripts/test-local-desktop-pdf-reader.py'
       - 'scripts/test-local-desktop-epub-reader.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
@@ -98,6 +100,28 @@ jobs:
           set -euo pipefail
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-reader-cross-context.py --geometry 1120x760 --tk-scale 1.333 --appearance light --screens "${{ runner.temp }}/reader-workspace/context"
+      - name: Real PDF physical-screen toolbar, sidebar, paging, zoom and focus
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18240
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            profiles=("800x600 light" "800x600 dark" "1024x768 dark" "1440x960 dark")
+          else
+            profiles=("800x600 light" "1440x960 light")
+          fi
+          for profile in "${profiles[@]}"; do
+            read -r screen theme <<< "$profile"
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s "-screen 0 ${screen}x24" python scripts/test-native-pdf-reader-visual.py --appearance "$theme" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/reader-workspace/pdf-$screen-$theme"
+            port=$((port+1))
+          done
       - name: Upload actual UI screenshots and reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

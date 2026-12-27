@@ -207,8 +207,13 @@ def show_pdf_reader(
 
     window = tk.Toplevel(parent) if parent is not None else tk.Toplevel()
     window.title(f"PDF 阅读器 · {str(book.get('title') or 'Untitled')}")
-    window.geometry("1280x840")
-    window.minsize(900, 620)
+    screen_width = int(window.winfo_screenwidth())
+    screen_height = int(window.winfo_screenheight())
+    available_width = max(1, screen_width - 20)
+    available_height = max(1, screen_height - 48)
+    window.geometry(f"{min(1280, available_width)}x{min(840, available_height)}")
+    window.minsize(min(900, available_width), min(620, available_height))
+    window.maxsize(screen_width, screen_height)
 
     state: dict[str, Any] = {
         "closing": False,
@@ -241,107 +246,319 @@ def show_pdf_reader(
     status_var = tk.StringVar(value="正在读取 PDF…")
     search_var = tk.StringVar(value="")
 
-    outer = ttk.Frame(window, padding=10)
+    # Scope the styles to the PDF reader. The original document image,
+    # rendering and reader settings remain independent of the chrome theme.
+    import tkinter.font as tkfont
+    import desktop_ui as ui
+    from desktop_design_tokens import COLOR, LAYOUT, font
+
+    style = ttk.Style(window)
+    reader_font = font("body_sm")
+    reading_metrics = tkfont.Font(master=window, font=reader_font)
+    vertical_padding = max(6, (44 - reading_metrics.metrics("linespace") - 4 + 1) // 2)
+    window.configure(bg=ui.BG)
+    frame_style = "Galaxy.Pdf.TFrame"
+    label_style = "Galaxy.Pdf.TLabel"
+    button_style = "Galaxy.Pdf.TButton"
+    entry_style = "Galaxy.Pdf.TEntry"
+    check_style = "Galaxy.Pdf.TCheckbutton"
+    notebook_style = "Galaxy.Pdf.TNotebook"
+    style.configure(frame_style, background=ui.PANEL)
+    style.configure(label_style, background=ui.PANEL, foreground=ui.TEXT, font=reader_font)
+    style.configure(button_style, background=ui.PANEL_3, foreground=ui.TEXT,
+                    bordercolor=ui.BORDER, lightcolor=ui.PANEL_3, darkcolor=ui.PANEL_3,
+                    focuscolor=ui.FOCUS, font=reader_font, padding=(9, vertical_padding))
+    style.map(button_style, background=[("pressed", ui.PANEL_2), ("active", COLOR["secondary_hover"]),
+                                         ("disabled", COLOR["button_disabled"])],
+              foreground=[("disabled", ui.SUBTLE)], bordercolor=[("focus", ui.FOCUS)])
+    style.configure(entry_style, background=ui.PANEL, fieldbackground=ui.PANEL_3, foreground=ui.TEXT,
+                    insertcolor=ui.TEXT, bordercolor=ui.BORDER, lightcolor=ui.PANEL_3,
+                    darkcolor=ui.PANEL_3, selectbackground=COLOR["selection_fill"],
+                    selectforeground=COLOR["selection_text"], font=reader_font, padding=(8, vertical_padding))
+    style.map(entry_style, bordercolor=[("focus", ui.FOCUS)])
+    style.configure(check_style, background=ui.PANEL, foreground=ui.TEXT, indicatorcolor=ui.PANEL_3,
+                    font=reader_font, focuscolor=ui.FOCUS, padding=(5, vertical_padding))
+    style.map(check_style, background=[("active", ui.PANEL_2)], foreground=[("disabled", ui.SUBTLE)],
+              indicatorcolor=[("selected", ui.ACCENT)])
+    style.configure(notebook_style, background=ui.PANEL, bordercolor=ui.BORDER)
+    style.configure(notebook_style + ".Tab", background=ui.PANEL_2, foreground=ui.MUTED,
+                    font=reader_font, padding=(7, vertical_padding), bordercolor=ui.BORDER)
+    style.map(notebook_style + ".Tab",
+              background=[("selected", ui.PANEL_3), ("active", ui.PANEL_2)],
+              foreground=[("selected", ui.TEXT)], bordercolor=[("focus", ui.FOCUS)])
+    for orientation in ("Vertical", "Horizontal"):
+        scroll_style = f"Galaxy.Pdf.{orientation}.TScrollbar"
+        style.configure(scroll_style, background=COLOR["scroll_thumb"], troughcolor=ui.PANEL,
+                        bordercolor=ui.PANEL, arrowcolor=ui.MUTED, width=14, arrowsize=14,
+                        darkcolor=COLOR["scroll_thumb"], lightcolor=COLOR["scroll_thumb"])
+        style.map(scroll_style, background=[("pressed", COLOR["scroll_thumb_hover"]), ("active", COLOR["scroll_thumb_hover"])])
+
+    def frame(master, **kwargs):
+        return ttk.Frame(master, style=frame_style, **kwargs)
+
+    def label(master, **kwargs):
+        return ttk.Label(master, style=label_style, **kwargs)
+
+    def button(master, text, **kwargs):
+        # width=0 uses the actual label width instead of the platform's
+        # nine-character default button width.
+        return ttk.Button(master, text=text, width=0, style=button_style, **kwargs)
+
+    outer = frame(window, padding=10)
     outer.grid(row=0, column=0, sticky="nsew")
     window.rowconfigure(0, weight=1)
     window.columnconfigure(0, weight=1)
     outer.rowconfigure(1, weight=1)
     outer.columnconfigure(0, weight=1)
 
-    header = ttk.Frame(outer)
+    header = frame(outer)
     header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-    header.columnconfigure(8, weight=1)
+    previous_button = button(header, "上一页")
+    next_button = button(header, "下一页")
+    page_label = label(header, text="页")
+    page_entry = ttk.Entry(header, textvariable=page_var, width=6, style=entry_style)
+    page_count_label = label(header, textvariable=page_count_var)
+    zoom_out_button = button(header, "−")
+    zoom_label = label(header, textvariable=zoom_var, anchor="center")
+    zoom_in_button = button(header, "+")
+    fit_button = button(header, "适合页面")
+    bookmark_button = button(header, "添加书签")
+    highlight_button = button(header, "高亮选区")
+    note_button = button(header, "选区笔记")
+    focus_check = ttk.Checkbutton(header, text="Focus", variable=focus_var, style=check_style)
+    sidebar_button = button(header, "显示侧栏")
 
-    previous_button = ttk.Button(header, text="上一页", width=8)
-    previous_button.grid(row=0, column=0, padx=(0, 5), ipady=6)
-    next_button = ttk.Button(header, text="下一页", width=8)
-    next_button.grid(row=0, column=1, padx=(0, 10), ipady=6)
-    ttk.Label(header, text="页").grid(row=0, column=2, padx=(0, 4))
-    page_entry = ttk.Entry(header, textvariable=page_var, width=6)
-    page_entry.grid(row=0, column=3, ipady=6)
-    ttk.Label(header, textvariable=page_count_var).grid(row=0, column=4, padx=(4, 12))
-    zoom_out_button = ttk.Button(header, text="−", width=3)
-    zoom_out_button.grid(row=0, column=5, padx=(0, 3), ipady=6)
-    ttk.Label(header, textvariable=zoom_var, width=7, anchor="center").grid(row=0, column=6)
-    zoom_in_button = ttk.Button(header, text="+", width=3)
-    zoom_in_button.grid(row=0, column=7, padx=(3, 10), ipady=6)
-    fit_button = ttk.Button(header, text="适合页面")
-    fit_button.grid(row=0, column=8, sticky="w", ipady=6)
+    toolbar_groups = (
+        (previous_button, next_button, page_label, page_entry, page_count_label),
+        (zoom_out_button, zoom_label, zoom_in_button, fit_button),
+        (bookmark_button, highlight_button, note_button),
+        (focus_check, sidebar_button),
+    )
+    toolbar_signature = None
+    toolbar_pending = None
 
-    bookmark_button = ttk.Button(header, text="添加书签")
-    bookmark_button.grid(row=0, column=9, padx=(8, 4), ipady=6)
-    highlight_button = ttk.Button(header, text="高亮选区")
-    highlight_button.grid(row=0, column=10, padx=4, ipady=6)
-    note_button = ttk.Button(header, text="选区笔记")
-    note_button.grid(row=0, column=11, padx=4, ipady=6)
-    focus_check = ttk.Checkbutton(header, text="Focus", variable=focus_var)
-    focus_check.grid(row=0, column=12, padx=(8, 0))
+    def layout_toolbar(_event=None) -> None:
+        nonlocal toolbar_signature
+        width = header.winfo_width()
+        if width <= 1:
+            return
+        gap, group_gap = LAYOUT["micro"], LAYOUT["inline"]
+        groups = []
+        for widgets in toolbar_groups:
+            group = []
+            for widget in widgets:
+                interactive = not isinstance(widget, ttk.Label)
+                minimum = 44 if interactive else 1
+                group.append((widget, max(minimum, widget.winfo_reqwidth()), max(minimum, widget.winfo_reqheight())))
+            groups.append(group)
+        signature = (width, tuple((w, h) for group in groups for _, w, h in group))
+        if signature == toolbar_signature:
+            return
+        toolbar_signature = signature
+        rows = [[]]
+        used = 0
+        for group in groups:
+            needed = sum(w for _, w, _ in group) + gap * (len(group) - 1)
+            if rows[-1] and used + group_gap + needed > width:
+                rows.append([])
+                used = 0
+            for index, (widget, w, h) in enumerate(group):
+                spacing = (group_gap if index == 0 else gap) if rows[-1] else 0
+                # Extremely narrow layouts can break a group between
+                # controls, without hiding or shrinking them.
+                if rows[-1] and used + spacing + w > width:
+                    rows.append([])
+                    used = spacing = 0
+                rows[-1].append((widget, w, h, spacing))
+                used += spacing + w
+        y = 0
+        for row in rows:
+            height = max(item[2] for item in row)
+            x = 0
+            for widget, w, h, spacing in row:
+                x += spacing
+                widget.place(x=x, y=y + (height-h)//2, width=w, height=h)
+                x += w
+            y += height + gap
+        header.configure(height=max(1, y-gap))
 
-    body = ttk.Frame(outer)
+    def run_toolbar_layout() -> None:
+        nonlocal toolbar_pending
+        toolbar_pending = None
+        if not state["closing"]:
+            layout_toolbar()
+
+    def schedule_toolbar_layout(*_args) -> None:
+        nonlocal toolbar_pending
+        if toolbar_pending is None and not state["closing"]:
+            toolbar_pending = window.after_idle(run_toolbar_layout)
+
+    header.bind("<Configure>", layout_toolbar, add="+")
+    page_count_var.trace_add("write", schedule_toolbar_layout)
+    zoom_var.trace_add("write", schedule_toolbar_layout)
+
+    body = frame(outer)
     body.grid(row=1, column=0, sticky="nsew")
     body.rowconfigure(0, weight=1)
     body.columnconfigure(1, weight=1)
 
-    sidebar = ttk.Frame(body, padding=(0, 0, 8, 0), width=330)
+    sidebar = frame(body, padding=(0, 0, 8, 0), width=330)
     sidebar.grid(row=0, column=0, sticky="nsew")
+    sidebar.grid_propagate(False)
     sidebar.rowconfigure(0, weight=1)
     sidebar.columnconfigure(0, weight=1)
 
-    sidebar_tabs = ttk.Notebook(sidebar)
+    sidebar_tabs = ttk.Notebook(sidebar, style=notebook_style)
     sidebar_tabs.grid(row=0, column=0, sticky="nsew")
-    search_tab = ttk.Frame(sidebar_tabs, padding=8)
-    bookmark_tab = ttk.Frame(sidebar_tabs, padding=8)
-    annotation_tab = ttk.Frame(sidebar_tabs, padding=8)
+    search_tab = frame(sidebar_tabs, padding=8)
+    bookmark_tab = frame(sidebar_tabs, padding=8)
+    annotation_tab = frame(sidebar_tabs, padding=8)
     sidebar_tabs.add(search_tab, text="搜索")
     sidebar_tabs.add(bookmark_tab, text="书签")
     sidebar_tabs.add(annotation_tab, text="标注")
 
     search_tab.rowconfigure(1, weight=1)
     search_tab.columnconfigure(0, weight=1)
-    search_row = ttk.Frame(search_tab)
+    search_row = frame(search_tab)
     search_row.grid(row=0, column=0, sticky="ew", pady=(0, 6))
     search_row.columnconfigure(0, weight=1)
-    search_entry = ttk.Entry(search_row, textvariable=search_var)
-    search_entry.grid(row=0, column=0, sticky="ew", ipady=6)
-    search_button = ttk.Button(search_row, text="搜索")
-    search_button.grid(row=0, column=1, padx=(6, 0), ipady=6)
-    search_list = tk.Listbox(search_tab, exportselection=False, activestyle="none")
+    search_entry = ttk.Entry(search_row, textvariable=search_var, width=8, style=entry_style)
+    search_button = button(search_row, "搜索")
+
+    def layout_search_row(event=None) -> None:
+        width = event.width if event is not None else search_row.winfo_width()
+        wide = width >= search_entry.winfo_reqwidth() + search_button.winfo_reqwidth() + 6
+        search_entry.grid(row=0, column=0, columnspan=1 if wide else 2, sticky="ew", ipady=2)
+        search_button.grid(row=0 if wide else 1, column=1 if wide else 0,
+                           sticky="e", columnspan=1 if wide else 2,
+                           padx=(6, 0) if wide else 0, pady=0 if wide else (4, 0))
+
+    search_row.bind("<Configure>", layout_search_row, add="+")
+    layout_search_row()
+
+    def reader_list(master):
+        return tk.Listbox(master, exportselection=False, activestyle="none", width=1, height=1,
+                          bg=ui.PANEL_3, fg=ui.TEXT, font=reader_font,
+                          selectbackground=COLOR["selection_fill"], selectforeground=COLOR["selection_text"],
+                          highlightthickness=1, highlightbackground=ui.BORDER, highlightcolor=ui.FOCUS)
+
+    search_list = reader_list(search_tab)
     search_list.grid(row=1, column=0, sticky="nsew")
 
     bookmark_tab.rowconfigure(0, weight=1)
     bookmark_tab.columnconfigure(0, weight=1)
-    bookmark_list = tk.Listbox(bookmark_tab, exportselection=False, activestyle="none")
+    bookmark_list = reader_list(bookmark_tab)
     bookmark_list.grid(row=0, column=0, sticky="nsew")
-    delete_bookmark_button = ttk.Button(bookmark_tab, text="删除所选")
-    delete_bookmark_button.grid(row=1, column=0, sticky="e", pady=(6, 0), ipady=5)
+    delete_bookmark_button = button(bookmark_tab, "删除所选")
+    delete_bookmark_button.grid(row=1, column=0, sticky="e", pady=(6, 0))
 
     annotation_tab.rowconfigure(0, weight=1)
     annotation_tab.columnconfigure(0, weight=1)
-    annotation_list = tk.Listbox(annotation_tab, exportselection=False, activestyle="none")
+    annotation_list = reader_list(annotation_tab)
     annotation_list.grid(row=0, column=0, sticky="nsew")
-    delete_annotation_button = ttk.Button(annotation_tab, text="删除所选")
-    delete_annotation_button.grid(row=1, column=0, sticky="e", pady=(6, 0), ipady=5)
+    delete_annotation_button = button(annotation_tab, "删除所选")
+    delete_annotation_button.grid(row=1, column=0, sticky="e", pady=(6, 0))
 
-    reader_panel = ttk.Frame(body)
+    reader_panel = frame(body)
     reader_panel.grid(row=0, column=1, sticky="nsew")
     reader_panel.rowconfigure(0, weight=1)
     reader_panel.columnconfigure(0, weight=1)
-    canvas = tk.Canvas(reader_panel, bg="#5b5f63", highlightthickness=0, takefocus=True)
-    x_scroll = ttk.Scrollbar(reader_panel, orient="horizontal", command=canvas.xview)
-    y_scroll = ttk.Scrollbar(reader_panel, orient="vertical", command=canvas.yview)
+    canvas = tk.Canvas(reader_panel, bg=ui.PANEL_2, width=1, height=1, highlightthickness=1,
+                       highlightbackground=ui.BORDER_SOFT, highlightcolor=ui.FOCUS, takefocus=True)
+    x_scroll = ttk.Scrollbar(reader_panel, orient="horizontal", command=canvas.xview,
+                             style="Galaxy.Pdf.Horizontal.TScrollbar")
+    y_scroll = ttk.Scrollbar(reader_panel, orient="vertical", command=canvas.yview,
+                             style="Galaxy.Pdf.Vertical.TScrollbar")
     canvas.configure(xscrollcommand=x_scroll.set, yscrollcommand=y_scroll.set)
     canvas.grid(row=0, column=0, sticky="nsew")
     y_scroll.grid(row=0, column=1, sticky="ns")
     x_scroll.grid(row=1, column=0, sticky="ew")
 
-    footer = ttk.Frame(outer)
+    sidebar_choice: bool | None = None
+    sidebar_visible = True
+    sidebar_min = max(180, sum(reading_metrics.measure(t) + 24 for t in ("搜索", "书签", "标注")) + 20)
+
+    def layout_sidebar(event=None) -> None:
+        nonlocal sidebar_visible
+        width = event.width if event is not None else body.winfo_width()
+        if width <= 1:
+            return
+        # Narrow windows initially devote their width to the document.
+        # This transient layout choice is independent of saved Focus mode.
+        compact = width < max(960, sidebar_min + 520)
+        visible = not focus_var.get() and (sidebar_choice if sidebar_choice is not None else not compact)
+        if visible:
+            sidebar.configure(width=max(sidebar_min, min(round(width * .30), 330)))
+            sidebar.grid()
+        else:
+            if sidebar_visible:
+                try:
+                    active = window.focus_get()
+                except KeyError:
+                    active = None
+                while active is not None and active is not sidebar and active is not window:
+                    active = active.master
+                if active is sidebar:
+                    canvas.focus_set()
+            sidebar.grid_remove()
+        sidebar_visible = visible
+        sidebar_button.configure(text="隐藏侧栏" if visible else "显示侧栏",
+                                 state="disabled" if focus_var.get() else "normal")
+        schedule_toolbar_layout()
+
+    def toggle_sidebar() -> None:
+        nonlocal sidebar_choice
+        sidebar_choice = not sidebar_visible
+        layout_sidebar()
+
+    def reveal_sidebar_for_search() -> None:
+        nonlocal sidebar_choice
+        sidebar_choice = True
+        layout_sidebar()
+
+    sidebar_button.configure(command=toggle_sidebar)
+    body.bind("<Configure>", layout_sidebar, add="+")
+
+    footer = frame(outer)
     footer.grid(row=2, column=0, sticky="ew", pady=(8, 0))
     footer.columnconfigure(0, weight=1)
-    ttk.Label(footer, textvariable=status_var).grid(row=0, column=0, sticky="w")
-    ttk.Label(
-        footer,
-        text="拖拽框选文本 · ←/→ 翻页 · +/- 缩放 · Ctrl+F 搜索 · Ctrl+B 书签 · Ctrl+H 高亮 · Ctrl+N 笔记 · F Focus",
-    ).grid(row=0, column=1, sticky="e")
+    status_label = label(footer, textvariable=status_var, anchor="w", justify="left")
+    status_label.grid(row=0, column=0, sticky="ew")
+    shortcut_text = "拖拽框选文本 · ←/→ 翻页 · +/- 缩放 · Ctrl+F 搜索 · Ctrl+B 书签 · Ctrl+H 高亮 · Ctrl+N 笔记 · F Focus"
+    shortcut_label = label(footer, text=shortcut_text, justify="left", anchor="w")
+    shortcut_button = button(footer, "快捷键")
+    shortcuts_expanded = False
+
+    def layout_footer(event=None) -> None:
+        width = event.width if event is not None else footer.winfo_width()
+        if width <= 1:
+            return
+        full_hint_width = reading_metrics.measure(shortcut_text) + 8
+        if width >= full_hint_width + max(160, reading_metrics.measure("第 999 / 999 页")) + 12:
+            if shortcut_button.winfo_ismapped() and window.focus_get() is shortcut_button:
+                canvas.focus_set()
+            shortcut_button.grid_remove()
+            shortcut_label.configure(wraplength=0)
+            shortcut_label.grid(row=0, column=1, columnspan=1, sticky="e", padx=(8, 0), pady=0)
+            status_label.configure(wraplength=max(1, width-full_hint_width-12))
+        else:
+            shortcut_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+            status_label.configure(wraplength=max(1, width-shortcut_button.winfo_reqwidth()-16))
+            if shortcuts_expanded:
+                shortcut_label.configure(wraplength=max(1, width-8))
+                shortcut_label.grid(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=(6, 0))
+            else:
+                shortcut_label.grid_remove()
+
+    def toggle_shortcuts() -> None:
+        nonlocal shortcuts_expanded
+        shortcuts_expanded = not shortcuts_expanded
+        shortcut_button.configure(text="收起快捷键" if shortcuts_expanded else "快捷键")
+        layout_footer()
+
+    shortcut_button.configure(command=toggle_shortcuts)
+    footer.bind("<Configure>", layout_footer, add="+")
+    schedule_toolbar_layout()
 
     def safe_after(callback: Callable[[], None]) -> None:
         if state["closing"]:
@@ -695,12 +912,7 @@ def show_pdf_reader(
 
     def apply_focus(*_args) -> None:
         enabled = bool(focus_var.get())
-        if enabled:
-            sidebar.grid_remove()
-            body.columnconfigure(0, weight=0)
-        else:
-            sidebar.grid()
-            body.columnconfigure(0, weight=0)
+        layout_sidebar()
         try:
             saved = update_reader_settings(engine_module, book_id, {"focusMode": enabled})
             book["settings"] = saved
@@ -834,9 +1046,15 @@ def show_pdf_reader(
             if focus_var.get():
                 focus_var.set(False)
                 apply_focus()
+            reveal_sidebar_for_search()
             sidebar_tabs.select(search_tab)
             search_entry.focus_set()
             return "break"
+        # Native text entry bindings own editing and caret navigation.
+        # Keep explicit Find and Escape available, but don't treat typed
+        # plus/minus, F, or caret keys as reader shortcuts inside an entry.
+        if event.widget in (page_entry, search_entry) and key != "Escape":
+            return None
         if control and lower == "b":
             add_current_bookmark()
             return "break"
@@ -858,10 +1076,10 @@ def show_pdf_reader(
         if key == "End":
             go_page(state["pageCount"])
             return "break"
-        if key in {"plus", "equal", "KP_Add"}:
+        if key in {"plus", "equal", "KP_Add", "+", "="}:
             set_zoom(state["zoom"] * 1.25)
             return "break"
-        if key in {"minus", "KP_Subtract"}:
+        if key in {"minus", "KP_Subtract", "-"}:
             set_zoom(state["zoom"] / 1.25)
             return "break"
         if key == "0" and control:
@@ -886,6 +1104,8 @@ def show_pdf_reader(
         if state["closing"]:
             return
         state["closing"] = True
+        if toolbar_pending is not None:
+            window.after_cancel(toolbar_pending)
         if on_change is not None:
             try:
                 on_change()
