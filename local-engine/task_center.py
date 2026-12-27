@@ -1392,16 +1392,24 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if children:
                 tree.delete(*children)
             row_by_iid.clear()
+            restored_selection = []
             for index, (row, entry) in enumerate(zip(visible, signature)):
                 iid = str(index)
                 row_by_iid[iid] = row
                 tree.insert("", "end", iid=iid, values=entry[1], tags=("row-even" if index % 2 == 0 else "row-odd",))
                 if entry[0] in selected_keys:
-                    tree.selection_add(iid)
+                    restored_selection.append(iid)
                 if entry[0] == focused_key:
                     tree.focus(iid)
                     if reveal_focus:
                         reveal_iid = iid
+            # Restore the exact same uniquely identified rows in one native
+            # selection transaction. One selection_add per row queues hundreds
+            # of redundant TreeviewSelect callbacks, each rereading the whole
+            # selection; batching preserves identities/focus and avoids that
+            # quadratic event storm after filtering or a live history rebuild.
+            if restored_selection:
+                tree.selection_set(restored_selection)
             if reveal_iid is not None:
                 # Native See minimally scrolls the surviving row into view
                 # after all insertions. It does not move a visible row.

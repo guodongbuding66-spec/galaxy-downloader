@@ -77,9 +77,10 @@ def resume_action_text(result: dict[str, Any]) -> str:
     item = resume.get("item") if isinstance(resume.get("item"), dict) else {}
     title = str(item.get("title") or "课时").strip()[:160] or "课时"
     if result.get("opened"):
-        if state == "resume":
-            return f"已从 {_safe_progress(resume.get('progressSeconds')):.0f}s 继续：{title}"
-        return f"已开始：{title}"
+        # A browser launcher receipt confirms the request, not decoding or
+        # playback. The generated course page starts paused at this position.
+        seconds = _safe_progress(resume.get("progressSeconds")) if state == "resume" else 0.0
+        return f"已请求打开课程播放器（从 {seconds:.0f} 秒位置，待手动播放）：{title}"
     if state == "completed":
         return "课程已完成"
     if state == "empty":

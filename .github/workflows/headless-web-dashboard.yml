@@ -11,6 +11,7 @@ on:
       - 'local-engine/test_workbench_r22_browser.py'
       - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_workbench_r22_credential_browser.py'
+      - 'scripts/test-local-headless-credential-panel-refresh.py'
       - 'local-engine/test_workbench_r29_subscriptions_browser.py'
       - 'local-engine/test_workbench_r32_subscription_visual.py'
       - 'local-engine/test_workbench_r32_ai_visual.py'
@@ -34,6 +35,7 @@ on:
       - 'local-engine/test_workbench_r22_browser.py'
       - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_workbench_r22_credential_browser.py'
+      - 'scripts/test-local-headless-credential-panel-refresh.py'
       - 'local-engine/test_workbench_r29_subscriptions_browser.py'
       - 'local-engine/test_workbench_r32_subscription_visual.py'
       - 'local-engine/test_workbench_r32_ai_visual.py'
@@ -128,6 +130,18 @@ jobs:
       - run: python local-engine/test_workbench_r22_browser.py
       - run: python local-engine/test_workbench_r22_refresh_browser.py
       - run: python local-engine/test_workbench_r22_credential_browser.py
+      - name: Actual credential editor draft and background refresh races
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export no_proxy="$NO_PROXY"
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for profile in '1440 900 light' '390 844 dark'; do
+            read -r width height theme <<< "$profile"
+            python scripts/test-local-headless-credential-panel-refresh.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "$width" --height "$height" --theme "$theme" --out "artifacts/workbench-v18/credential-refresh-$theme"
+          done
       - run: python local-engine/test_workbench_r29_subscriptions_browser.py
       - run: python local-engine/test_workbench_r32_subscription_visual.py
       - run: python local-engine/test_workbench_r32_ai_visual.py

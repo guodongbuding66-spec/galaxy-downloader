@@ -62,6 +62,7 @@
     status: null,
     jobs: [],
     token: credentialContext.token,
+    credentialsKeepOpen: false,
     view: 'dashboard',
     sortKey: 'createdAt',
     sortDirection: 'desc',
@@ -133,9 +134,17 @@
 
   function showCredentials(force) {
     const panel = $('credentialsPanel')
-    const show = force === undefined ? panel.classList.contains('is-hidden') : Boolean(force)
+    const wasOpen = !panel.classList.contains('is-hidden')
+    const manualToggle = force === undefined
+    const show = manualToggle ? !wasOpen : Boolean(force)
+    // A user's open editor is not the same as an automatically displayed
+    // authentication prompt. Background success may dismiss only the latter.
+    if (!show) state.credentialsKeepOpen = false
+    else if (manualToggle) state.credentialsKeepOpen = true
     panel.classList.toggle('is-hidden', !show)
-    if (show) {
+    if (show && !wasOpen) {
+      // Repeated 401/SSE responses must not overwrite a visible draft or
+      // steal its focus. Initialize the field only on a fresh opening.
       $('tokenInput').value = state.token
       $('tokenInput').focus()
     }
@@ -323,7 +332,7 @@
       renderCore()
       setConnection(true, 'Connected')
       showError('')
-      if (!$('credentialsPanel').classList.contains('is-hidden') && state.token) showCredentials(false)
+      if (!state.credentialsKeepOpen && !$('credentialsPanel').classList.contains('is-hidden') && state.token) showCredentials(false)
     } catch (error) {
       if (!current()) return
       // Preserve last acknowledged job states; current engine connectivity
@@ -702,6 +711,11 @@
   $('refreshButton').addEventListener('click', refreshCurrent)
   $('retryButton').addEventListener('click', refreshCurrent)
   $('credentialsButton').addEventListener('click', () => showCredentials())
+  $('tokenInput').addEventListener('input', () => {
+    // An auto-opened prompt also becomes the user's editor when they type.
+    // The draft is never an active credential until explicit submission.
+    if (!$('credentialsPanel').classList.contains('is-hidden')) state.credentialsKeepOpen = true
+  })
   function freezeCredentialContext(message = '正在切换连接…') {
     credentialSwitching = true
     ++state.authGeneration

@@ -20,6 +20,7 @@ on:
       - 'scripts/test-native-task-center-physical-compact.py'
       - 'scripts/test-native-task-center-opener.py'
       - 'scripts/test-native-task-center-keyboard-navigation.py'
+      - 'scripts/test-native-task-center-batch-restore.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-lifecycle.py'
@@ -49,6 +50,7 @@ on:
       - 'scripts/test-native-task-center-physical-compact.py'
       - 'scripts/test-native-task-center-opener.py'
       - 'scripts/test-native-task-center-keyboard-navigation.py'
+      - 'scripts/test-native-task-center-batch-restore.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-lifecycle.py'
@@ -262,6 +264,17 @@ jobs:
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-keyboard-navigation.py --theme light --geometry 1120x720 --scale 1.3333 --out "${{ runner.temp }}/task-center/keyboard"
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-keyboard-navigation.py --theme light --geometry 1366x900 --scale 1.3333 --expect-full-table --out "${{ runner.temp }}/task-center/keyboard-fully-visible"
           fi
+      - name: Actual 300-history batch selection restore event budget
+        if: matrix.profile == 100
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1366x900x24' python scripts/test-native-task-center-batch-restore.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --rows 300 --require-batched --screenshots --output "${{ runner.temp }}/task-center/batch-selection"
       - name: Upload original screenshots and layout reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

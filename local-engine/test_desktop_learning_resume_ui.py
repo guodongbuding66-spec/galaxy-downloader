@@ -16,7 +16,7 @@ class DesktopLearningResumeUiTests(unittest.TestCase):
                 "item": {"title": "第二课", "mediaId": "c" * 32},
             },
         }
-        self.assertEqual(resume_action_text(result), "已从 72s 继续：第二课")
+        self.assertEqual(resume_action_text(result), "已请求打开课程播放器（从 72 秒位置，待手动播放）：第二课")
 
     def test_start_opened_reports_course_start(self) -> None:
         result = {
@@ -27,7 +27,7 @@ class DesktopLearningResumeUiTests(unittest.TestCase):
                 "item": {"title": "第一课", "mediaId": "c" * 32},
             },
         }
-        self.assertEqual(resume_action_text(result), "已开始：第一课")
+        self.assertEqual(resume_action_text(result), "已请求打开课程播放器（从 0 秒位置，待手动播放）：第一课")
 
     def test_completed_and_empty_are_explicit(self) -> None:
         self.assertEqual(
@@ -71,7 +71,7 @@ class DesktopLearningResumeUiTests(unittest.TestCase):
         self.assertNotIn("C:/Users", serialized)
         self.assertNotIn("/home/private", serialized)
         self.assertNotIn("/secret", serialized)
-        self.assertEqual(rendered, "已从 10s 继续：安全课时")
+        self.assertEqual(rendered, "已请求打开课程播放器（从 10 秒位置，待手动播放）：安全课时")
 
 
 if __name__ == "__main__":

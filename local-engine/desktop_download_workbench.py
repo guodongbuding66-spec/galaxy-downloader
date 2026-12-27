@@ -25,7 +25,7 @@ def workbench_phase_from_state(value: object) -> int:
     text = quick._text(value).lower()
     if any(token in text for token in ("提交", "已开始下载", "已加入等待队列", "下载任务", "队列")):
         return 4
-    if any(token in text for token in ("解析完成", "视频 ", "音频 ", "选择格式", "真实格式")):
+    if any(token in text for token in ("解析完成", "视频 ", "音频 ", "选择格式", "真实格式", "格式列表已更新", "请选择一个有效的")):
         return 3
     if any(token in text for token in ("校验", "解析", "联网")):
         return 2
@@ -106,7 +106,7 @@ def _selected_video_option(window) -> dict[str, Any] | None:
     preview = getattr(window, "_quick_preview", None)
     if not isinstance(preview, quick.QuickPreview):
         return None
-    option_id = getattr(window, "_quick_video_display", {}).get(window._quick_video_var.get())
+    option_id = quick._selected_format_id(window, "video")
     return quick._option_by_id(preview.video_options, option_id)
 
 
@@ -119,15 +119,21 @@ def _update_format_summary(window) -> None:
         summary_var.set("解析后会显示真实 format_id 对应的清晰度、编码和音频组合。")
         return
 
-    video_label = quick._text(window._quick_video_var.get(), "仅音频")
-    audio_label = quick._text(window._quick_audio_var.get(), "无独立音频")
     video = _selected_video_option(window)
+    audio = quick._option_by_id(preview.audio_options, quick._selected_format_id(window, "audio"))
+    # The selected IDs above are authoritative. Only then show their full
+    # (unclipped) display projections, including an ID for indistinguishable
+    # metadata. A stale/unrecognized text must never look like a selection.
+    video_label = (window._quick_video_combo.get() if video is not None
+                   else ("请选择视频格式" if preview.video_options else "仅音频"))
+    audio_label = (window._quick_audio_combo.get() if audio is not None
+                   else ("请选择音频格式" if preview.audio_options else "无独立音频"))
     mode = audio_control_mode(video, len(preview.audio_options))
     if mode == "embedded":
         audio_label = "视频已包含音频"
     elif mode == "none":
         audio_label = "无独立音频"
-    summary_var.set(f"当前选择：{video_label}  ·  {audio_label}"[:240])
+    summary_var.set(f"当前选择：{video_label}  ·  {audio_label}")
 
 
 def _sync_audio_control(window) -> None:
@@ -295,9 +301,7 @@ def _parse_quick_url_async(window, engine_module) -> None:
         _show_preview_first(window)
         if preview.has_exact_formats:
             window._quick_download_button.state(["!disabled"])
-            window._quick_state_var.set(
-                f"解析完成 · 视频 {len(preview.video_options)} 个格式 · 音频 {len(preview.audio_options)} 个格式"
-            )
+            window._quick_state_var.set(quick._format_ready_message(window, preview))
         else:
             window._quick_download_button.state(["disabled"])
             window._quick_state_var.set(error)
@@ -406,6 +410,8 @@ def _enhance_quick_panel(window, engine_module) -> None:
     window._quick_download_button.configure(command=lambda: _submit_with_phase(window, engine_module))
     window._quick_video_combo.bind("<<ComboboxSelected>>", lambda _event: _sync_audio_control(window), add="+")
     window._quick_audio_combo.bind("<<ComboboxSelected>>", lambda _event: _update_format_summary(window), add="+")
+    for combo in (window._quick_video_combo, window._quick_audio_combo):
+        combo.bind("<<ComboboxSelected>>", lambda _event: quick._sync_selected_format_status(window), add="+")
 
     result_jump = getattr(window, "_quick_result_jump", None)
     if result_jump is not None:
