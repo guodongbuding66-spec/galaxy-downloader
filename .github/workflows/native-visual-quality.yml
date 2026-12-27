@@ -7,6 +7,7 @@ on:
       - 'local-engine/_desktop_ui_impl.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_runtime.py'
       - 'local-engine/desktop_dpi.py'
       - 'local-engine/desktop_advanced_layout.py'
       - 'local-engine/desktop_icon_raster.py'
@@ -20,6 +21,7 @@ on:
       - 'scripts/test-native-physical-screen.py'
       - 'scripts/test-native-actionbutton-keyboard.py'
       - 'scripts/test-native-actionbutton-hover-transition.py'
+      - 'scripts/test-native-storage-nav-label.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
@@ -30,6 +32,7 @@ on:
       - 'local-engine/_desktop_ui_impl.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_runtime.py'
       - 'local-engine/desktop_dpi.py'
       - 'local-engine/desktop_advanced_layout.py'
       - 'local-engine/desktop_icon_raster.py'
@@ -43,6 +46,7 @@ on:
       - 'scripts/test-native-physical-screen.py'
       - 'scripts/test-native-actionbutton-keyboard.py'
       - 'scripts/test-native-actionbutton-hover-transition.py'
+      - 'scripts/test-native-storage-nav-label.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
@@ -86,6 +90,10 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-hover-transition.py --out "${{ runner.temp }}/native-visual/hover-dark-100" --theme dark --scale 1.3333 --geometry 1366x900
           export GALAXY_LOCAL_BRIDGE_PORT=18198
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-hover-transition.py --out "${{ runner.temp }}/native-visual/hover-light-200" --theme light --scale 2.6667 --geometry 1020x720
+          export GALAXY_LOCAL_BRIDGE_PORT=18199
+          xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-storage-nav-label.py --out "${{ runner.temp }}/native-visual/storage-dark-200" --theme dark --scale 2.6667 --geometry 770x520
+          export GALAXY_LOCAL_BRIDGE_PORT=18200
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-storage-nav-label.py --out "${{ runner.temp }}/native-visual/storage-light-100" --theme light --scale 1.3333 --geometry 1366x900 --initial-warning
           export GALAXY_LOCAL_BRIDGE_PORT=18201
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-advanced-layout.py --out "${{ runner.temp }}/native-visual/advanced-light-100" --theme light --geometry 1366x900 --scale 1.3333 --reduced 0
           export GALAXY_LOCAL_BRIDGE_PORT=18202

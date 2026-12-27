@@ -661,10 +661,16 @@ def install_desktop_runtime(engine_module):
         button = getattr(window, "_storage_button", None)
         if button is None:
             return
-        label = f"磁盘 {_human_gb(health['freeBytes'])}"
-        if health["warning"]:
-            label = f"磁盘不足 {_human_gb(health['freeBytes'])}"
-        button.configure(text=label)
+        warning = bool(health["warning"])
+        window._storage_warning = warning
+        # A changing capacity or warning must not squeeze the navigation
+        # rail or silently clip the existing value and unit.
+        label = ("磁盘不足" if warning else "磁盘") + f"\n{_human_gb(health['freeBytes'])}"
+        foreground = ui.WARNING if warning else ui.MUTED
+        active_foreground = ui.WARNING if warning else ui.TEXT
+        if (str(button.cget("text")) != label or str(button.cget("fg")) != foreground
+                or str(button.cget("activeforeground")) != active_foreground):
+            button.configure(text=label, fg=foreground, activeforeground=active_foreground)
 
     def after_build_ui(window) -> None:
         actions = window._copy_diag_button.master

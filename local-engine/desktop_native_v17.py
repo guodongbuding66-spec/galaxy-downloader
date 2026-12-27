@@ -698,11 +698,24 @@ def _flatten_navigation(window, parent):
         button._base = ui.BG
         button._hover = ui.PANEL_3
         button._outline = ui.BG
+        storage = button is getattr(window, "_storage_button", None)
+        warning = storage and bool(getattr(window, "_storage_warning", False))
         button.configure(image=icon, compound="left", anchor="w", padx=7,
                          font=font("body_sm"),
-                         bg=ui.BG, fg=ui.MUTED, activebackground=ui.PANEL_3,
-                         activeforeground=ui.TEXT, highlightbackground=ui.BG)
+                         bg=ui.BG, fg=ui.WARNING if warning else ui.MUTED, activebackground=ui.PANEL_3,
+                         activeforeground=ui.WARNING if warning else ui.TEXT, highlightbackground=ui.BG)
         _compact_shell_action(button)
+        if storage:
+            # Reserve a stable measured amount column (up to five GB
+            # digits plus tenths). Extremely large amounts wrap within the
+            # same rail instead of widening the whole workbench.
+            metrics = tkfont.Font(master=window, font=button.cget("font"))
+            cap = max(metrics.measure("磁盘不足"), metrics.measure("99999.9 GB"))
+            natural_text = max((metrics.measure(line) for line in str(button.cget("text")).splitlines()), default=0)
+            overhead = max(0, button.winfo_reqwidth() - natural_text)
+            button.configure(justify="left", wraplength=cap)
+            # _arrange_buttons uses one pixel of grid padding on each side.
+            window._galaxy_storage_nav_min_width = cap + overhead + 2
     window._galaxy_nav_icons = icons
 
 
@@ -1552,6 +1565,8 @@ def install_native_desktop_v17(engine_module, ui_module):
         _fit_original_entry_actions(window)
         _flatten_navigation(window, header_actions)
         _arrange_buttons(header_actions, columns=1, leading=nav_title, compact=True)
+        if getattr(window, "_galaxy_storage_nav_min_width", 0):
+            header_actions.grid_columnconfigure(0, minsize=window._galaxy_storage_nav_min_width)
         # At large DPI the fixed 166px rail used to squeeze the native
         # labels beneath their measured text width. Derive its minimum
         # from real button requests, frame padding and the scrollbar.

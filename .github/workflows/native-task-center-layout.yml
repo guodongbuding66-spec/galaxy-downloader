@@ -5,6 +5,7 @@ on:
     paths:
       - 'local-engine/task_center.py'
       - 'local-engine/desktop_task_identity.py'
+      - 'local-engine/job_history.py'
       - 'local-engine/engine.py'
       - 'local-engine/job_queue.py'
       - 'local-engine/local_task_provider.py'
@@ -18,9 +19,11 @@ on:
       - 'scripts/test-native-task-center-layout.py'
       - 'scripts/test-native-task-center-physical-compact.py'
       - 'scripts/test-native-task-center-opener.py'
+      - 'scripts/test-native-task-center-keyboard-navigation.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-lifecycle.py'
+      - 'scripts/test-native-task-center-terminal-follow.py'
       - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-task-center-visual.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
@@ -31,6 +34,7 @@ on:
     paths:
       - 'local-engine/task_center.py'
       - 'local-engine/desktop_task_identity.py'
+      - 'local-engine/job_history.py'
       - 'local-engine/engine.py'
       - 'local-engine/job_queue.py'
       - 'local-engine/local_task_provider.py'
@@ -44,9 +48,11 @@ on:
       - 'scripts/test-native-task-center-layout.py'
       - 'scripts/test-native-task-center-physical-compact.py'
       - 'scripts/test-native-task-center-opener.py'
+      - 'scripts/test-native-task-center-keyboard-navigation.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-lifecycle.py'
+      - 'scripts/test-native-task-center-terminal-follow.py'
       - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-task-center-visual.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
@@ -179,6 +185,24 @@ jobs:
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-lifecycle.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/lifecycle"
           fi
+      - name: Actual terminal-history identity continuity and explicit user intent
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          theme=light; size=1120x720
+          scenarios="normal fast global-stale disabled-stale same-object late duplicate write-failure append-none disabled paused clear clear-before clear-reselect-before clear-after no-identity"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            theme=dark; size=900x580
+            scenarios="normal user-select empty-click key-cancel focus-before control-before blank-before leave-before reselect-before key-reselect-before return-before page-before search filter multi scroll scroll-pending close-reopen expiry failed-terminal cancelled-terminal"
+          fi
+          for scenario in $scenarios; do
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-terminal-follow.py --appearance "$theme" --geometry "$size" --tk-scale "${{ matrix.scale }}" --scenario "$scenario" --screens "${{ runner.temp }}/task-center/terminal-$scenario"
+          done
       - name: Actual physical small task center and applicable actions
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -221,6 +245,22 @@ jobs:
             xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-task-center-opener.py --appearance dark --geometry 770x520 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/opener"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-opener.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/opener"
+          fi
+      - name: Actual filtered keyboard ranges and boundary navigation
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18264'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-task-center-keyboard-navigation.py --theme dark --geometry 610x400 --scale 1.6667 --out "${{ runner.temp }}/task-center/keyboard"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-keyboard-navigation.py --theme light --geometry 1120x720 --scale 1.3333 --out "${{ runner.temp }}/task-center/keyboard"
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-keyboard-navigation.py --theme light --geometry 1366x900 --scale 1.3333 --expect-full-table --out "${{ runner.temp }}/task-center/keyboard-fully-visible"
           fi
       - name: Upload original screenshots and layout reports
         if: always()

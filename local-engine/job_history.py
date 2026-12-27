@@ -15,6 +15,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from batch_identity import batch_identity_from_payload
+from desktop_task_identity import record_task_ui_terminal, task_ui_run
 from failure_policy import classify_failure, sanitize_failure_detail
 from workspace_policy import load_workspace_preferences
 
@@ -345,18 +346,31 @@ def _write_history(engine_module, items: list[dict[str, Any]]) -> None:
                 pass
 
 
-def append_history(engine_module, item: dict[str, Any]) -> dict[str, Any] | None:
+def history_generation() -> int:
+    # A lock-free snapshot of the monotonic Clear generation. UI compares
+    # before and after its existing history read; it must not wait on fsync.
+    return _HISTORY_GENERATION
+
+
+def append_history(engine_module, item: dict[str, Any], *,
+                   ui_commit: list[tuple[str, str, int]] | None = None) -> dict[str, Any] | None:
     cleaned = _clean_item(engine_module, item)
     if cleaned is None:
         return None
     with _HISTORY_LOCK:
         history = load_history(engine_module)
+        unique_ui_id = (ui_commit is not None and cleaned.get("providerId") != "aria2"
+                        and all(record.get("id") != cleaned["id"] for record in history))
         if cleaned.get("providerId") == "aria2":
             history = [record for record in history if not (
                 record.get("providerId") == "aria2" and record.get("id") == cleaned["id"]
             )]
         history.insert(0, cleaned)
         _write_history(engine_module, history)
+        if unique_ui_id:
+            # The caller publishes this minimal receipt after the lock is
+            # released and append returns successfully. No schema changes.
+            ui_commit.append((cleaned["id"], cleaned["state"], _HISTORY_GENERATION))
     return cleaned
 
 
@@ -461,6 +475,10 @@ def install_history_policy(engine_module):
 
     def run_job_with_history(window) -> None:
         job = getattr(window, "job", None)
+        try:
+            ui_run = task_ui_run(window, job)
+        except Exception:
+            ui_run = None
         started = time.monotonic()
         original_run_job(window)
         if job is None:
@@ -473,10 +491,16 @@ def install_history_policy(engine_module):
             if state not in _TERMINAL_STATES:
                 return
             last_path = getattr(window, "last_path", None) if state == "completed" or snapshot.get("outputOutcome") == "partial" else None
-            append_history(
-                engine_module,
-                _history_record(engine_module, job, snapshot, last_path, time.monotonic() - started),
-            )
+            item = _history_record(engine_module, job, snapshot, last_path, time.monotonic() - started)
+            if ui_run is None:
+                append_history(engine_module, item)
+                return
+            commits: list[tuple[str, str, int]] = []
+            saved = append_history(engine_module, item, ui_commit=commits)
+            if saved is not None and len(commits) == 1:
+                history_id, committed_state, generation = commits[0]
+                if saved.get("id") == history_id and saved.get("state") == committed_state:
+                    record_task_ui_terminal(window, ui_run, history_id, committed_state, generation)
         except Exception:
             # History must never change the success/failure semantics of a download.
             return

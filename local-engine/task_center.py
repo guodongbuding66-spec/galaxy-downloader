@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
+from dataclasses import dataclass
 import re
 import threading
 import time
@@ -17,8 +18,8 @@ import desktop_manager as manager
 import desktop_ui as ui
 from desktop_hooks import register_after_build_ui_hook, register_desktop_presenter, register_history_button_hook
 from failure_policy import smart_retry_payload
-from desktop_task_identity import task_ui_metrics_ready, task_ui_run
-from job_history import _redacted_source_url, load_history
+from desktop_task_identity import task_ui_metrics_ready, task_ui_run, task_ui_run_still_owned, task_ui_terminal
+from job_history import _redacted_source_url, history_generation, load_history
 from local_task_provider import perform_local_task_action
 
 FILTERS = {
@@ -365,6 +366,23 @@ def _waiting_to_current_identity(previous: dict[str, Any], old_rows: list[dict[s
     if len(matches) != 1:
         return None
     return _row_identity(matches[0])
+
+
+@dataclass(frozen=True)
+class _TerminalOrigin:
+    token: object
+    generation: int
+    previous_ids: frozenset[str]
+
+
+def _history_ids(rows) -> frozenset[str]:
+    return frozenset(str((row.get("item") or {}).get("id") or "") for row in rows
+                     if row.get("kind") == "history")
+
+
+def _terminal_history_match(rows, receipt) -> list[dict[str, Any]]:
+    return [row for row in rows if row.get("kind") == "history"
+            and (row.get("item") or {}).get("id") == receipt.history_id]
 
 
 def _tree_values(row: dict[str, Any], *, short_time: bool = False) -> tuple[str, ...]:
@@ -877,6 +895,80 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     last_signature: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
     last_total_count = -1
     last_filter_scope: tuple[str, str] | None = None
+    last_history_generation: int | None = None
+    terminal_origin: _TerminalOrigin | None = None
+    terminal_follow: tuple[_TerminalOrigin, float] | None = None
+    terminal_blocked_token: object | None = None
+    terminal_arm_after = None
+    terminal_click_token: object | None = None
+
+    def cancel_terminal_follow(_event=None):
+        nonlocal terminal_follow
+        terminal_follow = None
+
+    def terminal_selected_token():
+        try:
+            iid = tree.focus()
+            row = row_by_iid.get(iid)
+            return (row.get("uiRunToken") if row and row.get("kind") == "active"
+                    and tree.selection() == (iid,) else None)
+        except tk.TclError:
+            return None
+
+    def terminal_actual_focus():
+        try:
+            return dialog.focus_get()
+        except (KeyError, tk.TclError):
+            return None
+
+    def arm_terminal_origin():
+        nonlocal terminal_origin, terminal_blocked_token, terminal_arm_after
+        terminal_arm_after = None
+        token = terminal_selected_token()
+        if (token is not None and terminal_actual_focus() is tree
+                and last_filter_scope == ("", "") and last_history_generation is not None
+                and last_history_generation == history_generation()):
+            # A real deliberate row/navigation gesture may re-arm the same
+            # run, even if Tk leaves its logical selection unchanged.
+            terminal_blocked_token = None
+            terminal_origin = _TerminalOrigin(token, last_history_generation, _history_ids(row_by_iid.values()))
+
+    def invalidate_terminal_intent(event=None):
+        nonlocal terminal_origin, terminal_blocked_token, terminal_arm_after, terminal_click_token
+        had_pending = terminal_follow is not None
+        if event is None or event.type != tk.EventType.FocusOut:
+            terminal_click_token = None
+        cancel_terminal_follow()
+        if terminal_arm_after is not None:
+            try:
+                dialog.after_cancel(terminal_arm_after)
+            except tk.TclError:
+                pass
+            terminal_arm_after = None
+        token = terminal_selected_token()
+        # A stale action press aimed at the already-finished selected run
+        # is still intent about that run, not a new task choice. Preserve
+        # the exact-history handoff while refresh_selection rejects the
+        # original action. Never exempt another control or a pending frame.
+        if (not had_pending and event is not None and token is not None
+                and terminal_origin is not None and terminal_origin.token is token
+                and not task_ui_run_still_owned(window, token)
+                and task_ui_terminal(window, token) is not None
+                and (event.widget in (details_button, active_pause_button, copy_button)
+                     or (event.type == tk.EventType.FocusOut
+                         and terminal_actual_focus() in (details_button, active_pause_button, copy_button)))):
+            return
+        if terminal_origin is not None:
+            terminal_blocked_token = terminal_origin.token
+        elif token is not None:
+            terminal_blocked_token = token
+        terminal_origin = None
+        if (event is not None and event.widget is tree and event.type == tk.EventType.KeyPress
+                and event.keysym in {"Up", "Down", "Home", "End"}):
+            # Run after actual native/explicit selection keys only. Prior
+            # and Next scroll the viewport without choosing the old row.
+            # Another user gesture cancels this idle intent beforehand.
+            terminal_arm_after = dialog.after_idle(arm_terminal_origin)
 
     footer = tk.Frame(shell, bg=ui.BG)
     # Tk pack allocates this fixed operation area before the flexible table.
@@ -1050,9 +1142,26 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         return [str(row.get("jobId") or "") for row in rows if row.get("jobId")]
 
     def update_actions(_event=None) -> None:
-        nonlocal integrity_first, presented_open_path, presented_reveal_path, detail_scope
+        nonlocal integrity_first, presented_open_path, presented_reveal_path, detail_scope, terminal_origin
         rows = selected_rows()
         one = rows[0] if len(rows) == 1 else None
+        token = one.get("uiRunToken") if one and one.get("kind") == "active" else None
+        # Remember only the first view of the selected run. An atomic append
+        # can happen between reading the active row and reading history, so
+        # the new receipt may already appear in a later table snapshot.
+        if (token is not None and last_filter_scope == ("", "") and last_history_generation is not None
+                and tree.selection() == (tree.focus(),)):
+            # Passive refresh may preserve but never re-arm an explicitly
+            # cancelled token. Only an actual focused new choice or the
+            # explicit same-row gesture below can establish new intent.
+            if (terminal_origin is None or terminal_origin.token is not token):
+                terminal_origin = None
+                if terminal_blocked_token is not token and terminal_actual_focus() is tree:
+                    terminal_origin = _TerminalOrigin(token, last_history_generation, _history_ids(row_by_iid.values()))
+        else:
+            terminal_origin = None
+        if rows:
+            cancel_terminal_follow()
         item = selected_history()
         resume = selected_resume()
         provider = selected_provider()
@@ -1179,7 +1288,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
     def refresh(force: bool = False) -> None:
         nonlocal last_signature, last_total_count, last_filter_scope, empty_table_hint
+        nonlocal last_history_generation, terminal_follow
+        direct_terminal_action = False
+        probe = terminal_follow[0] if terminal_follow is not None else terminal_origin
+        receipt_before = task_ui_terminal(window, probe.token) if probe is not None else None
+        generation_before = history_generation()
         rows = _task_rows(window, engine_module)
+        generation_after = history_generation()
         summary_var.set(_summary_text(rows))
         if pause_button is not None:
             pause_button.configure(text="继续队列" if bool(getattr(window, "queue_paused", False)) else "完成后暂停")
@@ -1187,6 +1302,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         query = query_var.get().strip().lower()
         filter_key = active_filter_id
         filter_scope = (filter_key, query)
+        if terminal_follow is not None:
+            intent, deadline = terminal_follow
+            if (filter_scope != ("", "") or last_filter_scope != filter_scope
+                    or generation_before != generation_after or intent.generation != generation_after
+                    or tree.selection() or tree.focus() or terminal_actual_focus() is not tree
+                    or time.monotonic() >= deadline):
+                cancel_terminal_follow()
         visible = [row for row in rows if _matches_filter(row, filter_key, query)]
         # A zero-result view must communicate the empty state in the results
         # area itself. It has no focus target and never covers a real row.
@@ -1240,6 +1362,27 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 if successor is not None and new_counts[successor] == 1:
                     selected_keys = {successor}
                     focused_key = successor
+                elif (terminal_origin is not None and previous_focus.get("kind") == "active"
+                        and previous_focus.get("uiRunToken") is terminal_origin.token
+                        and old_counts[_row_identity(previous_focus)] == 1
+                        and terminal_origin.generation == generation_before == generation_after
+                        and (task_ui_terminal(window, terminal_origin.token) is not None
+                             or task_ui_run_still_owned(window, terminal_origin.token))):
+                    # If the old row was intentionally offscreen, don't
+                    # surprise the user with an automatic history selection.
+                    bounds = tree.bbox(previous_focus_iid)
+                    focus_owner = terminal_actual_focus()
+                    # A control for the previous run can be clicked just
+                    # before its stale-action synchronous refresh. The
+                    # exact committed handoff may happen in that call, but
+                    # an asynchronous pending intent always requires actual
+                    # tree focus, not merely its retained logical cursor.
+                    direct_terminal_action = (focus_owner in (details_button, active_pause_button, copy_button)
+                                              and task_ui_terminal(window, terminal_origin.token) is not None
+                                              and not task_ui_run_still_owned(window, terminal_origin.token))
+                    if (bounds and bounds[1] >= 0 and bounds[1] + bounds[3] <= tree.winfo_height()
+                            and (focus_owner is tree or direct_terminal_action)):
+                        terminal_follow = (terminal_origin, time.monotonic() + 5.0)
             # Preserve an already visible selected cursor, not just its ID.
             # An intentionally offscreen selection or a different selected
             # row must never become an automatic viewport anchor.
@@ -1263,10 +1406,45 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 # Native See minimally scrolls the surviving row into view
                 # after all insertions. It does not move a visible row.
                 tree.see(reveal_iid)
+        # The active row can disappear before the history append completes.
+        # Keep only a short-lived *intent*, not an active/operable phantom row.
+        # This also runs when row keys haven't changed since the previous read
+        # (a commit receipt can arrive just after that read).
+        if terminal_follow is not None:
+            intent, deadline = terminal_follow
+            receipt = task_ui_terminal(window, intent.token)
+            if (intent.generation != history_generation() or time.monotonic() >= deadline
+                    or tree.selection() or filter_scope != ("", "")
+                    or (terminal_actual_focus() is not tree and not direct_terminal_action)):
+                cancel_terminal_follow()
+            elif receipt is None:
+                if not task_ui_run_still_owned(window, intent.token):
+                    cancel_terminal_follow()
+            else:
+                matches = _terminal_history_match(visible, receipt)
+                if (receipt.generation != intent.generation or receipt.history_id in intent.previous_ids
+                        or len(matches) > 1):
+                    cancel_terminal_follow()
+                elif len(matches) == 1:
+                    match = matches[0]
+                    item = match.get("item") or {}
+                    key = _row_identity(match)
+                    targets = [iid for iid, row in row_by_iid.items() if _row_identity(row) == key]
+                    cancel_terminal_follow()
+                    if (not item.get("providerId") and match.get("state") == receipt.state
+                            and len(targets) == 1 and intent.generation == history_generation()):
+                        tree.selection_set(targets[0])
+                        tree.focus(targets[0])
+                        tree.see(targets[0])
+                elif receipt_before is receipt:
+                    # Receipt existed before this read but its row is absent:
+                    # removed, cleared, truncated or unreadable. Never guess.
+                    cancel_terminal_follow()
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
         last_total_count = len(rows)
         last_filter_scope = filter_scope
+        last_history_generation = generation_after
         update_actions()
         if changed or force:
             try:
@@ -1503,6 +1681,30 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     for button in (active_pause_button, resume_button, discard_resume_button, top_button, up_button, down_button, remove_button, details_button, copy_button, open_button, reveal_button, retry_button, smart_button):
         button.state(["disabled"])
 
+    # A dedicated pre-widget tag means even more-specific native bindings
+    # (e.g. Shift+Down or Home) cannot consume the generic key event before
+    # delayed selection intent is cancelled. Do not swallow any user input.
+    terminal_intent_tag = f"GalaxyTerminalIntent:{dialog}"
+    terminal_intent_sequences = ("<ButtonPress-1>", "<ButtonPress-2>", "<ButtonPress-3>",
+                                 "<Button-4>", "<Button-5>", "<MouseWheel>",
+                                 "<KeyPress>", "<B1-Motion>", "<FocusOut>")
+    for target in (tree, vertical, horizontal, detail_text, detail_scroll,
+                   search, filter_selector, *action_widgets):
+        target.bindtags((terminal_intent_tag, *target.bindtags()))
+    def terminal_background_input(event):
+        # Tagged controls have already handled this exact input before their
+        # widget binding. Only untagged backgrounds need the toplevel path.
+        try:
+            if terminal_intent_tag in event.widget.bindtags():
+                return
+        except (AttributeError, tk.TclError):
+            pass
+        invalidate_terminal_intent(event)
+
+    for sequence in terminal_intent_sequences:
+        dialog.bind_class(terminal_intent_tag, sequence, invalidate_terminal_intent)
+        if sequence != "<FocusOut>":
+            dialog.bind(sequence, terminal_background_input, add="+")
     tree.bind("<<TreeviewSelect>>", update_actions)
 
     first_press_identity: tuple | None = None
@@ -1522,9 +1724,19 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         )
 
     def remember_pointer_press(event) -> None:
-        nonlocal first_press_identity
+        nonlocal first_press_identity, terminal_click_token
         hit = row_under_pointer(event)
         first_press_identity = activation_identity(hit[1]) if hit else None
+        terminal_click_token = hit[1].get("uiRunToken") if hit and hit[1].get("kind") == "active" else None
+
+    def rearm_terminal_pointer(event) -> None:
+        nonlocal terminal_click_token
+        token = terminal_click_token
+        terminal_click_token = None
+        hit = row_under_pointer(event)
+        if (token is not None and hit is not None and hit[1].get("uiRunToken") is token
+                and terminal_selected_token() is token):
+            arm_terminal_origin()
 
     def activate_selected(event=None):
         nonlocal first_press_identity
@@ -1563,13 +1775,119 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         return "break"
 
     tree.bind("<Button-1>", remember_pointer_press, add="+")
+    tree.bind("<ButtonRelease-1>", rearm_terminal_pointer, add="+")
     tree.bind("<Double-1>", activate_selected)
-    query_var.trace_add("write", lambda *_args: refresh(force=True))
+
+    # Tk's extended mode supports mouse ranges, but its flat Treeview class
+    # does not extend ranges with Shift+Up/Down or select the Home/End rows.
+    # Preserve native Up/Down, page scrolling and all action revalidation.
+    keyboard_range = None
+
+    def reset_keyboard_range(_event=None):
+        nonlocal keyboard_range
+        # Releasing/repressing Shift between consecutive range shortcuts
+        # does not move the cursor or end the range. Actual non-modifier
+        # keys, mouse gestures and focus changes still reset its anchor.
+        if getattr(_event, "keysym", "") in {
+                "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+                "Meta_L", "Meta_R", "Super_L", "Super_R", "Caps_Lock", "Num_Lock"}:
+            return
+        keyboard_range = None
+
+    def keyboard_rows():
+        try:
+            if dialog.focus_displayof() is not tree:
+                return (), ()
+            children = tuple(tree.get_children())
+            if any(iid not in row_by_iid for iid in children):
+                return (), ()
+            return children, tuple(_row_identity(row_by_iid[iid]) for iid in children)
+        except (KeyError, tk.TclError):
+            return (), ()
+
+    def select_by_key(direction, extend=False):
+        nonlocal keyboard_range
+        children, order = keyboard_rows()
+        if not children:
+            reset_keyboard_range()
+            return "break"
+        cancel_dense_anchor()
+        current = tree.focus()
+        cursor = children.index(current) if current in children else None
+        if direction == "home":
+            target = 0
+        elif direction == "end":
+            target = len(children) - 1
+        elif cursor is None:
+            target = 0 if direction == "down" else len(children) - 1
+        else:
+            target = max(0, min(len(children) - 1, cursor + (1 if direction == "down" else -1)))
+        if extend:
+            # Maintain the first range anchor over successive Shift motions,
+            # including reversal. Reuse it only for the identical ordered
+            # logical rows, cursor and selection; a filter/rebuild or mouse
+            # gesture cannot reuse an old numeric tree slot or duplicate ID.
+            selected = tuple(tree.selection())
+            anchor = cursor if cursor is not None else target
+            if keyboard_range is not None:
+                old_order, old_anchor, old_cursor, old_selected = keyboard_range
+                if (old_order == order and old_cursor == current and old_selected == selected
+                        and order.count(order[old_anchor]) == 1
+                        and cursor is not None and order.count(order[cursor]) == 1):
+                    anchor = old_anchor
+            if direction in {"up", "down"} and cursor is not None and target == cursor:
+                return "break"
+            first, last = sorted((anchor, target))
+            tree.focus(children[target])
+            tree.selection_set(children[first:last + 1])
+            keyboard_range = (order, anchor, children[target], tuple(tree.selection()))
+        else:
+            reset_keyboard_range()
+            tree.focus(children[target])
+            tree.selection_set(children[target])
+        tree.see(children[target])
+        update_actions()
+        return "break"
+
+    def select_visible_by_key(_event=None):
+        children, _order = keyboard_rows()
+        if not children:
+            reset_keyboard_range()
+            return "break"
+        reset_keyboard_range()
+        cancel_dense_anchor()
+        # Select exactly the current filtered table, never hidden tasks.
+        # Keep the viewport/cursor instead of jumping to the final row.
+        if tree.focus() not in children:
+            first_visible = next((iid for iid in children if tree.bbox(iid)), "")
+            tree.focus(first_visible)
+        tree.selection_set(children)
+        update_actions()
+        return "break"
+
+    tree.bind("<ButtonPress-1>", reset_keyboard_range, add="+")
+    tree.bind("<KeyPress>", reset_keyboard_range, add="+")
+    tree.bind("<FocusOut>", reset_keyboard_range, add="+")
+    for sequence, direction, extended in (
+            ("<Home>", "home", False), ("<End>", "end", False),
+            ("<Shift-Up>", "up", True), ("<Shift-Down>", "down", True),
+            ("<Shift-Home>", "home", True), ("<Shift-End>", "end", True)):
+        tree.bind(sequence, lambda _event, d=direction, e=extended: select_by_key(d, e), add="+")
+    tree.bind("<Control-a>", select_visible_by_key, add="+")
+    tree.bind("<Control-A>", select_visible_by_key, add="+")
+    if dialog.tk.call("tk", "windowingsystem") == "aqua":
+        tree.bind("<Command-a>", select_visible_by_key, add="+")
+
+    def query_changed(*_args):
+        invalidate_terminal_intent()
+        refresh(force=True)
+    query_var.trace_add("write", query_changed)
 
     updating_filter = False
 
     def set_filter_id(filter_id: str) -> bool:
         nonlocal active_filter_id, updating_filter
+        invalidate_terminal_intent()
         index = _FILTER_INDEX_BY_ID.get(filter_id)
         if index is None:
             return False
@@ -1586,6 +1904,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         nonlocal active_filter_id, updating_filter
         if updating_filter:
             return
+        invalidate_terminal_intent()
         # During a Tcl variable trace, Combobox.current() can still refer
         # to the previous value. Resolve the written text to the widget's
         # actual option index (not to a translated business-state string).
@@ -1628,6 +1947,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if disposed or (event is not None and event.widget is not dialog):
             return
         disposed = True
+        invalidate_terminal_intent()
+        for sequence in terminal_intent_sequences:
+            try:
+                dialog.unbind_class(terminal_intent_tag, sequence)
+            except tk.TclError:
+                pass
         callback, pending_tick = pending_tick, None
         if callback is not None:
             dialog.after_cancel(callback)
