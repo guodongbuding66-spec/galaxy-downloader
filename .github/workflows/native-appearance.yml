@@ -9,6 +9,7 @@ on:
       - 'local-engine/media_cleanup_workbench*.py'
       - 'local-engine/platform_paths.py'
       - 'scripts/test-native-appearance.py'
+      - 'scripts/test-native-appearance-return-focus.py'
       - 'scripts/test-native-visual-quality.py'
       - 'scripts/test-native-workbench-viewport.py'
       - 'scripts/test-native-transfer-presentation.py'
@@ -32,6 +33,7 @@ on:
       - 'local-engine/media_cleanup_workbench*.py'
       - 'local-engine/platform_paths.py'
       - 'scripts/test-native-appearance.py'
+      - 'scripts/test-native-appearance-return-focus.py'
       - 'scripts/test-native-visual-quality.py'
       - 'scripts/test-native-workbench-viewport.py'
       - 'scripts/test-native-transfer-presentation.py'
@@ -79,6 +81,10 @@ jobs:
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
           export GALAXY_LOCAL_BRIDGE_PORT=18210
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-appearance.py --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/persistence"
+          export GALAXY_LOCAL_BRIDGE_PORT=18245
+          for theme in dark light; do
+            xvfb-run -a -s '-screen 0 1024x600x24' python scripts/test-native-appearance-return-focus.py --theme "$theme" --scale "${{ matrix.scale }}" --out "${{ runner.temp }}/appearance/focus-$theme"
+          done
           export GALAXY_LOCAL_BRIDGE_PORT=18211
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-visual-quality.py --appearance light --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/visual"
           export GALAXY_LOCAL_BRIDGE_PORT=18212

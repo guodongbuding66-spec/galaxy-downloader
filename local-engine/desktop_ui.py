@@ -100,7 +100,9 @@ class ActionButton(_impl.ActionButton):
             font=button_font,
             padx=self._normal_padx,
             pady=self._normal_pady,
-            takefocus=True,
+            # Let Tk test disabled state before including a Button in traversal.
+            # Explicit True bypasses this native check, even on disabled buttons.
+            takefocus="",
             relief="flat",
             bd=1,
             highlightthickness=FOCUS_RING_WIDTH,
@@ -113,6 +115,35 @@ class ActionButton(_impl.ActionButton):
         self.bind("<FocusOut>", lambda _event: self.configure(highlightbackground=self._outline), add="+")
         self.bind("<KeyPress-space>", self._native_press, add="+")
         self.bind("<KeyRelease-space>", self._native_release, add="+")
+
+    def configure(self, cnf=None, **kw):
+        result = super().configure(cnf, **kw)
+        state = kw.get("state", cnf.get("state") if isinstance(cnf, dict) else None)
+        if state == "disabled" and str(self.tk.call("focus")) == str(self):
+            # Busy/refresh may change several buttons together. Wait until all
+            # states settle; never reclaim focus after activation or another click.
+            self._root().after_idle(self._release_disabled_focus)
+        return result
+
+    config = configure
+
+    def _release_disabled_focus(self) -> None:
+        try:
+            if (not self.winfo_exists() or str(self["state"]) != "disabled" or
+                    str(self.tk.call("focus")) != str(self)):
+                return
+            top = str(self.winfo_toplevel())
+            grab = str(self.tk.call("grab", "current", self) or "")
+            if grab and str(self.tk.call("winfo", "toplevel", grab)) != top:
+                return
+            # Tcl may return a native popup widget without a Python wrapper.
+            target = str(self.tk.call("tk_focusNext", self) or "")
+            if not target or target == str(self) or str(self.tk.call("winfo", "toplevel", target)) != top:
+                target = top
+            self.tk.call("focus", target)
+        except tk.TclError:
+            # The window or Tcl interpreter can be closing at idle.
+            return
 
     def set_kind(self, kind: str) -> None:
         """Change visual priority without recreating a command or focus target."""

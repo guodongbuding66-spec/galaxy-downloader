@@ -253,6 +253,37 @@ def main():
             settle(.85)
             def order():
                 return [item.job_id for item in app.pending_jobs]
+            # A rebuilt Treeview can retain a painted selection but lose
+            # its keyboard cursor. Match on machine state (no actual transfer).
+            combo.set("等待")
+            settle()
+            first = select("alpha")
+            tree.selection_add(next(i for i in tree.get_children() if tree.item(i, "values")[4] == "bravo"))
+            search.focus_force()
+            settle()
+            for key in "queued":
+                pointer.key(key)
+                settle(.025)
+            assert tree.focus() == first, ("same matching records lost keyboard cursor", tree.focus(), first)
+            assert {tree.item(i, "values")[4] for i in tree.selection()} == {"alpha", "bravo"}
+            tree.focus_force()
+            settle()
+            pointer.key("Down")
+            settle()
+            assert [tree.item(i, "values")[4] for i in tree.selection()] == ["bravo"]
+            # Now the iids change. Preserve bravo, not its former numeric slot.
+            search.delete(0, "end")
+            search.insert(0, "bravo")
+            settle()
+            assert tree.item(tree.focus(), "values")[4] == "bravo"
+            search.delete(0, "end")
+            search.insert(0, "charlie")
+            settle()
+            assert not tree.focus() and not tree.selection(), "hidden row focus transferred to unrelated task"
+            search.delete(0, "end")
+            combo.set("全部")
+            settle()
+            report["filterKeyboardCursor"] = "preserved on same and reindexed rows, cleared when hidden"
             select("charlie")
             report["queueKeyboard"] = {"forward": traverse(), "reverse": traverse(True)}
             click("上移")
@@ -365,6 +396,53 @@ def main():
                 assert tree.xview() == (0.0, 1.0), ("restored width", tree.xview())
                 report["themeResize"] = {"expanded": True, "manualWidthPreserved": True, "restoredXview": tree.xview()}
                 shot("padding-restored")
+            # History clock: select actual native rows, not just a formatter.
+            # Keep the raw zone (including -00:00), exact fractional seconds
+            # and unknown-zone semantics visible in detail at every width/DPI.
+            clock_fixtures = (
+                ("2026-12-27T07:20:00Z", "2026-12-27 07:20:00 UTC", "UTC"),
+                ("2026-12-27T07:20:00.123456789Z", "2026-12-27 07:20:00.123456789 UTC", "UTC"),
+                ("2026-12-27T15:20:00.987654+08:00", "2026-12-27 15:20:00.987654 +08:00", "+08:00"),
+                ("2026-12-27T01:50:17-05:30", "2026-12-27 01:50:17 -05:30", "-05:30"),
+                ("2026-12-27T07:20:00+00:00", "2026-12-27 07:20:00 +00:00", "+00:00"),
+                ("2026-12-27T07:20:00-00:00", "2026-12-27 07:20:00 -00:00", "-00:00"),
+                ("2026-12-27T07:20:00", "2026-12-27 07:20:00", ""),
+                ("2026-12-27", "2026-12-27", ""),
+                ("TZ TEST BUZZ", "TZ TEST BUZZ", ""),
+                ("", "—", ""),
+                ("2026-12-27T15:20:00+0530", "2026-12-27 15:20:00 +0530", "+0530"),
+                ("2026-12-27T07:20Z", "2026-12-27 07:20 UTC", "UTC"),
+            )
+            history_rows = [{"id": f"clock-{i}", "state": "completed",
+                             "fileName": f"Clock fixture {i}", "finishedAt": raw}
+                            for i, (raw, _, _) in enumerate(clock_fixtures)]
+            history_loader = task_center.load_history
+            clock_checks = []
+            try:
+                task_center.load_history = lambda *_: history_rows
+                combo.set("完成")
+                settle()
+                for i, (raw, full, zone) in enumerate(clock_fixtures):
+                    iid = select(f"Clock fixture {i}")
+                    when = tree.set(iid, "when")
+                    assert not zone or when.endswith(zone), (raw, when)
+                    assert cell_font.measure(when) + 8 <= tree.bbox(iid, "when")[2], (raw, when, "clipped cell")
+                    assert f" · {full} · " in detail.get("1.0", "end-1c"), (raw, full)
+                    start = detail.search(full, "1.0", stopindex="end")
+                    end = f"{start}+{len(full)-1}c"
+                    detail.see(end)
+                    settle(.03)
+                    assert detail.bbox(start) and detail.bbox(end), (raw, "detail not readable")
+                    clock_checks.append({"raw": raw, "when": when, "full": full})
+                    if i in (1, 3):
+                        shot(f"clock-{i}")
+                assert [row["finishedAt"] for row in history_rows] == [raw for raw, _, _ in clock_fixtures]
+                assert tree.xview() == (0.0, 1.0)
+                report["clockDisplay"] = clock_checks
+            finally:
+                task_center.load_history = history_loader
+                combo.set("全部")
+                settle()
             assert not errors, errors
             # Remove owned pending entries without ever starting an I/O job.
             with app._queue_lock:

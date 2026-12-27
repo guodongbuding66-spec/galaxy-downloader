@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import threading
 import time
 import tkinter as tk
@@ -48,11 +49,28 @@ def _window_exists(window: tk.Misc | None) -> bool:
         return False
 
 
-def _format_time(value: object) -> str:
+_HISTORY_TIMESTAMP = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]+)?)?"
+    r"(Z|[+-][0-9]{2}:?[0-9]{2})?\Z"
+)
+
+
+def _history_time_labels(value: object) -> tuple[str, str, str]:
+    """Table, narrow table and full detail; no inference or conversion of zones."""
     text = str(value or "").strip()
     if not text:
-        return "—"
-    return text.replace("T", " ").replace("Z", " UTC")[:22]
+        return "—", "—", "—"
+    match = _HISTORY_TIMESTAMP.fullmatch(text)
+    if not match:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+            return text, text, text
+        # Unrecognised values are still exact in detail. Don't turn them
+        # into fake clocks or let clipped fragments resemble UTC offsets.
+        return "…", "…", text
+    date, hm, seconds, zone = match.groups()
+    zone_label = " UTC" if zone == "Z" else (" " + zone if zone else "")
+    clock = hm + zone_label
+    return date[5:] + " " + clock, clock, date + " " + hm + (seconds or "") + zone_label
 
 
 def _safe_host(source_url: object) -> str:
@@ -196,6 +214,7 @@ def _history_rows(engine_module) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in load_history(engine_module):
         state = str(item.get("state") or "")
+        when, when_short, when_detail = _history_time_labels(item.get("finishedAt"))
         rows.append(
             {
                 "key": f"h:{item.get('id')}",
@@ -204,7 +223,9 @@ def _history_rows(engine_module) -> list[dict[str, Any]]:
                 "sourceHost": str(item.get("sourceHost") or ""),
                 "sourceUrl": str(item.get("sourceUrl") or ""),
                 "videoQuality": str(item.get("videoQuality") or "—"),
-                "when": _format_time(item.get("finishedAt")),
+                "when": when,
+                "whenShort": when_short,
+                "whenDetail": when_detail,
                 "label": str(item.get("fileName") or item.get("label") or "历史任务")[:220],
                 "detail": str(item.get("detail") or ""),
                 "advice": str(item.get("failureAdvice") or ""),
@@ -278,13 +299,13 @@ def _row_identity(row: dict[str, Any]) -> tuple[str, ...]:
     return (kind, key)
 
 
-def _tree_values(row: dict[str, Any]) -> tuple[str, ...]:
+def _tree_values(row: dict[str, Any], *, short_time: bool = False) -> tuple[str, ...]:
     state = str(row.get("state") or "—")
     return (
         STATE_LABELS.get(state, state),
         str(row.get("sourceHost") or "—"),
         str(row.get("videoQuality") or "—"),
-        str(row.get("when") or "—"),
+        str((row.get("whenShort") if short_time else None) or row.get("when") or "—"),
         str(row.get("label") or "—"),
         str(row.get("recoveryLabel") or row.get("failureLabel") or "—"),
     )
@@ -471,6 +492,9 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             minimum = max(minimum, max(cell_metrics.measure(value) for value in STATE_LABELS.values()) + 16)
         elif key == "quality":
             minimum = max(minimum, max(cell_metrics.measure(value) for value in ("HTTP", "HTTPS", "Magnet", "Torrent", "1080p")) + 16)
+        elif key == "when":
+            minimum = max(minimum, cell_metrics.measure("00:00 +00:00") + 16)
+            width = max(width, cell_metrics.measure("00-00 00:00 +00:00") + 16)
         elif key == "recovery":
             minimum = max(minimum, max(cell_metrics.measure(value) for value in (
                 "从头下载", "从头重试", "核验后续传", "核验后继续", "核验后重试",
@@ -498,6 +522,16 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     automatic_widths = {}
     manual_widths = {}
 
+    short_time = False
+    full_time_width = cell_metrics.measure("00-00 00:00 +00:00") + 16
+
+    def sync_time_density(_event=None):
+        nonlocal short_time
+        narrow = int(tree.column("when", "width")) < full_time_width
+        if narrow != short_time:
+            short_time = narrow
+            refresh()
+
     def fit_tree_columns(event):
         nonlocal last_tree_width
         if event.width == last_tree_width:
@@ -518,7 +552,16 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 key: max(minimums[key], manual_widths.get(key, preferred_widths[key]))
                 for key in columns if key != "task"
             }
-            excess = max(0, sum(widths.values()) + minimums["task"] - available)
+            reserved = sum(max(minimums[key], manual_widths.get(key, minimums[key]))
+                           for key in columns if key != "task")
+            # A wider window must actually reveal more of the task name.
+            # After column minima and deliberate user widths, reserve half
+            # of spare automatic space for the elastic filename; otherwise
+            # the optional date prefix and source width can consume every
+            # added pixel while the filename stays clipped to its minimum.
+            spare = max(0, available - reserved - minimums["task"])
+            task_target = minimums["task"] + spare // 2
+            excess = max(0, sum(widths.values()) + task_target - available)
             for key in ("source", "when", "recovery", "quality", "state"):
                 if key not in manual_widths:
                     reduction = min(excess, widths[key] - minimums[key])
@@ -543,7 +586,9 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             visible = max(0, round(total * (last - first)))
             if visible < available:
                 allocate(visible)
+        sync_time_density()
 
+    tree.bind("<ButtonRelease-1>", sync_time_density, add="+")
     tree.bind("<Configure>", fit_tree_columns, add="+")
 
     # Preserve the full details and advice rather than an unbounded label
@@ -839,7 +884,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         source = str(one.get("sourceUrl") or one.get("sourceHost") or "—")
         title_text = str(one.get("label") or "—")
         state_label = STATE_LABELS.get(str(one.get("state")), str(one.get("state")))
-        metadata = [str(one.get("videoQuality") or "—"), str(one.get("when") or "—"), source]
+        metadata = [str(one.get("videoQuality") or "—"), str(one.get("whenDetail") or one.get("when") or "—"), source]
         detail_var.set(f"{state_label} · {title_text}\n" + " · ".join(metadata) + (f"\n{detail}" if detail else ""))
         advice = str(one.get("advice") or "").strip()
         failure = str(one.get("failureLabel") or "").strip()
@@ -857,11 +902,11 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         query = query_var.get().strip().lower()
         filter_key = FILTERS.get(filter_var.get(), "")
         visible = [row for row in rows if _matches_filter(row, filter_key, query)]
-        signature = tuple((_row_identity(row), _tree_values(row)) for row in visible)
+        signature = tuple((_row_identity(row), _tree_values(row, short_time=short_time)) for row in visible)
         changed = signature != last_signature or len(rows) != last_total_count
         previous_keys = tuple(item[0] for item in last_signature)
         current_keys = tuple(item[0] for item in signature)
-        if not force and previous_keys == current_keys:
+        if previous_keys == current_keys:
             # Details, retry eligibility, source URLs and provider actions
             # can change without changing a single visible table cell. Keep
             # the selected key's complete current snapshot; update changed
@@ -873,15 +918,23 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                     tree.item(iid, values=entry[1])
         else:
             selected_keys = {_row_identity(row_by_iid[iid]) for iid in tree.selection() if iid in row_by_iid}
-            for iid in tree.get_children():
-                tree.delete(iid)
+            # A filter or provider refresh may move a surviving row to a
+            # different numeric iid. Preserve the keyboard cursor separately
+            # from selection, using its logical task identity, never its slot.
+            previous_focus = row_by_iid.get(tree.focus())
+            focused_key = _row_identity(previous_focus) if previous_focus is not None else None
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
             row_by_iid.clear()
             for index, (row, entry) in enumerate(zip(visible, signature)):
                 iid = str(index)
                 row_by_iid[iid] = row
                 tree.insert("", "end", iid=iid, values=entry[1])
-                if _row_identity(row) in selected_keys:
+                if entry[0] in selected_keys:
                     tree.selection_add(iid)
+                if entry[0] == focused_key:
+                    tree.focus(iid)
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
         last_total_count = len(rows)
@@ -1251,6 +1304,15 @@ def install_task_center(engine_module):
 
 
 def run_task_center_self_test() -> None:
+    for original, table, compact, detail in (
+        ("2026-12-27T07:20:00.123456789Z", "12-27 07:20 UTC", "07:20 UTC", "2026-12-27 07:20:00.123456789 UTC"),
+        ("2026-12-27T15:20:00+08:00", "12-27 15:20 +08:00", "15:20 +08:00", "2026-12-27 15:20:00 +08:00"),
+        ("2026-12-27T07:20:00-00:00", "12-27 07:20 -00:00", "07:20 -00:00", "2026-12-27 07:20:00 -00:00"),
+        ("2026-12-27T07:20:00", "12-27 07:20", "07:20", "2026-12-27 07:20:00"),
+        ("TZ TEST BUZZ", "…", "…", "TZ TEST BUZZ"),
+        ("", "—", "—", "—"),
+    ):
+        assert _history_time_labels(original) == (table, compact, detail)
     row = {
         "state": "failed",
         "sourceHost": "example.com",
