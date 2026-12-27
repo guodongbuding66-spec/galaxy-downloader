@@ -1,0 +1,32 @@
+{
+  "en": {
+    "summary": "Format support and limits",
+    "intro": "Convert still images to PNG, JPEG, WebP, BMP or TIFF in this browser. BMP input supports uncompressed Windows BMP24 (40-byte info header) and sRGB BMP32 with an explicit alpha mask (V5 header). Your files are not uploaded. JPEG, BMP24 and TIFF RGB fill transparency with white by default; exports do not preserve source metadata. GIF input supports one full-canvas still frame with a color table; animation and unsupported extensions are rejected.",
+    "tiff": "TIFF input: single-page Classic TIFF, 8-bit RGB or unassociated RGBA, top-left orientation, strip-based uncompressed or LZW (including horizontal prediction). Other variants, color profiles, unrecognized metadata or layout are rejected. TIFF decoded samples and output are each limited to 16 MiB."
+  },
+  "zh": {
+    "summary": "支持格式与文件限制",
+    "intro": "在浏览器内将静态图转为 PNG、JPEG、WebP、BMP 或 TIFF，不上传文件。BMP 输入支持未压缩的 Windows BMP24（40 字节信息头）与明确透明位掩码的 sRGB BMP32（V5 标头）。JPEG、BMP24 和 TIFF RGB 默认将透明区域填白；导出不保留原图元数据。 GIF 输入支持带调色板、覆盖整个画布的单帧静态图，不转换动图或含不支持扩展的 GIF。",
+    "tiff": "TIFF 输入仅支持单页经典 TIFF、8 位 RGB 或非预乘 RGBA、左上方向、条带存储的无压缩或 LZW（含水平预测）。其他变体、色彩配置、未识别的元数据或文件布局均不支持。TIFF 解码后的通道数据及输出文件均不超过 16 MiB。"
+  },
+  "zh-tw": {
+    "summary": "支援格式與檔案限制",
+    "intro": "在瀏覽器內將靜態圖轉為 PNG、JPEG、WebP、BMP 或 TIFF，不上傳檔案。BMP 輸入支援未壓縮的 Windows BMP24（40 位元組資訊標頭）與明確透明遮罩的 sRGB BMP32（V5 標頭）。JPEG、BMP24 和 TIFF RGB 預設將透明區域填白；匯出不保留原圖中繼資料。 GIF 輸入支援帶調色盤、覆蓋整個畫布的單影格靜態圖，不轉換動圖或含不支援擴充功能的 GIF。",
+    "tiff": "TIFF 輸入僅支援單頁經典 TIFF、8 位元 RGB 或非預乘 RGBA、左上方向、條帶儲存的無壓縮或 LZW（含水平預測）。其他變體、色彩描述檔、未識別中繼資料或檔案配置均不支援。TIFF 解碼後的通道資料與輸出檔案均不超過 16 MiB。"
+  },
+  "ja": {
+    "summary": "対応形式とファイル制限",
+    "intro": "静止画をブラウザー内で PNG、JPEG、WebP、BMP、TIFF に変換します。BMP 入力は非圧縮の Windows BMP24（40バイト情報ヘッダー）と明示的なアルファマスクを持つ sRGB BMP32（V5ヘッダー）に対応します。ファイルは送信されません。JPEG、BMP24、TIFF RGB の透明部分は既定で白になり、元のメタデータは保持されません。 GIF 入力は色テーブル付きでキャンバス全体を占める1フレームの静止画をサポートします。アニメーションや未対応の拡張は拒否します。",
+    "tiff": "TIFF入力は、単一ページの標準TIFF、各8ビットのRGBまたは非乗算RGBA、左上基準、ストリップ形式の非圧縮またはLZW（水平予測を含む）に限定されます。他の形式、カラープロファイル、未対応のメタデータやファイル構造は読み込めません。TIFFの復号サンプルと出力はそれぞれ16 MiBまでです。"
+  },
+  "es": {
+    "summary": "Formatos y límites",
+    "intro": "Convierte imágenes estáticas a PNG, JPEG, WebP, BMP o TIFF en este navegador, sin subir archivos. La entrada BMP admite BMP24 de Windows sin comprimir (cabecera de 40 bytes) y BMP32 sRGB con máscara alfa explícita (cabecera V5). JPEG, BMP24 y TIFF RGB usan blanco de forma predeterminada para la transparencia; no se conservan los metadatos originales. La entrada GIF admite un único fotograma estático de lienzo completo con tabla de colores; se rechazan animaciones y extensiones no compatibles.",
+    "tiff": "Entrada TIFF: TIFF clásico de una página, RGB de 8 bits o RGBA con alfa no premultiplicado, orientación superior izquierda, por tiras sin comprimir o LZW (incluida la predicción horizontal). Se rechazan otras variantes, perfiles de color, metadatos o estructuras no reconocidos. Las muestras decodificadas y la salida TIFF se limitan a 16 MiB cada una."
+  },
+  "ru": {
+    "summary": "Форматы и ограничения",
+    "intro": "Преобразуйте статичные изображения в PNG, JPEG, WebP, BMP или TIFF в браузере без загрузки файлов на сервер. Входной BMP поддерживает несжатый Windows BMP24 (40-байтовый заголовок) и sRGB BMP32 с явной альфа-маской (заголовок V5). В JPEG, BMP24 и TIFF RGB прозрачность по умолчанию заменяется белым фоном; исходные метаданные не сохраняются. Входной GIF: один статичный кадр во весь холст с таблицей цветов; анимация и неподдерживаемые расширения отклоняются.",
+    "tiff": "Входной TIFF: одностраничный классический TIFF, 8 бит на канал RGB или RGBA с непредумноженной альфой, начало в левом верхнем углу, полосы без сжатия или LZW (в том числе с горизонтальным предсказанием). Другие варианты, цветовые профили, неизвестные метаданные и структуры не поддерживаются. Декодированные данные и выходной TIFF ограничены 16 МиБ каждый."
+  }
+}

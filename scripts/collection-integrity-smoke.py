@@ -117,6 +117,13 @@ async def run(origin,chromium,locales):
                     await reader.get_by_role('link',name=title,exact=True).click()
                     await expect(reader.locator('#integrity-tool')).to_be_visible()
                     await expect(reader.get_by_role('heading',level=1,name=title)).to_be_visible()
+                    # The offline command fallback needs rendered glyphs, not
+                    # only textContent (a missing generic font can yield 0px).
+                    code=reader.locator('code')
+                    await expect(code).to_be_visible()
+                    await expect(code).to_contain_text('sha256sum -c SHA256SUMS')
+                    await expect(code).to_contain_text('shasum -a 256 -c SHA256SUMS')
+                    assert await code.evaluate("e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0}")
                     assert await reader.evaluate('document.documentElement.scrollWidth<=innerWidth')
                     inp=reader.locator('#integrity-folder')
                     run_button=reader.locator('#integrity-start')
@@ -183,6 +190,8 @@ async def run(origin,chromium,locales):
                         await expect(static_page.locator('#integrity-tool')).to_be_hidden()
                         await expect(static_page.get_by_role('link',name='SHA256SUMS')).to_be_visible()
                         assert 'sha256sum -c SHA256SUMS' in await static_page.locator('body').inner_text()
+                        await expect(static_page.locator('code')).to_be_visible()
+                        assert await static_page.locator('code').evaluate("e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0}")
                         await static.close()
                     assert not requests and not errors,(requests,errors)
                     print(json.dumps({'locale':lang,'width':width,'listedFiles':total,'imageBytes':len(png),'allListedSHA256':True,'missing':1,'sizeMismatch':1,'digestMismatch':1,'unlisted':1,'offlineHTTP':0,'overflow':0},ensure_ascii=False),flush=True)

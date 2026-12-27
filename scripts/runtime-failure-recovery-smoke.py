@@ -13,6 +13,9 @@ LABELS={'zh':'重新加载页面','zh-tw':'重新載入頁面','en':'Reload page
 TARGETS={'optional':r'/assets/runtime-services-[A-Za-z0-9_-]+\.js$',
          'core':r'/assets/unified-downloader-lower-sections-[A-Za-z0-9_-]+\.js$'}
 FIXTURE='https://example.invalid/runtime-recovery-owned'
+AFTER_LOCALE=FIXTURE+'-after-locale'
+TITLES={FIXTURE:'Owned runtime recovery proof',AFTER_LOCALE:'Owned locale continuity proof'}
+LANGUAGE_NAMES={'zh':'简体中文','ru':'Русский'}
 
 async def case(browser,origin,locale,kind,evidence=None):
     theme='dark' if locale in ('ru','zh','ja') else 'light'
@@ -25,12 +28,13 @@ async def case(browser,origin,locale,kind,evidence=None):
     async def route(r):
         req=r.request;u=urlsplit(req.url)
         if req.url.startswith(origin+'/'):
-            if req.is_navigation_request() and u.path=='/'+locale:docs.append(req.url)
+            if req.is_navigation_request() and u.path.lstrip('/') in LABELS:docs.append(req.url)
             if target.fullmatch(u.path) and blocked:
                 rejected.append(u.path);return await r.abort('failed')
-            if u.path=='/api/web-document' and req.method=='GET' and parse_qs(u.query).get('url')==[FIXTURE]:
-                calls.append(FIXTURE)
-                return await r.fulfill(json={'success':True,'data':{'title':'Owned runtime recovery proof','desc':'Synthetic text only','platform':'generic','url':FIXTURE,'type':'document','images':[]}})
+            source_url=parse_qs(u.query).get('url',[''])[0]
+            if u.path=='/api/web-document' and req.method=='GET' and source_url in TITLES:
+                calls.append(source_url)
+                return await r.fulfill(json={'success':True,'data':{'title':TITLES[source_url],'desc':'Synthetic text only','platform':'generic','url':source_url,'type':'document','images':[]}})
             if req.method=='GET' and not u.path.startswith('/api/') and req.resource_type!='media':return await r.continue_()
         denied.append(req.url);await r.abort()
     await ctx.route('**/*',route)
@@ -42,11 +46,11 @@ async def case(browser,origin,locale,kind,evidence=None):
     async def shot(stage):
         if evidence:
             path=evidence/f'{name}-{stage}.png';await page.screenshot(path=str(path));snapshots.append(path.name)
-    async def user_parse():
+    async def user_parse(source_url=FIXTURE):
         inp=page.locator('#url');await expect(inp).to_be_editable(timeout=15000)
-        await inp.fill(FIXTURE)
+        await inp.fill(source_url)
         await page.locator('form button[type=submit]').first.click()
-        await expect(page.get_by_role('heading',name='Owned runtime recovery proof',exact=True)).to_be_visible(timeout=20000)
+        await expect(page.get_by_role('heading',name=TITLES[source_url],exact=True)).to_be_visible(timeout=20000)
     async def check_recovery():
         fallback=page.locator('[data-core-runtime-recovery]')
         await expect(fallback).to_be_visible(timeout=15000)
@@ -72,6 +76,7 @@ async def case(browser,origin,locale,kind,evidence=None):
             await page.wait_for_timeout(100)
         assert rejected,(kind,locale,'target was not requested')
         geometry=None
+        changed_locale=None
         if kind=='optional':
             await user_parse()
             await page.wait_for_timeout(300)
@@ -79,6 +84,24 @@ async def case(browser,origin,locale,kind,evidence=None):
             assert len(calls)==1 and len(docs)==1
             await expect(page.locator('[data-core-runtime-recovery]')).to_have_count(0)
             await shot('continued')
+            # An optional module that failed before navigation must remain
+            # isolated after an ordinary locale change. Preserve actual focus,
+            # avoid a whole-document reload and prove a new parse is still usable.
+            changed_locale='ru' if locale=='zh' else 'zh'
+            def switch_label(code):
+                path=Path(__file__).resolve().parents[1]/'src/lib/i18n/dictionaries'/(code+'.json')
+                return json.loads(path.read_text())['page']['switchLanguageLabel']
+            old=page.locator('header').get_by_role('button',name=switch_label(locale),exact=True)
+            await old.press('Enter')
+            await page.get_by_role('menuitemradio',name=LANGUAGE_NAMES[changed_locale],exact=True).press('Enter')
+            await expect(page).to_have_url(origin+'/'+changed_locale+'?keep=Q%26A#main-content')
+            new=page.locator('header').get_by_role('button',name=switch_label(changed_locale),exact=True)
+            await expect(new).to_be_focused(timeout=3000)
+            await expect(page.locator('[data-core-runtime-recovery]')).to_have_count(0)
+            assert len(docs)==1 and len(rejected)==1 and calls==[FIXTURE]
+            await user_parse(AFTER_LOCALE)
+            assert calls==[FIXTURE,AFTER_LOCALE] and len(docs)==1
+            await shot('locale-continued')
         else:
             link,geometry=await check_recovery()
             assert not calls and len(docs)==1
@@ -105,7 +128,7 @@ async def case(browser,origin,locale,kind,evidence=None):
         assert not errors,errors
         result={'case':name,'result':'pass','viewport':width,'theme':theme,'faults':rejected,
                 'documentRequests':docs,'parseCalls':calls,'uncaughtPageErrors':errors,'consoleErrors':console,
-                'blockedNonFixture':denied,'recoveryGeometry':geometry,'screens':snapshots}
+                'blockedNonFixture':denied,'recoveryGeometry':geometry,'changedLocale':changed_locale,'screens':snapshots}
         print(json.dumps(result,ensure_ascii=False),flush=True)
         return result
     except BaseException as error:

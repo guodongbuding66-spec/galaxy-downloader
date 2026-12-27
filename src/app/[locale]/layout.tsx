@@ -145,7 +145,9 @@ export default async function RootLayout({
     return (
         <html lang={htmlLang} suppressHydrationWarning>
             <body className="antialiased">
-                <RuntimeFailureBoundary key={locale} fallback={<CoreRuntimeRecovery locale={locale} />}>
+                {/* Locale changes update the existing shell so its keyboard focus and
+                    dialog triggers survive. A failed shell retries via a native reload. */}
+                <RuntimeFailureBoundary fallback={<CoreRuntimeRecovery locale={locale} />}>
                     <AppI18nProvider locale={locale} dictionary={dict}>
                         <DeferredRuntimeServices />
                         <ThemeProvider

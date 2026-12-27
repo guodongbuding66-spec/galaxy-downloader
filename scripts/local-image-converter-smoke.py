@@ -17,7 +17,104 @@ from zipfile import ZipFile
 from playwright.async_api import async_playwright, expect
 
 
-async def run(origin, chromium):
+# Snapshot of the unchanged pre-workspace format/safety disclosure. An
+# intentional copy update must update the receipt explicitly; a missing
+# paragraph, truncation or failed localization cannot be mistaken for success.
+DISCLOSURE_COPY=json.loads((Path(__file__).resolve().parents[1]/'fixtures/image-format-disclosure-copy.json').read_text())
+
+async def check_disclosure(page,locale,gif_fragment,screens=None):
+    expected=DISCLOSURE_COPY[locale]
+    spec=page.locator('[data-image-source-pane] details[data-image-specs]')
+    opener=spec.locator('summary')
+    chevron=opener.locator('[data-image-specs-chevron]')
+    async def angle(expected_angle):
+        # Tailwind v4 can use the CSS rotate property rather than a transform
+        # matrix. Verify the actual computed visible indicator in either form.
+        await page.wait_for_function("""wanted=>{
+            const e=document.querySelector('[data-image-specs-chevron]');if(!e)return false;
+            const s=getComputedStyle(e),m=s.transform==='none'?new DOMMatrix():new DOMMatrix(s.transform);
+            const value=(s.rotate==='none'?0:parseFloat(s.rotate)||0)+Math.atan2(m.b,m.a)*180/Math.PI;
+            return Math.abs(value-wanted)<.2
+        }""",arg=expected_angle)
+        return await chevron.evaluate("""e=>{const s=getComputedStyle(e),m=s.transform==='none'?new DOMMatrix():new DOMMatrix(s.transform);
+            const value=(s.rotate==='none'?0:parseFloat(s.rotate)||0)+Math.atan2(m.b,m.a)*180/Math.PI;
+            const duration=Math.max(...s.transitionDuration.split(',').map(v=>v.trim().endsWith('ms')?parseFloat(v):parseFloat(v)*1000));
+            return {angle:value,durationMs:duration,transition:s.transitionProperty}
+        }""")
+    await expect(spec).to_have_count(1)
+    await expect(opener).to_have_text(expected['summary'])
+    await expect(opener).to_be_visible()
+    assert await spec.evaluate("e=>!e.open")
+    await opener.evaluate("e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})")
+    g=await opener.evaluate("""e=>{
+        const r=e.getBoundingClientRect(),p=(x,y)=>e.contains(document.elementFromPoint(x,y));
+        return {w:r.width,h:r.height,inside:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,
+             hit:[p(r.x+r.width/2,r.y+r.height/2),p(r.x+4,r.y+4),p(r.right-4,r.y+4),
+                  p(r.x+4,r.bottom-4),p(r.right-4,r.bottom-4)].every(Boolean)}
+    }""")
+    assert g['w']>=44 and g['h']>=44 and g['inside'] and g['hit'],(locale,g)
+    await opener.focus()
+    await expect(opener).to_be_focused()
+    closed_state=await angle(0)
+    assert 90<=closed_state['durationMs']<=110,closed_state
+    if screens:await page.screenshot(path=str(screens/(locale+'-format-closed.png')))
+    await opener.press('Enter')
+    assert await spec.evaluate("e=>e.open")
+    await expect(opener).to_be_focused()
+    await expect(page.get_by_text(gif_fragment,exact=False)).to_be_visible()
+    open_state=await angle(90)
+    assert 90<=open_state['durationMs']<=110,open_state
+    await opener.press('Enter')
+    assert await spec.evaluate("e=>!e.open")
+    await expect(opener).to_be_focused()
+    await angle(0)
+    await opener.click()
+    assert await spec.evaluate("e=>e.open")
+    await angle(90)
+    paragraphs=spec.locator('div > p')
+    await expect(paragraphs).to_have_count(2)
+    await expect(paragraphs.nth(0)).to_have_text(expected['intro'])
+    await expect(paragraphs.nth(1)).to_have_text(expected['tiff'])
+    await expect(spec.locator('[data-image-tiff-scope]')).to_have_text(expected['tiff'])
+    # Re-run the original GIF note visibility assertion after a genuine
+    # activation. Both complete paragraphs must remain naturally scrollable.
+    await expect(page.get_by_text(gif_fragment,exact=False)).to_be_visible()
+    for i in range(2):
+        para=paragraphs.nth(i)
+        await expect(para).to_be_visible()
+        await para.evaluate("e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})")
+        no_clip=await para.evaluate("""e=>{
+            const r=e.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(e);
+            const rects=[...range.getClientRects()],s=getComputedStyle(e);
+            return e.scrollWidth<=e.clientWidth+1&&e.scrollHeight<=e.clientHeight+1&&r.left>=0&&r.right<=innerWidth+1&&
+                rects.length>0&&rects.every(x=>x.left>=0&&x.right<=innerWidth+1)&&
+                parseFloat(s.fontSize)>=13&&parseFloat(s.lineHeight)/parseFloat(s.fontSize)>=1.4
+        }""")
+        assert no_clip,(locale,i)
+        if screens:await page.screenshot(path=str(screens/(locale+f'-format-open-{i+1}.png')))
+    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    await opener.press('Enter')
+    assert await spec.evaluate("e=>!e.open")
+    await expect(opener).to_be_focused()
+    await angle(0)
+    await page.emulate_media(reduced_motion='reduce')
+    await opener.press('Enter')
+    reduced_open=await angle(90)
+    assert reduced_open['transition']=='none' or reduced_open['durationMs']<=.02,reduced_open
+    await opener.press('Enter')
+    reduced_closed=await angle(0)
+    assert reduced_closed['transition']=='none' or reduced_closed['durationMs']<=.02,reduced_closed
+    assert await spec.evaluate("e=>!e.open")
+    await expect(opener).to_be_focused()
+    await page.emulate_media(reduced_motion='no-preference')
+    print(json.dumps({'formatDisclosure':locale,'width':320,'label':expected['summary'],'target':g,
+                       'nativeKeyboardAndClick':True,'bothFullParagraphs':True,'noTextOverflow':True,
+                       'indicator':{'normalClosed':closed_state,'normalOpen':open_state,'reducedOpen':reduced_open,'reducedClosed':reduced_closed}},
+                       ensure_ascii=False),flush=True)
+
+
+async def run(origin, chromium, screens=None):
+    if screens:screens.mkdir(parents=True,exist_ok=False)
     if urlsplit(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise ValueError("local app server required")
     async with async_playwright() as pw:
@@ -604,7 +701,7 @@ async def run(origin, chromium):
                 await expect(page.locator("input[type=file]")).to_have_attribute("accept",re.compile(r"\.gif"))
                 gif_note={"en":"GIF input supports one full-canvas still frame","zh":"GIF 输入支持带调色板",
                     "zh-tw":"GIF 輸入支援帶調色盤","ja":"GIF 入力は色テーブル付き","es":"La entrada GIF admite un único fotograma","ru":"Входной GIF: один статичный кадр"}
-                await expect(page.get_by_text(gif_note[loc],exact=False)).to_be_visible()
+                await check_disclosure(page,loc,gif_note[loc],screens)
                 assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 await page.locator("#image-maximum-side").fill("")
                 await file_input.set_input_files([gf("local.gif",local_gif)])
@@ -624,5 +721,6 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--origin",required=True)
     parser.add_argument("--chromium")
+    parser.add_argument("--screens",type=Path)
     options=parser.parse_args()
-    asyncio.run(run(options.origin.rstrip("/"),options.chromium))
+    asyncio.run(run(options.origin.rstrip("/"),options.chromium,options.screens))

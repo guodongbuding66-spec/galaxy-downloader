@@ -1,10 +1,12 @@
 import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
 import JSZip from 'jszip'
 import {afterEach, expect, it, vi} from 'vitest'
 import {buildCollectionArchive} from '@/lib/collection-archive-builder'
 import {collectionLabels} from '@/lib/collection-labels'
 import {collectionImages, type ContentData} from '@/lib/content-collection'
 import {buildOfflineReader,offlineCollectionMarkdown} from '@/lib/collection-offline-reader'
+import {buildIntegrityVerifier} from '@/lib/collection-integrity-verifier'
 import {i18n} from '@/lib/i18n/config'
 import {READER_SEARCH_SCRIPT,READER_SEARCH_SCRIPT_HASH} from '@/lib/collection-reader-search'
 
@@ -97,4 +99,21 @@ it('omits malformed optional author/date metadata without breaking the readable 
   expect(html).toContain('Original text')
   expect(html).not.toContain('[object Object]')
   expect(html).not.toContain('12345')
+})
+
+
+it('uses the app multi-platform font stack in both stand-alone archive pages without loading fonts',()=>{
+  const app=readFileSync(new URL('../src/app/globals.css',import.meta.url),'utf8')
+  const declared=app.match(/font-family:\s*([^;]+);/)?.[1]
+  expect(declared).toBeTruthy()
+  const family=declared!.replace(/\s*,\s*/g,',')
+  for(const locale of i18n.locales){
+    const copy=collectionLabels[locale]
+    for(const html of [buildOfflineReader([],locale,copy),buildIntegrityVerifier(locale,copy)]){
+      const css=html.match(/<style>([\s\S]*?)<\/style>/)?.[1]
+      expect(css).toContain('font:16px/1.6 '+family)
+      expect(css).not.toMatch(/@font-face|url\(/i)
+      expect(html).toContain('connect-src &#39;none&#39;')
+    }
+  }
 })

@@ -42,6 +42,93 @@ LOCALES = [
 ]
 
 
+async def begin_failure_watch(page, start):
+    # Observe pre-existing live-region identity and every actual toast from
+    # before activation. A post-hoc selector would miss a brief duplicate.
+    await start.wait_for(state='visible', timeout=30000)
+    # The real deferred Sonner host must be mounted as a negative control;
+    # otherwise absence of a toast could simply be an uninitialized notifier.
+    await page.locator('section[aria-live="polite"][aria-relevant="additions text"][aria-atomic="false"]').wait_for(state='attached',timeout=10000)
+    await start.evaluate("""b=>{
+        const panel=b.closest('[data-download-settings]');
+        const initial=panel.querySelector(':scope > p[role=alert][aria-atomic=true]');
+        if(!initial||initial.textContent.trim()||!initial.id)throw Error('Persistent empty export live region is absent');
+        const state=window.__finishedFileFeedback={initial,toastTexts:new Set(),errorToasts:new Set()};
+        const sample=(node)=>{
+            if(!node||node.nodeType!==1)return;
+            const all=[...(node.matches('[data-sonner-toast]')?[node]:[]),...node.querySelectorAll('[data-sonner-toast]')];
+            for(const n of all){const text=n.textContent.trim();if(text)state.toastTexts.add(text);if(n.dataset.type==='error')state.errorToasts.add(n);}
+        };
+        const collect=records=>{for(const m of records){
+            const t=m.target.nodeType===1?m.target:m.target.parentElement;
+            sample(t?.closest('[data-sonner-toast]'));
+            for(const n of m.addedNodes)sample(n);
+            for(const n of m.removedNodes)sample(n);
+        }sample(document.body);};
+        state.observer=new MutationObserver(collect);
+        state.observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['data-type']});
+        sample(document.body);
+    }""")
+
+
+def require_failure_feedback(feedback):
+    # Validate the measurements rather than allowing a truthy locator/receipt
+    # to conceal a second notification, detached error or unreachable retry.
+    expected_flags=('sameLiveRegion','roleAlert','atomic','descriptionAttached','onlyUniqueId','inlineVisible',
+                    'inlineHit','noOverflow','retryEnabled','retryVisible','noRawDiagnostic')
+    assert all(feedback.get(k) is True for k in expected_flags), feedback
+    assert all(type(feedback[k]) is int for k in ('inlineCount','duplicateToasts','errorToasts')),feedback
+    assert feedback['inlineCount']==1 and feedback['duplicateToasts']==0 and feedback['errorToasts']==0, feedback
+    assert feedback['font']>=13 and feedback['line']>=18 and feedback['retryHeight']>=40, feedback
+    assert len(feedback['retryHits'])==5 and all(v is True for v in feedback['retryHits']), feedback
+
+
+def require_initial_engine_probes(fault, requests):
+    # Only actual pinned public core assets are expected after intentionally
+    # denying every local engine asset. This fixture aborts these requests,
+    # as its ordinary success gate does. They are not retry media requests.
+    hosts=('cdn.jsdelivr.net','cdn.jsdmirror.com')
+    single=tuple(f'https://{host}/npm/@ffmpeg/core@0.12.9/dist/esm/' for host in hosts)
+    multi=tuple(f'https://{host}/npm/@ffmpeg/core-mt@0.12.9/dist/esm/' for host in hosts)
+    allowed={base+name for base in single+multi for name in ('ffmpeg-core.js','ffmpeg-core.wasm')}
+    allowed.update(base+'ffmpeg-core.worker.js' for base in multi)
+    assert len(requests)==len(set(requests)) and set(requests)<=allowed, requests
+    if fault=='engine-error':
+        # A cancelled parallel sibling need not have reached interception,
+        # but both configured single-thread candidates must have been tried.
+        assert all(any(url.startswith(base) for url in requests) for base in single), requests
+        mt=tuple(any(url.startswith(base) for url in requests) for base in multi)
+        assert mt[0]==mt[1], requests
+    else:
+        assert fault=='media-error' and not requests, requests
+
+
+async def measure_failure_feedback(page, start, inline, expected, diagnostics):
+    await inline.scroll_into_view_if_needed()
+    await start.scroll_into_view_if_needed()
+    return await start.evaluate("""(b,p)=>{
+        const w=window.__finishedFileFeedback,a=w.initial;
+        const panel=b.closest('[data-download-settings]');
+        const alerts=[...panel.querySelectorAll('p[role=alert]')].filter(n=>n.textContent.trim()===p.expected);
+        const r=a.getBoundingClientRect(),d=b.getBoundingClientRect(),cs=getComputedStyle(a);
+        const rectVisible=z=>z.width>0&&z.height>0&&z.left>=-1&&z.right<=innerWidth+1&&z.top>=0&&z.bottom<=innerHeight+1;
+        const hit=(el,x,y)=>el.contains(document.elementFromPoint(x,y));
+        const points=[[d.left+d.width/2,d.top+d.height/2],[d.left+6,d.top+6],[d.right-6,d.top+6],[d.left+6,d.bottom-6],[d.right-6,d.bottom-6]];
+        return {sameLiveRegion:a.isConnected&&alerts[0]===a&&a.matches('[data-browser-export-error]'),
+            roleAlert:a.getAttribute('role')==='alert',atomic:a.getAttribute('aria-atomic')==='true',
+            descriptionAttached:!!a.id&&b.getAttribute('aria-describedby')===a.id&&document.getElementById(a.id)===a,
+            onlyUniqueId:[...document.querySelectorAll('[id]')].filter(n=>n.id===a.id).length===1,
+            inlineCount:alerts.length,inlineVisible:rectVisible(r)&&cs.visibility==='visible'&&cs.display!=='none',
+            inlineHit:hit(a,r.left+r.width/2,r.top+r.height/2),
+            noOverflow:a.scrollWidth<=a.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1,
+            font:parseFloat(cs.fontSize),line:parseFloat(cs.lineHeight),retryHeight:d.height,
+            retryVisible:rectVisible(d),retryEnabled:!b.disabled,retryHits:points.map(([x,y])=>hit(b,x,y)),
+            duplicateToasts:[...w.toastTexts].filter(t=>t.includes(p.expected)).length,
+            errorToasts:w.errorToasts.size,
+            noRawDiagnostic:p.diagnostics.every(v=>!document.body.innerText.includes(v))};
+    }""",{'expected':expected,'diagnostics':diagnostics})
+
+
 async def smoke(args):
     origin = args.origin.rstrip('/')
     site = urlsplit(origin)
@@ -53,6 +140,7 @@ async def smoke(args):
             raise ValueError('Evidence captures require a loopback origin')
         evidence_dir.mkdir(parents=True,exist_ok=True)
     evidence=[]
+    failure_evidence=[]
     source = 'https://gallery.example.invalid/watch/synthetic-colour'
     sources = {kind: f'https://fixtures.example.invalid/{basename}' for kind, basename in
                [('video', 'video.mp4'), ('audio', 'audio.m4a')]}
@@ -144,6 +232,7 @@ async def smoke(args):
                         start = page.get_by_role('button', name=browser_button, exact=True)
                         stop = page.get_by_role('button', name=cancel_button, exact=True)
                         if fault:
+                            await begin_failure_watch(page,start)
                             await start.click()
                             if fault == 'engine-error':
                                 await asyncio.wait_for(hold.wait(), timeout=30)
@@ -153,11 +242,9 @@ async def smoke(args):
                             inline = page.get_by_role('alert').filter(has_text=expected)
                             await inline.wait_for(state='visible', timeout=10000)
                             assert (await inline.inner_text()).strip() == expected
-                            # The full visible error toast, not just the title, must
-                            # match the localized copy; no raw exception may leak.
-                            toast = page.locator('[data-sonner-toast][data-type="error"]')
-                            await toast.wait_for(state='visible', timeout=4000)
-                            assert (await toast.inner_text()).strip() == expected, await toast.inner_text()
+                            # R93 deliberately replaced the redundant error toast
+                            # with one persistent exact localized live alert. Fail
+                            # on duplicate toasts or inaccessible inline feedback.
                             await start.wait_for(state='visible', timeout=4000)
                             assert await start.is_enabled() and not await stop.is_visible()
                             assert not downloads and not errors, (downloads, errors)
@@ -169,9 +256,81 @@ async def smoke(args):
                                 raw in diagnostic_errors[0] for raw in diagnostics), diagnostic_errors
                             assert bool(cores) == (fault == 'engine-error'), cores
                             assert ('video', 'GET') in media, media
-                            print(json.dumps({'case': fault, 'locale': locale, 'message': expected,
-                                              'retryEnabled': True, 'downloads': len(downloads)},
-                                             ensure_ascii=False), flush=True)
+                            assert not await page.get_by_text('100%',exact=True).count()
+                            # Preserve the original full desktop navigation and
+                            # fault checks above, then prove the same state at 320px.
+                            feedbacks={}
+                            original_viewport=page.viewport_size
+                            for width in ('original','320'):
+                                if width=='320':
+                                    await page.set_viewport_size({'width':320,'height':844})
+                                    await page.wait_for_timeout(150)
+                                feedback=await measure_failure_feedback(page,start,inline,expected,diagnostics+('Controlled media failure','EngineStartupError','Final media export failed:'))
+                                require_failure_feedback(feedback)
+                                if width=='320':assert feedback['retryHeight']>=44,feedback
+                                feedbacks[width]=feedback
+                                assert not downloads and not errors
+                                assert (await inline.inner_text()).strip()==expected
+                                if evidence_dir:
+                                    name=f'mux-{case}-{locale}-{width}.png'
+                                    await page.screenshot(path=evidence_dir/name,animations='disabled')
+                                    feedbacks[width]['screenshot']=name
+                            external_before=list(external_core)
+                            require_initial_engine_probes(fault,external_before)
+                            row={'case':fault,'locale':locale,'message':expected,'retryEnabled':True,'downloads':len(downloads),
+                                 'faultDiagnosticCount':len(diagnostic_errors),'feedback':feedbacks,
+                                 'initialBlockedCoreAssets':external_before}
+                            # Independently prove that actually using the retry
+                            # after restoring the controlled failure works, for
+                            # each fault type (English keyboard activation).
+                            if locale=='en':
+                                await page.set_viewport_size(original_viewport)
+                                core_offset,media_offset,worker_offset=len(cores),len(media),len(workers)
+                                fault=None
+                                async with page.expect_download(timeout=100000) as saved:
+                                    await start.focus()
+                                    await start.press('Enter')
+                                retry=await saved.value
+                                output=root/'retry-result.mp4'
+                                assert retry.suggested_filename.endswith('.mp4')
+                                await retry.save_as(str(output))
+                                probe=json.loads(cmd('ffprobe','-v','error','-show_streams','-of','json',str(output)))
+                                video,audio=probe['streams']
+                                assert (video['codec_name'],video['width'],video['height'])==('h264',96,96),probe
+                                assert (audio['codec_name'],audio['sample_rate'])==('aac','16000'),probe
+                                assert all(abs(float(t['duration'])-3)<.1 for t in (video,audio))
+                                cmd('ffmpeg','-nostdin','-v','error','-xerror','-i',str(output),'-f','null','-')
+                                await page.get_by_text('100%',exact=True).wait_for(timeout=4000)
+                                await start.wait_for(state='visible',timeout=4000)
+                                # Both attempts have distinct network scopes:
+                                # an intentionally failed engine may have tried
+                                # public fallback assets before this retry, but
+                                # the restored local engine must not add any.
+                                recovery={'downloads':len(downloads),'pageErrors':list(errors),'diagnosticCount':len(diagnostic_errors),
+                                          'externalCoreBefore':external_before,'externalCoreAfter':list(external_core),
+                                          'localCoreRequests':cores[core_offset:],'mediaRequests':media[media_offset:],
+                                          'newWorkers':workers[worker_offset:]}
+                                assert len(downloads)==1 and not errors and len(diagnostic_errors)==1,recovery
+                                assert external_core==external_before,recovery
+                                assert {'/ffmpeg-core/ffmpeg-core.js','/ffmpeg-core/ffmpeg-core.wasm.part-0','/ffmpeg-core/ffmpeg-core.wasm.part-1'}<=set(cores[core_offset:]),recovery
+                                assert {kind for kind,method in media[media_offset:] if method=='GET'}=={'audio','video'},recovery
+                                assert any('mux-worker' in urlsplit(url).path and urlsplit(url).netloc==site.netloc for url in workers[worker_offset:]),recovery
+                                assert not await page.locator('[data-browser-export-error]').count()
+                                assert await start.get_attribute('aria-describedby') is None
+                                assert await start.is_enabled() and not await stop.is_visible()
+                                row['successfulRetry']={'bytes':output.stat().st_size,'sha256':hashlib.sha256(output.read_bytes()).hexdigest(),
+                                                        'fullDecode':True,'tracks':['h264 96x96','aac mono 16000Hz'],'downloads':len(downloads),
+                                                        'recoveryNetwork':recovery}
+                                if evidence_dir:
+                                    retry_name=f'mux-{case}-{locale}-recovered'
+                                    await page.screenshot(path=evidence_dir/(retry_name+'.png'),animations='disabled')
+                                    (evidence_dir/(retry_name+'.mp4')).write_bytes(output.read_bytes())
+                                    row['successfulRetry']['screenshot']=retry_name+'.png'
+                                    row['successfulRetry']['file']=retry_name+'.mp4'
+                            print(json.dumps(row,ensure_ascii=False),flush=True)
+                            if evidence_dir:
+                                failure_evidence.append(row)
+                                (evidence_dir/'mux-failure-evidence.json').write_text(json.dumps(failure_evidence,ensure_ascii=False,indent=2),encoding='utf-8')
                             continue
                         if cancel:
                             await start.click()
@@ -213,6 +372,7 @@ async def smoke(args):
                         if evidence_dir:
                             name=f"mux-{case}-{locale}.png"
                             await page.screenshot(path=evidence_dir/name,full_page=True,animations='disabled')
+                            (evidence_dir/f"mux-{case}-{locale}.mp4").write_bytes(output.read_bytes())
                             evidence.append({"fixtureScope":"self-created silent colour + digital silence",
                                 "evidence":"COMPLETE_FILE_FIXTURE","realUiDownload":True,
                                 "case":case,"bytes":output.stat().st_size,
