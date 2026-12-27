@@ -19,7 +19,7 @@ def outcomes(passed, rejected=()):
 
 EXPECTED = {
     "media": {
-        "hls-default-audio": outcomes(("final-default","final-explicit","final-audio-off"),("final-denied","final-partial","final-ambiguous","final-missing","raw-external","raw-missing")),
+        "hls-default-audio": outcomes(("final-default","final-explicit","final-audio-off"),("final-denied","final-partial","final-ambiguous","final-missing","final-inband-missing","final-inband-missing-off","raw-external","raw-missing")),
         "hls-container": outcomes(("ts", "fmp4", "ts-whole-206"), ("ts-mismatch", "map-mismatch", "fragment-mismatch", "wrong-range", "ts-partial-206", "child-partial-206")),
         "hls-range": outcomes(("right","whole-206"), ("wrong", "ignored", "hidden", "short", "malformed", "malformed-offset", "partial-whole-206")),
         "video-export": outcomes(("muxed-direct", "muxed-job", "separate-match", "full-206", "retry-complete"),
@@ -73,6 +73,7 @@ def png_dimensions(data: bytes) -> tuple[int, int]:
 def verify_checks(suite, case, outcome, checks):
     assert isinstance(checks, dict)
     if suite == "hls-default-audio":
+        assert EXPECTED["media"][suite].get(case)==outcome
         required=["master.m3u8"]+([] if case.startswith("raw-") else ["video/child.m3u8","video/v.ts"])
         if case in ("final-default","final-partial"): required+=["audio/default.m3u8","audio/tracks/silence.ts"]
         if case=="final-denied": required+=["audio/default.m3u8"]
@@ -80,14 +81,14 @@ def verify_checks(suite, case, outcome, checks):
         assert checks.get("mediaRequests")==required and checks.get("pageErrors")==0
         if outcome=="PASS":
             assert checks.get("downloads")==1 and checks.get("fullDecode") is True and positive(checks.get("bytes")) and hex_digest(checks.get("sha256"),64)
-            assert hex_digest(checks.get("fullVideoSha256"),64)
+            assert checks.get("fullVideoSha256")=="8ea21d32a2b137fa64b10c928a59f1046d2c776b02a10ef9db91699ab63da3fc"
             streams=checks["streams"]; assert len(streams)==(1 if case=="final-audio-off" else 2)
             assert streams[0]["codec_name"]=="h264" and streams[0]["nb_frames"]=="8" and float(streams[0]["duration"])==1
             if case=="final-audio-off":assert checks.get("fullPcmSha256") is None
             else:assert checks["fullPcmSha256"]==hashlib.sha256(bytes(98304)).hexdigest() and streams[1]["codec_name"]=="aac" and streams[1]["sample_rate"]=="48000" and abs(float(streams[1]["duration"])-1.024)<0.002
         else:
             assert checks.get("downloads")==0 and checks.get("retryAvailable") is True
-    if suite in ("hls-container","hls-range","video-export"):
+    elif suite in ("hls-container","hls-range","video-export"):
         assert checks.get("pageErrors") == 0
         if outcome == "PASS":
             assert positive(checks.get("bytes")) and hex_digest(checks.get("sha256"),64) and checks.get("fullDecode") is True

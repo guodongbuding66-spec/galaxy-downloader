@@ -8,7 +8,7 @@ from urllib.parse import urlsplit, parse_qs
 from playwright.async_api import async_playwright
 from qa_evidence import capture, capture_failure, target
 
-CASES=('final-default','final-explicit','final-audio-off','final-denied','final-partial','final-ambiguous','final-missing','raw-external','raw-missing')
+CASES=('final-default','final-explicit','final-audio-off','final-denied','final-partial','final-ambiguous','final-missing','final-inband-missing','final-inband-missing-off','raw-external','raw-missing')
 ROOT=Path(__file__).resolve().parents[1]/'fixtures'
 BASE='https://owned.example.invalid/'
 SRC=BASE+'post'
@@ -22,6 +22,8 @@ def master(case):
     missing=case in ('final-missing','raw-missing')
     arms='#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="primary",NAME="Unavailable alternative",DEFAULT=NO,AUTOSELECT=YES,URI="never.m3u8"\n'
     arms+='#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="primary",NAME="Owned silence",DEFAULT='+('NO' if case=='final-ambiguous' else 'YES')+',AUTOSELECT=YES,URI="audio/default.m3u8"\n'
+    if case.startswith('final-inband-missing'):
+        arms='#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="primary",NAME="Embedded",DEFAULT=YES,AUTOSELECT=YES\n'
     return '#EXTM3U\n#EXT-X-VERSION:6\n'+arms+'#EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS="avc1.64000a,mp4a.40.2",AUDIO="'+('missing' if missing else 'primary')+'"\nvideo/child.m3u8\n'
 
 async def exercise(browser,origin,case,folder):
@@ -30,7 +32,7 @@ async def exercise(browser,origin,case,folder):
     page=await ctx.new_page();calls=[];rejects=[];errors=[];downloads=[]
     page.on('download',lambda d:downloads.append(d));page.on('pageerror',lambda e:errors.append(str(e)))
     video=ROOT/'video-source-real-hls.mpegts';audio=ROOT/'hls-external-silence-48k.mpegts'
-    separate=case in ('final-explicit','final-audio-off')
+    separate=case in ('final-explicit','final-audio-off','final-inband-missing-off')
     raw=case.startswith('raw-')
     async def route(r):
         req=r.request; bits=urlsplit(req.url);cors={'Access-Control-Allow-Origin':'*','Cross-Origin-Resource-Policy':'cross-origin'}
@@ -57,7 +59,7 @@ async def exercise(browser,origin,case,folder):
         inp=page.locator('#url');await inp.fill(SRC);await page.locator('form').filter(has=inp).locator('button[type=submit]').click()
         start=page.get_by_role('button',name='浏览器下载' if raw else '浏览器备用下载',exact=True)
         await start.wait_for(timeout=30000)
-        if case=='final-audio-off':await page.get_by_role('checkbox',name='合并音频',exact=True).uncheck(timeout=8000)
+        if case in ('final-audio-off','final-inband-missing-off'):await page.get_by_role('checkbox',name='合并音频',exact=True).uncheck(timeout=8000)
         if ok:
             async with page.expect_download(timeout=90000) as event:await start.press('Enter')
             dest=folder/(case+'.mp4');await (await event.value).save_as(dest)
@@ -76,7 +78,7 @@ async def exercise(browser,origin,case,folder):
                 with dest_target.with_suffix('.mp4').open('xb') as fp:fp.write(body)
         else:
             await start.press('Enter')
-            needle='原始分片无法确认' if raw else '无法访问媒体或确认访问权限' if case=='final-denied' else '来源未返回完整的媒体文件' if case=='final-partial' else '此播放列表无法确定唯一的默认音轨'
+            needle='原始分片无法确认' if raw else '无法访问媒体或确认访问权限' if case=='final-denied' else '来源未返回完整的媒体文件' if case=='final-partial' else '生成最终视频失败' if case.startswith('final-inband-missing') else '此播放列表无法确定唯一的默认音轨'
             await page.get_by_role('alert').filter(has_text=needle).wait_for(timeout=35000)
             retry=page.get_by_role('button',name='重试' if raw else '浏览器备用下载',exact=True)
             assert await retry.is_enabled();proof={'retryAvailable':True}
