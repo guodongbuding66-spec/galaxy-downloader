@@ -91,7 +91,9 @@ async def run(a):
                     await specs.locator('summary').press('Enter')
                     await page.evaluate('scrollTo(0,0)');await snap('01-empty')
                     # Drive the real file picker so hydration/labels/disabled state are exercised.
-                    async with page.expect_file_chooser() as waiting: await inp.click()
+                    async with page.expect_file_chooser() as waiting:
+                        if locale=='en' and width>=1024:await inp.press('Enter')
+                        else:await inp.click()
                     await (await waiting.value).set_files(files)
                     rows=main.locator('[data-image-queue-row]');await expect(rows).to_have_count(8)
                     await expect(start).to_be_enabled()

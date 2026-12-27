@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse, hashlib, io, json, zipfile
 from pathlib import Path
 from importlib import import_module
-_png = import_module("local-image-layout-smoke")
+import qa_small_png as _png
 _dimensions = import_module("verify-qa-evidence").png_dimensions
 
 LOCALES={'en':[(1366,'light'),(320,'dark')],'zh':[(1366,'dark'),(320,'light')],
@@ -53,16 +53,20 @@ def verify_folder(root: Path):
         req(row['sha256']=={FILES[0]:digest(raw),'galaxy-images.zip':digest(z)},'Wrong output checksum')
         verify_png(raw,1)
         with zipfile.ZipFile(io.BytesIO(z)) as archive:
-            req(archive.namelist()==FILES and archive.testzip() is None,'Wrong ZIP members')
+            req(archive.namelist()==FILES and all(0<e.file_size<=65536 for e in archive.infolist()),'Wrong ZIP members or sizes')
+            req(archive.testzip() is None,'Bad ZIP checksum')
             req(archive.read(FILES[0])==raw,'Individual output differs from ZIP')
             for name in FILES:verify_png(archive.read(name),int(name[:2])-1)
         for name in names:inventory[p+'/'+name]=digest((f/name).read_bytes())
     req({p.name for p in root.iterdir()}-{'manifest.json'}==set(profiles)|{'report.json'},'Unexpected evidence inventory')
     return dict(sorted(inventory.items()))
 
+def verify(root,create=False):
+    root=Path(root);manifest=verify_folder(root);dest=root/'manifest.json'
+    if not create or dest.exists():req(json.loads(dest.read_text())==manifest,'Manifest mismatch')
+    else:dest.write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
+    return digest(dest.read_bytes())
+
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('root',type=Path);p.add_argument('--create',action='store_true');a=p.parse_args()
-    manifest=verify_folder(a.root);dest=a.root/'manifest.json'
-    if not a.create or dest.exists():req(json.loads(dest.read_text())==manifest,'Manifest mismatch')
-    else:dest.write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
-    print('Verified 12 profiles, 60 screenshots, 12 individually saved PNGs and 96 decoded ZIP entries:',digest(dest.read_bytes()))
+    print('Verified 12 profiles, 60 screenshots, 12 individually saved PNGs and 96 decoded ZIP entries:',verify(a.root,a.create))
