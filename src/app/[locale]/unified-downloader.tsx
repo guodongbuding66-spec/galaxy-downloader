@@ -648,7 +648,9 @@ export function UnifiedDownloader({
         let timerId: ReturnType<typeof setTimeout> | null = null;
 
         const preloadInteractiveChunks = () => {
-            void import('./unified-downloader-lower-sections');
+            // Warming is optional. The actual lazy render reports failure to
+            // the core recovery boundary; this speculative promise is not fatal.
+            void import('./unified-downloader-lower-sections').catch(() => undefined);
         };
 
         if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {

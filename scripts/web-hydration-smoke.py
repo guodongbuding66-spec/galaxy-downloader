@@ -11,6 +11,7 @@ import asyncio
 import json
 import re
 from urllib.parse import parse_qs, urlsplit
+from importlib import import_module
 
 from playwright.async_api import async_playwright
 
@@ -209,6 +210,7 @@ async def smoke(origin, chromium):
                                       "inputKeptDisabled": True, "restoredChinesePage": locale == "zh"}), flush=True)
                 finally:
                     await context.close()
+            await import_module('runtime-failure-recovery-smoke').smoke(browser, origin)
         finally:
             await browser.close()
 
