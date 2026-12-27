@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
+import { IncompleteMediaError } from '../src/lib/whole-media-response';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createFinalMediaFile, VideoSourceTypeError } from '../src/lib/final-media-export';
@@ -314,5 +316,61 @@ describe('final video export with the actual pinned WASM core', () => {
       expect.objectContaining({codec_type:'video',codec_name:'h264',width:96,height:64,nb_frames:'8',disposition:{attached_pic:0}}),
       expect.objectContaining({codec_type:'video',width:12,height:8,disposition:{attached_pic:1}}),
     ]);
+  });
+});
+
+// Original silent fixture: 30 MPEG-TS packets, eight H.264 frames. A valid
+// prefix decodes too. HTTP integrity must be checked BEFORE accepting FFmpeg
+// exit zero as evidence that the selected HLS item was saved in full.
+describe('ordinary HLS and child playlists require whole responses', () => {
+  const source = 'https://owned.example.invalid/master.m3u8';
+  const child = 'https://owned.example.invalid/child.m3u8';
+  const part = 'https://owned.example.invalid/part.ts';
+  const sourceText = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\n'+child+'\n';
+  const one = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n'+part+'\n';
+  const playlist = one+'#EXT-X-ENDLIST\n';
+  const full = bytes('video-source-real-hls.mpegts');
+  const prefix = full.slice(0,17*188);
+  const mediaHeaders = {'content-type':'video/mp2t'};
+  const listHeaders = {'content-type':'application/vnd.apple.mpegurl'};
+  function serveHls(list:()=>Response, segment:()=>Response) {
+    const calls:string[]=[];
+    vi.stubGlobal('fetch',vi.fn(async(raw:string,init?:RequestInit)=>{
+      const u=new URL(raw,'https://galaxy.invalid');
+      const target=u.searchParams.get('url') || u.href;
+      calls.push(target);
+      expect(new Headers(init?.headers).has('Range')).toBe(false);
+      if (target===source) return new Response(sourceText,{headers:listHeaders});
+      if (target===child) return list();
+      if (target===part) return segment();
+      throw new Error('Unexpected fixture request');
+    }));
+    return calls;
+  }
+  it.each(['segment-prefix','hidden-range','segment-wrong-length','child-prefix'])('refuses %s without saving/retrying', async (mode)=>{
+    const calls=serveHls(()=>mode==='child-prefix' ? new Response(one,{status:206,headers:{...listHeaders,'content-range':`bytes 0-${one.length-1}/${one.length+75}`}}) : new Response(playlist,{headers:listHeaders}),
+      ()=> mode==='child-prefix' ? new Response(full,{headers:mediaHeaders}) : new Response(prefix,{
+        status:mode==='segment-wrong-length'?200:206,
+        headers:{...mediaHeaders,...(mode==='segment-prefix'?{'content-range':`bytes 0-${prefix.length-1}/${full.length}`}:{}),
+          'content-length':String(mode==='segment-wrong-length'?full.length:prefix.length)}
+      }));
+    const error=await createLocalFirstFinalMediaFile({title:'Owned ordinary HLS',videoUrl:source}).catch((e:unknown)=>e);
+    const first=output.files[0];
+    const saved=first && {bytes:first.blob.size,sha:createHash('sha256').update(new Uint8Array(await first.blob.arrayBuffer())).digest('hex'),streams:output.streams};
+    expect(error,JSON.stringify({calls,saved})).toBeInstanceOf(IncompleteMediaError);
+    expect(output.files).toHaveLength(0);
+    expect(output.commands).toHaveLength(0);
+    expect(calls).toEqual(mode==='child-prefix'?[source,child]:[source,child,part]);
+  });
+  it.each(['200','whole-206'])('retains all eight frames of a complete %s child and segment',async mode=>{
+    const res=(body:Uint8Array<ArrayBuffer>|string,headers:Record<string,string>)=>{
+      const n=typeof body==='string'?new TextEncoder().encode(body).length:body.length;
+      return new Response(body,{status:mode==='200'?200:206, headers:mode==='200'?headers:{...headers,'content-range':`bytes 0-${n-1}/${n}`,'content-length':String(n)}});
+    };
+    const calls=serveHls(()=>res(playlist,listHeaders),()=>res(full,mediaHeaders));
+    await createLocalFirstFinalMediaFile({title:'Owned ordinary HLS',videoUrl:source});
+    expect(calls).toEqual([source,child,part]);
+    expect(output.files).toHaveLength(1);
+    expect(output.streams).toEqual([expect.objectContaining({codec_type:'video',codec_name:'h264',width:96,height:64,nb_frames:'8'})]);
   });
 });

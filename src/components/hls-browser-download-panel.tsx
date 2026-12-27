@@ -21,7 +21,7 @@ import {
     shouldBlockLargeHlsDownloadWithoutStreamingSave,
     sliceHlsSegments,
 } from '@/lib/hls-browser-download'
-import { readHlsRange } from '@/lib/hls-range-response'
+import { readHlsRange, readWholeHlsResource } from '@/lib/hls-range-response'
 import { IncompleteMediaError } from '@/lib/whole-media-response'
 import { HLS_PLAYLIST_ACCEPT } from '@/lib/hls-playback'
 import { requestUnifiedParse } from '@/lib/unified-parse'
@@ -128,7 +128,7 @@ async function fetchWorkerText(
         throw new HttpStatusError(response.status, `Worker request failed with HTTP ${response.status}`)
     }
 
-    return response.text()
+    return new TextDecoder().decode(await readWholeHlsResource(response, signal))
 }
 
 function assertWorkerResourceUrl(target: string, workerOrigin: string, allowRoot: boolean): string {
@@ -159,8 +159,7 @@ async function fetchWorkerBytes(
         throw new HttpStatusError(response.status, `Worker request failed with HTTP ${response.status}`)
     }
 
-    if (byterange) return readHlsRange(response, byterange)
-    return new Uint8Array(await response.arrayBuffer())
+    return byterange ? readHlsRange(response, byterange, signal) : readWholeHlsResource(response, signal)
 }
 
 async function fetchBytesWithRetry(

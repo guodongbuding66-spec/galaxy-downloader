@@ -1,4 +1,4 @@
-import { readHlsRange } from './hls-range-response';
+import { readHlsRange, readWholeHlsResource } from './hls-range-response';
 import { IncompleteMediaError, wholeMediaLength, verifyWholeMediaSize } from './whole-media-response';
 import pRetry from 'p-retry';
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
@@ -253,7 +253,7 @@ async function fetchText(url: string, signal?: AbortSignal): Promise<{ text: str
   assertMediaAccess(response);
   if (!response.ok) throw new Error(`HLS playlist request failed (${response.status})`);
   return {
-    text: await response.text(),
+    text: new TextDecoder().decode(await readWholeHlsResource(response, signal)),
     finalUrl: resolveLogicalHlsBaseUrl(url, response.url),
   };
 }
@@ -295,10 +295,7 @@ async function fetchHlsBytes(url: string, signal?: AbortSignal, byterange?: Byte
     });
     assertMediaAccess(response);
     if (!response.ok) throw new Error(`HLS media request failed (${response.status})`);
-    if (byterange) return readHlsRange(response, byterange);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength === 0) throw new Error('HLS media resource is empty');
-    return bytes;
+    return byterange ? readHlsRange(response, byterange, signal) : readWholeHlsResource(response, signal);
   }, {
     retries: HLS_DOWNLOAD_RETRIES,
     shouldRetry: ({error}) => !(error instanceof MediaAccessRestrictionError || error instanceof IncompleteMediaError),

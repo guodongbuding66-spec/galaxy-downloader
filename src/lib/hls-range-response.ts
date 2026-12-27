@@ -1,8 +1,8 @@
 import type { ByteRange } from './hls-browser-download'
-import { IncompleteMediaError } from './whole-media-response'
+import { IncompleteMediaError, verifyWholeMediaSize, wholeMediaLength } from './whole-media-response'
 
 /** A valid, decodable segment can still be the wrong part of the resource. */
-export async function readHlsRange(response: Response, range: ByteRange): Promise<Uint8Array> {
+export async function readHlsRange(response: Response, range: ByteRange, signal?: AbortSignal): Promise<Uint8Array> {
     const { start, end } = range
     const expected = end - start + 1
     const h = response.headers
@@ -21,18 +21,33 @@ export async function readHlsRange(response: Response, range: ByteRange): Promis
         throw new IncompleteMediaError()
     }
 
+    return readCheckedBody(response, expected, signal)
+}
+
+/** No Range was requested. A decodable prefix, or a partial playlist with
+ * valid segment lines, is not evidence of a complete HLS resource. */
+export async function readWholeHlsResource(response: Response, signal?: AbortSignal): Promise<Uint8Array> {
+    return readCheckedBody(response, wholeMediaLength(response), signal)
+}
+
+async function readCheckedBody(response: Response, expected: number | null, signal?: AbortSignal): Promise<Uint8Array> {
+    if (!response.body) throw new IncompleteMediaError()
     const reader = response.body.getReader()
+    const stop = () => { void reader.cancel().catch(() => undefined) }
+    signal?.addEventListener('abort', stop, {once:true})
     const parts: Uint8Array[] = []
     let size = 0
     try {
         while (true) {
+            signal?.throwIfAborted()
             const { done, value } = await reader.read()
+            signal?.throwIfAborted()
             if (done) break
             size += value.byteLength
-            if (size > expected) throw new IncompleteMediaError()
+            if (expected !== null && size > expected) throw new IncompleteMediaError()
             parts.push(value)
         }
-        if (size !== expected) throw new IncompleteMediaError()
+        verifyWholeMediaSize(size, expected)
         if (parts.length === 1) return parts[0]
         const joined = new Uint8Array(size)
         let offset = 0
@@ -42,6 +57,7 @@ export async function readHlsRange(response: Response, range: ByteRange): Promis
         void reader.cancel().catch(() => undefined)
         throw error
     } finally {
+        signal?.removeEventListener('abort', stop)
         reader.releaseLock()
     }
 }

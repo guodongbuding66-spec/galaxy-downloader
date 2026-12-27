@@ -19,8 +19,8 @@ def outcomes(passed, rejected=()):
 
 EXPECTED = {
     "media": {
-        "hls-container": outcomes(("ts", "fmp4"), ("ts-mismatch", "map-mismatch", "fragment-mismatch", "wrong-range")),
-        "hls-range": outcomes(("right",), ("wrong", "ignored", "hidden", "short", "malformed", "malformed-offset")),
+        "hls-container": outcomes(("ts", "fmp4", "ts-whole-206"), ("ts-mismatch", "map-mismatch", "fragment-mismatch", "wrong-range", "ts-partial-206", "child-partial-206")),
+        "hls-range": outcomes(("right","whole-206"), ("wrong", "ignored", "hidden", "short", "malformed", "malformed-offset", "partial-whole-206")),
         "video-export": outcomes(("muxed-direct", "muxed-job", "separate-match", "full-206", "retry-complete"),
           ("separate-short", "direct-denial", "resolver-denial", "transport-unknown", "resolver-get-unknown",
            "resolver-private-url", "resolver-source-url", "resolver-nested-denial", "partial-206",
@@ -83,6 +83,12 @@ def verify_checks(suite, case, outcome, checks):
                 assert checks.get("downloads") == 1
         else:
             assert checks.get("downloads") == 0
+        if suite == "hls-container" and case == "child-partial-206":
+            assert checks.get("childRequests") == 1 and checks.get("requests") == 0 and checks.get("retryAvailable") is True
+        if suite == "hls-container" and case == "ts-partial-206":
+            assert checks.get("requests") == 1 and checks.get("retryAvailable") is True
+        if suite == "hls-range" and case in ("whole-206","partial-whole-206"):
+            assert checks.get("requests") == 1
         if suite == "video-export":
             assert positive(checks.get("requestCount"))
     elif suite == "parser-refusal":
