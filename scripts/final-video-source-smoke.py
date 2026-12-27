@@ -185,8 +185,14 @@ async def run(args):
                         # Observe actual browser-local storage with the native
                         # read-only APIs. Do not replace or shim OPFS/WORKERFS.
                         await page.evaluate("""()=>{const state=window.__r85Opfs={available:typeof navigator.storage?.getDirectory==='function',samples:0,maxFiles:0,lastFiles:0,stop:false,errors:[]};if(!state.available)return;async function sample(){try{const root=await navigator.storage.getDirectory();let count=0;try{const dir=await root.getDirectoryHandle('galaxy-downloader');for await(const entry of dir.values())if(entry.kind==='file')count++;}catch(e){if(e.name!=='NotFoundError')throw e;}state.samples++;state.lastFiles=count;state.maxFiles=Math.max(state.maxFiles,count);}catch(e){state.errors.push(String(e));}if(!state.stop)setTimeout(sample,15);}void sample();}""")
-                        await interact(start)
-                        failure=panel.locator('p[role=alert]')
+                        # Observe actual notifications, including short-lived toasts.
+                        await page.evaluate("""()=>{const texts=new Set(); const sample=()=>document.querySelectorAll('[data-sonner-toast]').forEach(n=>texts.add(n.innerText.trim()));window.__exportToasts={texts,observer:new MutationObserver(sample)};window.__exportToasts.observer.observe(document.body,{subtree:true,childList:true,characterData:true});sample()}""")
+                        if locale=='en' and case=='poster-type':
+                            await start.focus();await start.press('Enter')
+                        else:await interact(start)
+                        # Exclude the empty resting live region; the old markup
+                        # remains observable so this harness can capture a RED.
+                        failure=panel.locator('p[role=alert]').filter(has_text=re.compile(r'\S'))
                         for _ in range(360):
                             if saved or await failure.count():break
                             await page.wait_for_timeout(250)
@@ -213,6 +219,20 @@ async def run(args):
                             checks['truthfulFailureAndNoFile']=not saved and await failure.count()==1 and (await failure.inner_text())==message
                             checks['noCoreForNonVideoInputs']=case=='covered-audio' or not cores
                             await snap('terminal',failure if await failure.count() else start)
+                            await page.wait_for_timeout(250)
+                            feedback=await start.evaluate("""(b,msg)=>{
+                                const root=b.closest('[data-download-settings]'), alerts=Array.from(root.querySelectorAll('p[role=alert]')).filter(n=>n.textContent.trim()===msg), a=alerts[0],d=b.getBoundingClientRect(),r=a?.getBoundingClientRect(),cs=a&&getComputedStyle(a);
+                                const pts=[[d.left+d.width/2,d.top+d.height/2],[d.left+6,d.top+6],[d.right-6,d.top+6],[d.left+6,d.bottom-6],[d.right-6,d.bottom-6]];
+                                return {inlineCount:alerts.length,toastCount:[...window.__exportToasts.texts].filter(t=>t.includes(msg)).length,
+                                    attached:!!a?.id&&b.getAttribute('aria-describedby')===a.id,atomic:a?.getAttribute('aria-atomic')==='true',
+                                    overflow:!a||a.scrollWidth>a.clientWidth+1||r.left<0||r.right>innerWidth+1,
+                                    font:cs?parseFloat(cs.fontSize):0,line:cs?parseFloat(cs.lineHeight):0,
+                                    hits:pts.map(([x,y])=>b.contains(document.elementFromPoint(x,y))),
+                                    focus:document.activeElement===b,enabled:!b.disabled};
+                            }""",message)
+                            row['errorFeedback']=feedback
+                            checks['singleReadableFailure']=feedback['inlineCount']==1 and feedback['toastCount']==0 and feedback['atomic'] and not feedback['overflow'] and feedback['font']>=13 and feedback['line']>=18
+                            checks['reachableRetryDescribesFailure']=feedback['attached'] and feedback['enabled'] and all(feedback['hits']) and (locale!='en' or case!='poster-type' or feedback['focus'])
                         checks['onlyExactVideoRequest']=bool(calls) and all(c['type']=='video' and c['quality']=='best' and c['range'] is None for c in calls) and not posts
                         checks['noRetryAfterAccessDenial']=case!='denied' or len(calls)==1 and calls[0]['method']=='HEAD'
                         await page.wait_for_function('()=>window.__r85Opfs && (!window.__r85Opfs.available || window.__r85Opfs.samples>0 && window.__r85Opfs.lastFiles===0)',timeout=15000)

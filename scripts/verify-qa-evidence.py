@@ -91,6 +91,8 @@ def verify_checks(suite, case, outcome, checks):
             assert checks.get("requests") == 1
         if suite == "video-export":
             assert positive(checks.get("requestCount"))
+            if case == "retry-complete":
+                assert checks.get("retryClearedFailure") is True and checks.get("exactAttempts")==2
     elif suite == "parser-refusal":
         fallback = outcome == "PASS"
         calls = checks.get("parserCalls")

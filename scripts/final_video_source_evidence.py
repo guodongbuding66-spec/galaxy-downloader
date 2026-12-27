@@ -38,7 +38,7 @@ def expected_checks(case):
         result|={'actualPlayableVideo','actualCompletedDisplay'}
         if case=='hls-one-cover':result.add('separateCoverRetained')
         if case=='browser-connected':result.add('separateLocalAndBrowserButtons')
-    else:result|={'truthfulFailureAndNoFile','noCoreForNonVideoInputs'}
+    else:result|={'truthfulFailureAndNoFile','noCoreForNonVideoInputs','singleReadableFailure','reachableRetryDescribesFailure'}
     return result
 
 
@@ -88,6 +88,12 @@ def inspect(root,*,decode=False):
         require(row['parseCalls']==[SOURCE] and row['pageErrors']==[] and isinstance(row['blockedRequests'],list)
                 and all(isinstance(x,str) for x in row['blockedRequests']),'Wrong parser/network receipt')
         require(row['segmentCalls']==([{'method':'GET','range':None}] if case.startswith('hls-') else []),'Wrong full HLS segment request')
+        if case not in VIDEO_CASES and case not in ('cover-save','local-attempt'):
+            f=row['errorFeedback']
+            require(f['inlineCount']==1 and f['toastCount']==0 and f['attached'] is True and f['atomic'] is True
+                    and f['enabled'] is True and f['overflow'] is False and f['font']>=13 and f['line']>=18
+                    and isinstance(f['hits'],list) and len(f['hits'])==5 and all(v is True for v in f['hits'])
+                    and (identity!=('en','poster-type') or f['focus'] is True),'Failure announcement duplicated, unreadable or retry unreachable')
         calls,posts,cores=row['calls'],row['posts'],row['coreRequests']
         require(isinstance(cores,list) and all(isinstance(x,str) and x.startswith('/ffmpeg-core/') for x in cores),'Unrecognized engine request')
         if case in VIDEO_CASES or case=='covered-audio':

@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
-import { Check, Loader2, PackageCheck, X } from 'lucide-react';
+import { CircleAlert, Check, Loader2, PackageCheck, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Progress } from '@/components/ui/progress';
@@ -281,6 +281,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
     const [includeCover, setIncludeCover] = useState(false);
     const [progress, setProgress] = useState<FinalMediaProgress | null>(null);
     const [failure, setFailure] = useState('');
+    const failureId = useId();
     const [warning, setWarning] = useState('');
     const [running, setRunning] = useState(false);
     const abortRef = useRef<AbortController | null>(null);
@@ -395,9 +396,10 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 : error instanceof IncompleteMediaError ? copy.incompleteMedia
                 : error instanceof RelatedMediaDurationError ? copy.durationMismatch : copy.failed;
             setFailure(message);
-            // User-facing errors must remain localized and never expose raw exceptions.
+            // The persistent live region next to the affected action is the
+            // only failure notice. A second toast would repeat the same text
+            // and cover unrelated controls on narrow screens.
             console.error('Final media export failed:', error);
-            toast.error(message);
         } finally {
             if (abortRef.current === controller) {
                 abortRef.current = null;
@@ -492,7 +494,10 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
             <LocalEngineDownloadCard result={result} plan={localEnginePlan} disabled={running} />
 
             {warning ? <p role="status" className="border-t pt-3 text-xs text-muted-foreground">{warning}</p> : null}
-            {failure ? <p role="alert" className="border-t pt-3 text-xs text-destructive">{failure}</p> : null}
+            <p id={failureId} role="alert" aria-atomic="true" data-browser-export-error={failure ? '' : undefined}
+                className={failure ? 'flex min-w-0 items-start gap-2 border-t pt-3 text-[13px] leading-5 text-destructive' : 'sr-only'}>
+                {failure && <><CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span className="min-w-0 [overflow-wrap:anywhere]">{failure}</span></>}
+            </p>
             {progress ? (
                 <div className="space-y-2 border-t pt-3" role="status" aria-live="polite">
                     <div className="flex items-center justify-between gap-3 text-xs">
@@ -513,7 +518,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                         <X className="h-4 w-4" aria-hidden="true" />{copy.cancel}
                     </Button>
                 ) : (
-                    <Button type="button" variant="ghost" size="sm" className="h-auto min-h-11 w-full whitespace-normal text-muted-foreground hover:text-foreground sm:min-h-10" onClick={startFinalExport}>
+                    <Button type="button" variant="ghost" size="sm" className="h-auto min-h-11 w-full whitespace-normal text-muted-foreground hover:text-foreground sm:min-h-10" aria-describedby={failure ? failureId : undefined} onClick={startFinalExport}>
                         <PackageCheck className="h-4 w-4" aria-hidden="true" />{copy.browserAction}
                     </Button>
                 )}

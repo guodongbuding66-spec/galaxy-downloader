@@ -45,6 +45,9 @@ def make_fixture(root):
             row['opfs']={'available':True,'stop':True,'samples':12,'maxFiles':int(case in STAGED),'lastFiles':0,'errors':[]}
             if case in VIDEO_CASES or case=='covered-audio':
                 row['coreRequests']=['/ffmpeg-core/ffmpeg-core.js','/ffmpeg-core/ffmpeg-core.wasm.part-0','/ffmpeg-core/ffmpeg-core.wasm.part-1']
+        if case not in VIDEO_CASES and case not in ('cover-save','local-attempt'):
+            row['errorFeedback']={'inlineCount':1,'toastCount':0,'attached':True,'atomic':True,'enabled':True,'overflow':False,
+                                  'font':13,'line':20,'hits':[True]*5,'focus':True}
         if case in VIDEO_CASES:
             _,count,duration=VIDEO_CASES[case]
             source='video-source-one-frame-with-cover.mp4' if case=='hls-one-cover' else 'video-source-single-frame.mp4' if count==1 else 'media-queue-A.mp4'
@@ -73,7 +76,7 @@ class FinalVideoEvidence(unittest.TestCase):
     def test_structural_fixture_and_rejections(self):
         cases=('ok','missing-case','duplicate-case','false-check','omitted-check','wrong-post','retry-denial','bad-range','wrong-segment',
             'never-staged','not-cleaned','bad-engine','missing-png','bad-png','symlink-png','missing-file','wrong-hash','unexpected-save',
-            'wrong-stream','fake-cover','symlink-file','report-duplicate-key','extra-file','sealed-tamper','sealed-download-tamper')
+            'wrong-stream','fake-cover','symlink-file','report-duplicate-key','extra-file','sealed-tamper','sealed-download-tamper','duplicate-notice','detached-retry','unreadable-error','unreachable-retry')
         for fault in cases:
             with self.subTest(fault=fault),tempfile.TemporaryDirectory() as tmp:
                 root=make_fixture(Path(tmp)/'synthetic');report=root/'report.json';rows=json.loads(report.read_text())
@@ -87,6 +90,10 @@ class FinalVideoEvidence(unittest.TestCase):
                 elif fault=='duplicate-case':rows[-1]=copy.deepcopy(rows[0])
                 elif fault=='false-check':browser['checks']['actualPlayableVideo']=False
                 elif fault=='omitted-check':del browser['checks']['actualCompletedDisplay']
+                elif fault=='duplicate-notice':negative['errorFeedback']['toastCount']=1
+                elif fault=='detached-retry':negative['errorFeedback']['attached']=False
+                elif fault=='unreadable-error':negative['errorFeedback']['overflow']=True
+                elif fault=='unreachable-retry':negative['errorFeedback']['hits'][3]=False
                 elif fault=='wrong-post':browser['posts']=[{'path':'/download','body':{'sourceUrl':SOURCE}}]
                 elif fault=='retry-denial':negative['calls'].append({**negative['calls'][0],'method':'GET'})
                 elif fault=='bad-range':browser['calls'][0]['range']='bytes=0-10'
