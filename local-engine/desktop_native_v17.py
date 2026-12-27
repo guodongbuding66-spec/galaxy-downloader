@@ -800,7 +800,16 @@ def _build_quick_panel_v17(window, engine_module) -> None:
                                    command=lambda: quick._cancel_quick_parse(window), compact=True)
     _compact_shell_action(cancel_parse)
     cancel_parse.grid(row=0, column=1, sticky="e", padx=(8, 0))
-    reserved = cancel_parse.winfo_reqwidth() + 8
+    # Reserve the same physical slot for a result-navigation affordance.
+    # The workbench presentation wires its command and visibility; it never
+    # replaces the real download button.
+    result_jump = ui.ActionButton(status_row, text="查看格式", kind="secondary",
+                                  command=lambda: None, compact=True)
+    _compact_shell_action(result_jump)
+    result_jump.grid(row=0, column=1, sticky="e", padx=(8, 0))
+    result_jump.grid_remove()
+    window._quick_result_jump = result_jump
+    reserved = max(cancel_parse.winfo_reqwidth(), result_jump.winfo_reqwidth()) + 8
     status_row.grid_columnconfigure(1, minsize=reserved)
     # At high DPI an ordinary idle/paste explanation occupies two lines
     # while the pending status occupies one. Keep both in the same natural
@@ -836,6 +845,12 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     input_style.configure(combo_style, padding=(10, 10), bordercolor=control_edge,
                           lightcolor=control_edge, darkcolor=control_edge)
     input_style.map(combo_style, bordercolor=[("focus", ui.FOCUS)])
+    # Create the preview before the secondary controls so native Tab
+    # traversal follows the displayed order when a result is presented.
+    # It stays unpacked until a result is available.
+    preview_panel = tk.Frame(panel, bg=ui.PANEL_3, padx=15, pady=13, highlightthickness=1, highlightbackground=ui.BORDER)
+    window._quick_preview_panel = preview_panel
+
     controls = tk.Frame(panel, bg=ui.PANEL_2)
     controls.pack(fill="x", pady=(8, 0))
     settings = tk.Frame(controls, bg=ui.PANEL_2)
@@ -889,8 +904,6 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     window._galaxy_login_combo = login_combo
 
 
-    preview_panel = tk.Frame(panel, bg=ui.PANEL_3, padx=15, pady=13, highlightthickness=1, highlightbackground=ui.BORDER)
-    window._quick_preview_panel = preview_panel
     window._quick_title_var = tk.StringVar()
     window._quick_meta_var = tk.StringVar()
     title_region = tk.Frame(preview_panel, bg=ui.PANEL_3)

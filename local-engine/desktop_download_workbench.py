@@ -159,6 +159,122 @@ def _show_parse_failure(window, message: str) -> None:
         status.configure(fg=ui.DANGER)
 
 
+def _quick_canvas(widget):
+    parent = getattr(widget, "master", None)
+    while parent is not None:
+        if isinstance(parent, tk.Canvas):
+            return parent
+        parent = getattr(parent, "master", None)
+    return None
+
+
+def _move_quick_view(canvas, offset: float) -> None:
+    bounds = canvas.bbox("all")
+    if not bounds or bounds[3] <= bounds[1]:
+        return
+    extent = bounds[3] - bounds[1]
+    lower = bounds[1]
+    upper = max(lower, bounds[3] - canvas.winfo_height())
+    canvas.yview_moveto((min(upper, max(lower, offset)) - lower) / extent)
+
+
+def _show_preview_first(window) -> None:
+    preview = window._quick_preview_panel
+    description = getattr(window, "_quick_description_label", None)
+    if description is None or description.winfo_manager() != "pack":
+        preview.pack(fill="x", pady=(10, 0))
+        return
+    canvas = _quick_canvas(description)
+    anchor = None
+    before = 0
+    if canvas is not None and canvas.winfo_viewable():
+        # A result belongs above secondary tools, but a user may have scrolled
+        # beyond this insertion point while the parse was pending. Restore the
+        # old on-screen anchor instead of unexpectedly jumping to the result.
+        top = canvas.winfo_rooty()
+        bottom = top + canvas.winfo_height()
+        if description.winfo_rooty() <= top and canvas.yview()[0] > 0:
+            anchor = description
+        try:
+            focused = window.focus_get()
+        except KeyError:  # native combobox's Tcl-owned popup
+            focused = None
+        if (focused is not None and focused.winfo_viewable()
+                and focused.winfo_toplevel() == window
+                and str(focused).startswith(str(canvas) + ".")
+                and description.winfo_rooty() <= focused.winfo_rooty()
+                and top <= focused.winfo_rooty()
+                and focused.winfo_rooty() + focused.winfo_height() <= bottom):
+            anchor = focused
+        if anchor is not None:
+            before = anchor.winfo_rooty() - top
+    # The phase flow is packed before the description. Results now directly
+    # follow it, ahead of all unrelated image and clipboard actions.
+    preview.pack(fill="x", before=description, pady=(10, 0))
+    if anchor is not None:
+        # Layout only; never pump input events or force focus. Restore a
+        # displaced anchor in the same synchronous presentation transaction.
+        window.update_idletasks()
+        if anchor.winfo_exists() and canvas.winfo_viewable():
+            displacement = anchor.winfo_rooty() - canvas.winfo_rooty() - before
+            if displacement:
+                _move_quick_view(canvas, canvas.canvasy(0) + displacement)
+
+
+def _quick_result_available(window) -> bool:
+    preview = getattr(window, "_quick_preview", None)
+    panel = getattr(window, "_quick_preview_panel", None)
+    cancel = getattr(window, "_quick_parse_cancel_button", None)
+    return bool(preview is not None and preview.has_exact_formats
+                and panel is not None and panel.winfo_manager() == "pack"
+                and not quick._quick_actions_busy(window)
+                and (cancel is None or cancel.winfo_manager() != "grid"))
+
+
+def _jump_to_quick_formats(window) -> None:
+    # This is an explicit user action, never a background completion hook.
+    if not _quick_result_available(window):
+        return
+    panel = window._quick_preview_panel
+    if not panel.winfo_viewable():
+        return
+    window.update_idletasks()
+    targets = (window._quick_video_combo, window._quick_audio_combo, window._quick_download_button)
+    target = next((w for w in targets if w.winfo_viewable()
+                   and str(w.cget("state")) != "disabled"), None)
+    if target is None:
+        return
+    canvas = _quick_canvas(panel)
+    if canvas is not None:
+        top = canvas.winfo_rooty()
+        panel_start = canvas.canvasy(panel.winfo_rooty() - top)
+        target_start = canvas.canvasy(target.winfo_rooty() - top)
+        end = canvas.canvasy(window._quick_download_button.winfo_rooty() - top
+                             + window._quick_download_button.winfo_height())
+        # Show the whole result where it fits; otherwise prioritize the
+        # format controls and the real CTA over metadata above them.
+        start = panel_start if end - panel_start <= canvas.winfo_height() - LAYOUT["inline"] else target_start
+        visible_top = canvas.canvasy(0)
+        visible_bottom = visible_top + canvas.winfo_height()
+        if not (visible_top <= target_start and end <= visible_bottom):
+            _move_quick_view(canvas, start - LAYOUT["inline"])
+    target.focus_set()
+
+
+def _sync_quick_result_jump(window) -> None:
+    button = getattr(window, "_quick_result_jump", None)
+    if button is None or not button.winfo_exists():
+        return
+    if _quick_result_available(window):
+        button.state(["!disabled"])
+        button.grid()
+    else:
+        if str(window.tk.call("focus")) == str(button):
+            window._quick_url_entry.focus_set()
+        button.state(["disabled"])
+        button.grid_remove()
+
+
 def _parse_quick_url_async(window, engine_module) -> None:
     def show_result(preview, error):
         if preview is None:
@@ -176,7 +292,7 @@ def _parse_quick_url_async(window, engine_module) -> None:
         window._quick_meta_var.set(meta)
         quick._sync_format_controls(window, preview)
         _sync_audio_control(window)
-        window._quick_preview_panel.pack(fill="x", pady=(10, 0))
+        _show_preview_first(window)
         if preview.has_exact_formats:
             window._quick_download_button.state(["!disabled"])
             window._quick_state_var.set(
@@ -291,7 +407,16 @@ def _enhance_quick_panel(window, engine_module) -> None:
     window._quick_video_combo.bind("<<ComboboxSelected>>", lambda _event: _sync_audio_control(window), add="+")
     window._quick_audio_combo.bind("<<ComboboxSelected>>", lambda _event: _update_format_summary(window), add="+")
 
+    result_jump = getattr(window, "_quick_result_jump", None)
+    if result_jump is not None:
+        result_jump.configure(command=lambda: _jump_to_quick_formats(window))
+        for widget in (window._quick_preview_panel, window._quick_parse_cancel_button):
+            for sequence in ("<Map>", "<Unmap>"):
+                widget.bind(sequence, lambda _event: _sync_quick_result_jump(window), add="+")
+        _sync_quick_result_jump(window)
+
     def on_state_change(*_args) -> None:
+        _sync_quick_result_jump(window)
         value = window._quick_state_var.get()
         _set_phase(window, workbench_phase_from_state(value))
         status = getattr(window, "_galaxy_quick_status_label", None)

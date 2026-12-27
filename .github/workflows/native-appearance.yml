@@ -18,7 +18,9 @@ on:
       - 'scripts/test-native-diagnostic-footer-focus.py'
       - 'scripts/test-native-current-actions.py'
       - 'scripts/test-native-main-workbench-polish.py'
+      - 'scripts/test-native-result-priority.py'
       - 'scripts/test-native-workspace-settings-layout.py'
+      - 'scripts/test-native-settings-alignment.py'
       - 'local-engine/runtime_health.py'
       - 'local-engine/workspace_policy.py'
       - 'scripts/native_test_runtime.py'
@@ -42,7 +44,9 @@ on:
       - 'scripts/test-native-diagnostic-footer-focus.py'
       - 'scripts/test-native-current-actions.py'
       - 'scripts/test-native-main-workbench-polish.py'
+      - 'scripts/test-native-result-priority.py'
       - 'scripts/test-native-workspace-settings-layout.py'
+      - 'scripts/test-native-settings-alignment.py'
       - 'local-engine/runtime_health.py'
       - 'local-engine/workspace_policy.py'
       - 'scripts/native_test_runtime.py'
@@ -167,6 +171,26 @@ jobs:
               port=$((port+1))
             done
           done
+      - name: Actual settings column alignment and true small-screen readability
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18290'
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = '200' ]; then
+            xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-settings-alignment.py --theme dark --geometry 984x678 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/settings-alignment-normal"
+            export GALAXY_LOCAL_BRIDGE_PORT=18291
+            xvfb-run -a -s '-screen 0 680x560x24' python scripts/test-native-settings-alignment.py --theme light --geometry 640x460 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/settings-alignment-small"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-settings-alignment.py --theme light --geometry 760x720 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/settings-alignment-normal"
+            export GALAXY_LOCAL_BRIDGE_PORT=18291
+            xvfb-run -a -s '-screen 0 680x560x24' python scripts/test-native-settings-alignment.py --theme dark --geometry 640x460 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/settings-alignment-small"
+          fi
       - name: Actual main workbench hierarchy, preview disclosure and phase feedback
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -181,6 +205,9 @@ jobs:
           for theme in dark light; do
             export GALAXY_LOCAL_BRIDGE_PORT="$port"
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-main-workbench-polish.py --theme "$theme" --tk-scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --screens "${{ runner.temp }}/appearance/main-polish-$theme"
+            port=$((port+1))
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-result-priority.py --theme "$theme" --scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --out "${{ runner.temp }}/appearance/result-priority-$theme"
             port=$((port+1))
             if [ "${{ matrix.profile }}" = '200' ]; then
               export GALAXY_LOCAL_BRIDGE_PORT="$port"
@@ -197,5 +224,6 @@ jobs:
             ${{ runner.temp }}/appearance/**/*.png
             ${{ runner.temp }}/appearance/**/report.json
             ${{ runner.temp }}/appearance/**/audit.json
+            ${{ runner.temp }}/appearance/**/result.json
           if-no-files-found: warn
           retention-days: 7

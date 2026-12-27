@@ -87,6 +87,8 @@ class ActionButton(_impl.ActionButton):
         width: int | None = None,
         compact: bool = False,
     ) -> None:
+        self._space_armed = False
+        self._space_release_call: str | None = None
         super().__init__(master, text=text, command=command, kind=kind, width=width, compact=compact)
         button_font = font("body_sm" if compact else "body", bold=True)
         try:
@@ -109,20 +111,25 @@ class ActionButton(_impl.ActionButton):
             highlightbackground=self._outline,
             highlightcolor=FOCUS,
         )
-        self.bind("<ButtonPress-1>", self._native_press, add="+")
+        self.bind("<ButtonPress-1>", self._mouse_press, add="+")
         self.bind("<ButtonRelease-1>", self._native_release, add="+")
         self.bind("<FocusIn>", lambda _event: self.configure(highlightbackground=FOCUS), add="+")
-        self.bind("<FocusOut>", lambda _event: self.configure(highlightbackground=self._outline), add="+")
-        self.bind("<KeyPress-space>", self._native_press, add="+")
-        self.bind("<KeyRelease-space>", self._native_release, add="+")
+        self.bind("<FocusOut>", self._focus_out, add="+")
+        self.bind("<KeyPress-space>", self._space_press, add="+")
+        self.bind("<KeyRelease-space>", self._space_release, add="+")
+        self.bind("<<Invoke>>", self._virtual_invoke, add="+")
+        self.bind("<Unmap>", lambda _event: self._cancel_space(), add="+")
+        self.bind("<Destroy>", lambda _event: self._cancel_space(reset_visual=False), add="+")
 
     def configure(self, cnf=None, **kw):
         result = super().configure(cnf, **kw)
         state = kw.get("state", cnf.get("state") if isinstance(cnf, dict) else None)
-        if state == "disabled" and str(self.tk.call("focus")) == str(self):
-            # Busy/refresh may change several buttons together. Wait until all
-            # states settle; never reclaim focus after activation or another click.
-            self._root().after_idle(self._release_disabled_focus)
+        if state == "disabled":
+            self._cancel_space()
+            if str(self.tk.call("focus")) == str(self):
+                # Busy/refresh may change several buttons together. Wait until all
+                # states settle; never reclaim focus after activation or another click.
+                self._root().after_idle(self._release_disabled_focus)
         return result
 
     config = configure
@@ -164,6 +171,98 @@ class ActionButton(_impl.ActionButton):
         self.configure(bg=fill, fg=foreground, activeforeground=foreground,
                        activebackground=fill if disabled else self._hover,
                        highlightbackground=outline)
+
+    def _activation_allowed(self, *, require_focus: bool) -> bool:
+        try:
+            if not self.winfo_viewable() or str(self["state"]) == "disabled":
+                return False
+            if require_focus and str(self.tk.call("focus")) != str(self):
+                return False
+            grab = str(self.tk.call("grab", "current", self) or "")
+            return not grab or str(self.tk.call("winfo", "toplevel", grab)) == str(self.winfo_toplevel())
+        except tk.TclError:
+            return False
+
+    def _cancel_space_release(self) -> None:
+        callback = self._space_release_call
+        self._space_release_call = None
+        if callback is not None:
+            try:
+                self._root().after_cancel(callback)
+            except tk.TclError:
+                pass
+
+    def _reset_key_visual(self) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            if str(self["state"]) == "disabled":
+                self.configure(relief="flat")
+                return
+            x, y = self.winfo_pointerxy()
+            inside = str(self.tk.call("winfo", "containing", "-displayof", self, x, y)) == str(self)
+            self.configure(relief="flat", bg=self._hover if inside else self._base)
+        except tk.TclError:
+            pass
+
+    def _cancel_space(self, *, reset_visual=True) -> None:
+        armed = self._space_armed
+        self._space_armed = False
+        self._cancel_space_release()
+        if armed and reset_visual:
+            self._reset_key_visual()
+
+    def _focus_out(self, _event=None) -> None:
+        self._cancel_space()
+        try:
+            self.configure(highlightbackground=self._outline if str(self["state"]) != "disabled" else COLOR["button_disabled"])
+        except tk.TclError:
+            pass
+
+    def _space_press(self, _event=None):
+        # The stock Tk Button class captures state/relief on keypress, then
+        # blindly restores them and invokes 100 ms later. A disable or a
+        # focus/window change during that delay must not revive a control.
+        # Own the Space gesture and never dispatch that delayed class binding.
+        if self._activation_allowed(require_focus=True):
+            self._cancel_space_release()  # coalesce X11 autorepeat pairs
+            if not self._space_armed:
+                self._space_armed = True
+                self._native_press()
+        else:
+            self._cancel_space()
+        return "break"
+
+    def _space_release(self, _event=None):
+        if self._space_armed:
+            self._cancel_space_release()
+            if self._activation_allowed(require_focus=True):
+                # X11 can deliver an autorepeat release/press pair together.
+                # Commit only at idle, after any pending disable/focus event.
+                self._space_release_call = self._root().after_idle(self._commit_space)
+            else:
+                self._cancel_space()
+        return "break"
+
+    def _commit_space(self) -> None:
+        self._space_release_call = None
+        activate = self._space_armed and self._activation_allowed(require_focus=True)
+        self._cancel_space()
+        if activate:
+            self.invoke()
+
+    def _virtual_invoke(self, _event=None):
+        # Accessibility's programmatic activation remains a single native
+        # invocation, without the stock class's stale timer.
+        self._cancel_space()
+        if self._activation_allowed(require_focus=False):
+            self.invoke()
+        return "break"
+
+    def _mouse_press(self, event=None) -> None:
+        # Native mouse bindings still own click and drag cancellation.
+        self._cancel_space()
+        self._native_press(event)
 
     def _native_press(self, _event=None) -> None:
         if str(self["state"]) != "disabled":

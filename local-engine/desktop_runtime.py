@@ -90,7 +90,7 @@ def _checkbutton(master, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
     return button
 
 
-def _settings_columns(parent, groups, *, gap=12):
+def _settings_columns(parent, groups, *, gap=12, align_top=False):
     """Use actual requested sizes at this DPI; fall back to a single column."""
     parent.update_idletasks()
     requested = sum(group.winfo_reqwidth() for group in groups) + gap * (len(groups)-1)
@@ -107,7 +107,8 @@ def _settings_columns(parent, groups, *, gap=12):
         if wide:
             for index, group in enumerate(groups):
                 parent.grid_columnconfigure(index, weight=1)
-                group.grid(row=0, column=index, sticky="ew", padx=(0, gap if index < len(groups)-1 else 0), pady=0)
+                group.grid(row=0, column=index, sticky="new" if align_top else "ew",
+                           padx=(0, gap if index < len(groups)-1 else 0), pady=0)
         else:
             parent.grid_columnconfigure(0, weight=1)
             for index, group in enumerate(groups):
@@ -379,9 +380,13 @@ def _show_settings(window, engine_module) -> None:
         selector(parent, variable, values, width).pack(fill="x", pady=(LAYOUT["micro"], 0))
 
     def unit_selector(parent, label, variable, values, width, unit):
-        ui._label(parent, label, size="body_sm", color=ui.MUTED).pack(side="left", padx=(0, 6))
-        selector(parent, variable, values, width).pack(side="left")
-        ui._label(parent, unit, size="caption", color=ui.MUTED).pack(side="left", padx=(5, 0))
+        caption = ui._label(parent, label, size="body_sm", color=ui.MUTED)
+        control = selector(parent, variable, values, width)
+        suffix = ui._label(parent, unit, size="caption", color=ui.MUTED)
+        caption.grid(row=0, column=0, sticky="w", padx=(0, 6))
+        control.grid(row=0, column=1, sticky="ew")
+        suffix.grid(row=0, column=2, sticky="w", padx=(5, 0))
+        return caption, control, suffix
 
     style_var = tk.StringVar(value=manager.STYLE_LABELS.get(str(preferences["outputNameStyle"]), manager.STYLE_LABELS["title-id"]))
     source_var = tk.BooleanVar(value=bool(preferences["organizeBySource"]))
@@ -403,13 +408,13 @@ def _show_settings(window, engine_module) -> None:
     selector(left, style_var, tuple(manager.STYLE_KEYS), 24).pack(fill="x", pady=(6, 0))
     ui._label(right, "下载历史", size="body", weight="bold").pack(anchor="w")
     history_line = tk.Frame(right, bg=ui.PANEL)
-    history_line.pack(fill="x", pady=(5, 0))
+    history_line.pack(fill="x", pady=(6, 0))
     history_check = tk.Frame(history_line, bg=ui.PANEL)
     _checkbutton(history_check, "记录历史", history_var).pack(fill="x")
     history_value = tk.Frame(history_line, bg=ui.PANEL)
     unit_selector(history_value, "保留", history_limit_var, ("20", "50", "80", "150", "300"), 5, "条")
     _settings_columns(history_line, (history_check, history_value), gap=8)
-    _settings_columns(file_row, (left, right), gap=16)
+    _settings_columns(file_row, (left, right), gap=16, align_top=True)
     _checkbutton(card, "按来源解析器建立子目录（例如 YouTube、Bilibili）", source_var).pack(fill="x", pady=(8, 0))
     ui._label(card, "关闭历史只会停止新增记录，不会删除现有历史或文件。", size="caption", color=ui.SUBTLE,
               wraplength=620, justify="left", anchor="w").pack(fill="x", pady=(4, 0))
@@ -433,20 +438,50 @@ def _show_settings(window, engine_module) -> None:
     color = ui.DANGER if bool(health["warning"]) else ui.CYAN
     ui._label(card, f"downloads 可用空间 {_human_gb(health['freeBytes'])} · 总容量 {_human_gb(health['totalBytes'])}",
               size="body_sm", weight="bold", color=color, wraplength=620, justify="left", anchor="w").pack(fill="x", pady=(6, 0))
-    runtime_row = tk.Frame(card, bg=ui.PANEL)
-    runtime_row.pack(fill="x", pady=(8, 0))
-    completion_cell = tk.Frame(runtime_row, bg=ui.PANEL)
-    disk_cell = tk.Frame(runtime_row, bg=ui.PANEL)
+    runtime_options = tk.Frame(card, bg=ui.PANEL)
+    runtime_options.pack(fill="x", pady=(8, 0))
+    completion_cell = tk.Frame(runtime_options, bg=ui.PANEL)
+    disk_cell = tk.Frame(runtime_options, bg=ui.PANEL)
     _checkbutton(completion_cell, "任务完成/失败时提示音 + 任务栏闪烁", completion_var).pack(fill="x")
-    unit_selector(disk_cell, "低空间提醒", disk_warning_var, ("0", "1", "2", "5", "10", "20", "50"), 5, "GB")
-    _settings_columns(runtime_row, (completion_cell, disk_cell))
-    log_row = tk.Frame(card, bg=ui.PANEL)
-    log_row.pack(fill="x", pady=(7, 0))
-    log_check = tk.Frame(log_row, bg=ui.PANEL)
-    log_value = tk.Frame(log_row, bg=ui.PANEL)
+    disk_fields = unit_selector(disk_cell, "低空间提醒", disk_warning_var, ("0", "1", "2", "5", "10", "20", "50"), 5, "GB")
+    log_check = tk.Frame(runtime_options, bg=ui.PANEL)
+    log_value = tk.Frame(runtime_options, bg=ui.PANEL)
     _checkbutton(log_check, "启用本机诊断日志（默认关闭）", log_var).pack(fill="x")
-    unit_selector(log_value, "上限", log_limit_var, ("128", "256", "512", "1024", "2048"), 7, "KB")
-    _settings_columns(log_row, (log_check, log_value))
+    log_fields = unit_selector(log_value, "上限", log_limit_var, ("128", "256", "512", "1024", "2048"), 7, "KB")
+    runtime_options.update_idletasks()
+    # The two numerical fields share real measured label/control columns.
+    # Match edges and units at native DPI without hard-coded font widths.
+    label_width = max(disk_fields[0].winfo_reqwidth(), log_fields[0].winfo_reqwidth()) + 6
+    value_width = max(disk_fields[1].winfo_reqwidth(), log_fields[1].winfo_reqwidth())
+    for group in (disk_cell, log_value):
+        group.grid_columnconfigure(0, minsize=label_width)
+        group.grid_columnconfigure(1, minsize=value_width)
+    runtime_options.update_idletasks()
+    option_groups = (completion_cell, disk_cell, log_check, log_value)
+    option_gap = LAYOUT["content"]
+    paired_request = (max(completion_cell.winfo_reqwidth(), log_check.winfo_reqwidth()) +
+                      max(disk_cell.winfo_reqwidth(), log_value.winfo_reqwidth()) + option_gap)
+    paired = None
+
+    def fit_runtime_options(event=None):
+        nonlocal paired
+        width = event.width if event is not None else runtime_options.winfo_width()
+        wide = width >= paired_request
+        if wide == paired:
+            return
+        paired = wide
+        runtime_options.grid_columnconfigure(0, weight=1)
+        runtime_options.grid_columnconfigure(1, weight=1 if wide else 0)
+        final_row = 1 if wide else len(option_groups) - 1
+        for index, group in enumerate(option_groups):
+            row, column = divmod(index, 2) if wide else (index, 0)
+            # Keep the original creation/focus order and reconfigure in place.
+            group.grid(row=row, column=column, sticky="ew",
+                       padx=(0, option_gap) if wide and column == 0 else 0,
+                       pady=(0, 7) if row < final_row else 0)
+
+    runtime_options.bind("<Configure>", fit_runtime_options, add="+")
+    fit_runtime_options()
     ui._label(card, "诊断日志会自动移除 URL 凭据、query、fragment 和常见 token/cookie 字段；关闭后不再新增日志。",
               size="caption", color=ui.SUBTLE, wraplength=620, justify="left", anchor="w").pack(fill="x", pady=(5, 0))
 
@@ -558,11 +593,18 @@ def _show_settings(window, engine_module) -> None:
     ui.ActionButton(footer_actions, text="保存设置", command=save, kind="primary", compact=True).pack(side="right")
 
     def wrap_settings(event):
-        width = max(180, event.width - 34)
+        # Tk's requested label width includes its own padding and borders.
+        # On a small high-DPI viewport, subtract both the card and label
+        # insets rather than wrapping at the outer label width.
+        def insets(widget):
+            return 2 * sum(widget.winfo_pixels(widget.cget(option))
+                           for option in ("padx", "bd", "highlightthickness"))
+        width = max(1, event.width - insets(card))
         for label in card.winfo_children():
             if isinstance(label, tk.Label) and int(label.cget("wraplength") or 0) > 0:
-                if int(label.cget("wraplength")) != width:
-                    label.configure(wraplength=width)
+                wrap = max(1, width - insets(label))
+                if int(label.cget("wraplength")) != wrap:
+                    label.configure(wraplength=wrap)
 
     def wrap_intro(event):
         width = max(120, event.width - 4)

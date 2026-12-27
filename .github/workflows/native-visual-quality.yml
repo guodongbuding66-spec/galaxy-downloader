@@ -14,6 +14,8 @@ on:
       - 'local-engine/desktop_transcript.py'
       - 'local-engine/desktop_original_images.py'
       - 'scripts/test-native-visual-quality.py'
+      - 'scripts/test-native-actionbutton-keyboard.py'
+      - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
   push:
@@ -30,6 +32,8 @@ on:
       - 'local-engine/desktop_transcript.py'
       - 'local-engine/desktop_original_images.py'
       - 'scripts/test-native-visual-quality.py'
+      - 'scripts/test-native-actionbutton-keyboard.py'
+      - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
 permissions:
@@ -46,7 +50,7 @@ jobs:
       - name: Install actual UI fixture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk
+          sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6
       - name: Native visual/interaction evidence at three device settings
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -64,6 +68,10 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-visual-quality.py --screens "${{ runner.temp }}/native-visual/1020-200" --geometry 1020x720 --tk-scale 2.6667
           export GALAXY_LOCAL_BRIDGE_PORT=18194
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-workbench-viewport.py --screens "${{ runner.temp }}/native-visual/viewport" --name viewport --tk-scale 2.6667
+          export GALAXY_LOCAL_BRIDGE_PORT=18195
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-keyboard.py --out "${{ runner.temp }}/native-visual/button-light-100" --theme light --scale 1.3333 --geometry 1366x900 --reduced 0
+          export GALAXY_LOCAL_BRIDGE_PORT=18196
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-keyboard.py --out "${{ runner.temp }}/native-visual/button-dark-200-reduced" --theme dark --scale 2.6667 --geometry 1020x720 --reduced 1
       - name: Upload original screenshot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
