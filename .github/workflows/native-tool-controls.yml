@@ -11,6 +11,8 @@ on:
       - 'local-engine/managed_tool_actions.py'
       - 'local-engine/tool_manager.py'
       - 'scripts/test-native-tool-controls.py'
+      - 'scripts/test-native-tools-keyboard.py'
+      - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-tool-controls.yml'
@@ -25,6 +27,8 @@ on:
       - 'local-engine/managed_tool_actions.py'
       - 'local-engine/tool_manager.py'
       - 'scripts/test-native-tool-controls.py'
+      - 'scripts/test-native-tools-keyboard.py'
+      - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-tool-controls.yml'
@@ -57,6 +61,8 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tool-controls.py --screens "${{ runner.temp }}/tool-controls/compact-100" --geometry 680x460
           export GALAXY_LOCAL_BRIDGE_PORT=18198
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tool-controls.py --screens "${{ runner.temp }}/tool-controls/compact-200" --geometry 680x460 --tk-scale 2.6667
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode light --scale 1.3333 --evidence "${{ runner.temp }}/tool-controls/keyboard-light-100"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode dark --scale 2.6667 --evidence "${{ runner.temp }}/tool-controls/keyboard-dark-200"
       - name: Upload original screenshot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -65,5 +71,6 @@ jobs:
           path: |
             ${{ runner.temp }}/tool-controls/**/*.png
             ${{ runner.temp }}/tool-controls/**/report.json
+            ${{ runner.temp }}/tool-controls/**/results.json
           if-no-files-found: warn
           retention-days: 7
