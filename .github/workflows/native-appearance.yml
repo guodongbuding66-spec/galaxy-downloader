@@ -14,6 +14,7 @@ on:
       - 'scripts/test-native-transfer-presentation.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/test-native-diagnostic-log-layout.py'
+      - 'scripts/test-native-diagnostic-footer-focus.py'
       - 'scripts/test-native-current-actions.py'
       - 'scripts/test-native-main-workbench-polish.py'
       - 'scripts/test-native-workspace-settings-layout.py'
@@ -36,6 +37,7 @@ on:
       - 'scripts/test-native-transfer-presentation.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/test-native-diagnostic-log-layout.py'
+      - 'scripts/test-native-diagnostic-footer-focus.py'
       - 'scripts/test-native-current-actions.py'
       - 'scripts/test-native-main-workbench-polish.py'
       - 'scripts/test-native-workspace-settings-layout.py'
@@ -102,6 +104,23 @@ jobs:
               xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-diagnostic-log-layout.py --theme "$theme" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/appearance/diagnostic-$theme-$layout" "${extra[@]}"
               port=$((port+1))
             done
+          done
+      - name: Actual focused diagnostic footer across high-DPI one/two-row layout
+        if: matrix.profile == 200
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18228
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s '-screen 0 1600x1050x24' python scripts/test-native-diagnostic-footer-focus.py --theme "$theme" --tk-scale 4.0 --screens "${{ runner.temp }}/appearance/diagnostic-focus-$theme"
+            port=$((port+1))
           done
       - name: Actual current task actions, receipts and component status
         env:

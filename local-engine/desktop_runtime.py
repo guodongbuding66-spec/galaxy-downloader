@@ -286,8 +286,10 @@ def _show_diagnostic_log(window, engine_module) -> None:
         if narrow == compact_footer:
             return
         compact_footer = narrow
-        for w in actions:
-            w.grid_forget()
+        # Reconfigure the existing grid-managed controls in place. An
+        # explicit grid_forget unmaps the focused button on each resize.
+        # Both branches set the full padding/placement to avoid carrying
+        # compact-only spacing into the wide arrangement.
         for col in range(5):
             footer.grid_columnconfigure(col, weight=0, minsize=0)
         if narrow:
@@ -301,10 +303,10 @@ def _show_diagnostic_log(window, engine_module) -> None:
                        padx=(0, 7) if index % 2 == 0 else 0, pady=(0, 5) if index < 2 else 0)
         else:
             footer.grid_columnconfigure(2, weight=1)
-            clear_button.grid(row=0, column=0, sticky="w")
-            folder_button.grid(row=0, column=1, sticky="w", padx=(7, 0))
-            refresh_button.grid(row=0, column=3, sticky="e", padx=(0, 7))
-            copy_button.grid(row=0, column=4, sticky="e")
+            clear_button.grid(row=0, column=0, sticky="w", padx=0, pady=0)
+            folder_button.grid(row=0, column=1, sticky="w", padx=(7, 0), pady=0)
+            refresh_button.grid(row=0, column=3, sticky="e", padx=(0, 7), pady=0)
+            copy_button.grid(row=0, column=4, sticky="e", padx=0, pady=0)
 
     footer.bind("<Configure>", lambda event: layout_footer(int(event.width)), add="+")
     layout_footer(880)
