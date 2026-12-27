@@ -1304,6 +1304,27 @@ def install_native_desktop_v17(engine_module, ui_module):
         def within_surface(path, surface):
             return path == str(surface) or path.startswith(str(surface) + ".")
 
+        def remember_wide_pane(event):
+            # A modeless dialog, the navigation rail or the OS can own
+            # focus by the time a Configure event narrows the workbench.
+            # Remember only the *actual* last focused work surface. Do not
+            # move focus or switch views on a FocusIn notification.
+            if current_layout is None or current_layout[0]:
+                return
+            path = str(event.widget)
+            if path != str(window.tk.call("focus")):
+                return
+            if within_surface(path, rail_outer):
+                window._compact_workbench_view = "queue"
+            elif within_surface(path, main_outer):
+                window._compact_workbench_view = "workspace"
+
+        focus_binding = window.bind("<FocusIn>", remember_wide_pane, add="+")
+        def release_pane_binding(event):
+            if event.widget is body and focus_binding:
+                window.unbind("<FocusIn>", focus_binding)
+        body.bind("<Destroy>", release_pane_binding, add="+")
+
         def refresh_queue_view():
             # Same snapshot drives the summary, actions and stable rows;
             # revealing the rail never starts another repeating timer.

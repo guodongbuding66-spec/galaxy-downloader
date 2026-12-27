@@ -421,6 +421,75 @@ def run(args):
                                     for w in app._queue_panel.winfo_children())
                         and app.bridge_status()["queuePaused"] and not app.running and not dispatches)
                     shot("09-overflow-next-visible", button("I","remove"))
+                    if args.tk_scale < 2:
+                        # Both panes are visible on wide windows. While a real
+                        # modeless diagnostic dialog owns keyboard focus, a
+                        # wide-to-compact resize must keep the *last used* pane
+                        # rather than whichever pane happened to be compact
+                        # last time. Exercise both directions without invoking
+                        # pane-selection internals or moving focus on resize.
+                        observations = []
+                        for pane in ("queue", "workspace"):
+                            app.geometry("1020x720+10+10")
+                            settle(.14)
+                            opposite = "workspace" if pane == "queue" else "queue"
+                            if app._compact_workbench_view != opposite:
+                                click(app._compact_workbench_switch)
+                            assert app._compact_workbench_view == opposite
+                            app.geometry("1366x900+10+10")
+                            settle(.18)
+                            assert app._compact_workbench_main.winfo_viewable() and app._compact_workbench_queue.winfo_viewable()
+                            initial = order()
+                            if pane == "queue":
+                                # Real reversible scheduler operations in the
+                                # queue, not a synthetic FocusIn event.
+                                key(button("D", "up"), "space")
+                                expect_order(list("ABDCEFGI"))
+                                key(button("D", "down"), "space")
+                                expect_order(initial)
+                                target = button("D", "down")
+                            else:
+                                target = app._quick_url_entry
+                                click(target)
+                                pointer.key("q")
+                                settle(.08)
+                                assert target.get().endswith("q")
+                                pointer.key("BackSpace")
+                                settle(.08)
+                            before = {"focus": str(app.tk.call("focus")), "lastView": app._compact_workbench_view}
+                            launch = app._diagnostic_log_button
+                            reveal(launch)
+                            pointer.click(launch)
+                            wait(lambda: getattr(app,"_diagnostic_log_window",None) is not None)
+                            dialog = app._diagnostic_log_window
+                            settle(.18)
+                            field = next(w for w in descendants(dialog) if isinstance(w, tk.Entry))
+                            # Xvfb without a window manager does not activate
+                            # toplevels. Activate the actual open dialog, then
+                            # let a real pointer interaction select its Entry.
+                            dialog.focus_force()
+                            pointer.click(field)
+                            settle(.10)
+                            assert app.focus_get() is field
+                            app.geometry("1020x720+10+10")
+                            settle(.18)
+                            expected = app._compact_workbench_queue if pane == "queue" else app._compact_workbench_main
+                            opposite_widget = app._compact_workbench_main if pane == "queue" else app._compact_workbench_queue
+                            observation = {"pane": pane, "oppositeInitialCompactPane": opposite,
+                                "beforeDialog": before, "actualCompactPane": app._compact_workbench_view,
+                                "dialogOwnsFocus": app.focus_get() is field, "targetMapped": bool(target.winfo_viewable()),
+                                "expectedPaneVisible": bool(expected.winfo_viewable()), "otherPaneVisible": bool(opposite_widget.winfo_viewable())}
+                            checks[pane+"RemainsVisibleWithExternalDialogFocus"] = (app._compact_workbench_view == pane
+                                and observation["targetMapped"] and observation["expectedPaneVisible"] and not observation["otherPaneVisible"])
+                            checks[pane+"ResizeDoesNotStealDiagnosticFocus"] = observation["dialogOwnsFocus"]
+                            pointer.key("Escape")
+                            wait(lambda: not dialog.winfo_exists())
+                            observation["paneAfterClosingDialog"] = app._compact_workbench_view
+                            checks[pane+"StillVisibleAfterClosingDiagnosticDialog"] = (app._compact_workbench_view == pane
+                                and expected.winfo_viewable() and not opposite_widget.winfo_viewable() and initial == order() and not dispatches)
+                            observations.append(observation)
+                            shot("10-last-used-"+pane+"-after-dialog")
+                        report["externalDialogResizes"] = observations
             except BaseException as exc:
                 report["failure"] = repr(exc)
                 try:
