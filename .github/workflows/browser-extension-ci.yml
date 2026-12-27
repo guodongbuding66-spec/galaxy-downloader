@@ -155,6 +155,19 @@ jobs:
           python -B browser-extension/tests/test_candidate_recovery_adapter_browser.py \
             --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
             --chromium "$chromium_path" --out artifacts/extension-product/candidate-recovery-adapter
+      - name: Verify bounded explicit recovery on large synthetic pages
+        env:
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: |
+          chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$chromium_path"
+          # Shared CI runner latency guard; local performance proof uses
+          # the script's default strict 100 ms budget. Exact source/limit/
+          # partial-result assertions remain strict on all runners.
+          python -B browser-extension/tests/test_recovery_budget_browser.py \
+            --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
+            --chromium "$chromium_path" --timing-budget-ms 250 --out artifacts/extension-product/recovery-budget-browser
       - name: Upload real product-capture smoke evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

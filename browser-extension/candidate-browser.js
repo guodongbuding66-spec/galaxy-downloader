@@ -294,8 +294,11 @@
       renderTabs();
       renderRows();
       if (!submitting && !duringSubmission) {
-        if (response?.ok) setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
-        else setStatus(response?.error || "无法读取当前候选，请重试。", "warn");
+        if (response?.ok) {
+          const candidateLimit = response.recoveryCandidateLimited ? "本次达到200候选上限，可能还有未显示或未检查的元素。" : "";
+          const resourceLimit = response.recoveryLimited ? "本次扫描达到资源上限，部分元素未检查。" : "";
+          setStatus(`已加载 ${candidates.length} 个候选源；${candidateLimit}${resourceLimit}图片为发现的源文件，水印状态未验证。`, candidateLimit || resourceLimit ? "warn" : "success");
+        } else setStatus(response?.error || "无法读取当前候选，请重试。", "warn");
       }
     } catch (error) {
       if (version !== refreshVersion) return;

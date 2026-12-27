@@ -5,6 +5,12 @@
   const UI_HOST_ID = "galaxy-media-capture-host";
   const MAX_BATCH = 120;
   const MAX_RECOVERY_CANDIDATES = 200;
+  // Only explicit recovery has a separate work budget. The ordinary
+  // discovery/mutation flow retains its existing collection semantics.
+  const MAX_RECOVERY_ELEMENTS = 8000;
+  const MAX_RECOVERY_SRCSET_ATTRIBUTE_CHARS = 65536;
+  const MAX_RECOVERY_SRCSET_TOTAL_CHARS = 262144;
+  const MAX_RECOVERY_SRCSET_TOKENS = 2000;
   const seenDom = new Set();
   let blobObserved = false;
   let currentPageUrl = location.href;
@@ -56,15 +62,90 @@
       .filter(Boolean);
   }
 
-  function collectDom(root = document, seen = seenDom, limit = Infinity) {
+  function* recoverySrcsetUrls(value, budget) {
+    const text = String(value || "");
+    // Do not cut an attribute mid-token into an invented URL.
+    if (text.length > MAX_RECOVERY_SRCSET_ATTRIBUTE_CHARS ||
+        budget.srcsetChars + text.length > MAX_RECOVERY_SRCSET_TOTAL_CHARS) {
+      budget.limited = true;
+      return;
+    }
+    budget.srcsetChars += text.length;
+    const white = ch => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+    let i = 0;
+    // Follow srcset's URL boundary: a URL is a non-ASCII-whitespace
+    // token, which can contain commas (including a whole data URL).
+    // Only trailing separator commas or commas after descriptors split
+    // candidates. Do not mistake fragments after an internal comma for
+    // relative URLs. Existing URL admission rejects the complete data URL.
+    while (i < text.length) {
+      while (i < text.length && (white(text[i]) || text[i] === ",")) i++;
+      if (i >= text.length) return;
+      if (budget.srcsetTokens >= MAX_RECOVERY_SRCSET_TOKENS) {
+        budget.limited = true;
+        return;
+      }
+      budget.srcsetTokens++;
+      const start = i;
+      while (i < text.length && !white(text[i])) i++;
+      let url = text.slice(start, i);
+      if (url.endsWith(",")) {
+        url = url.replace(/,+$/, "");
+        if (url) yield url;
+        continue;
+      }
+      // Consume complete descriptors. Commas within parenthesized tokens
+      // are not separators; an incomplete descriptor is not a candidate.
+      let parentheses = 0;
+      while (i < text.length) {
+        const ch = text[i++];
+        if (ch === "(") parentheses++;
+        else if (ch === ")" && parentheses) parentheses--;
+        else if (ch === "," && !parentheses) break;
+      }
+      if (!parentheses && url) yield url;
+    }
+  }
+
+  function indexRecoveryElements(budget) {
+    const start = document.documentElement;
+    const walker = document.createTreeWalker(start, NodeFilter.SHOW_ELEMENT);
+    const elements = [];
+    let node = start;
+    while (node && elements.length < MAX_RECOVERY_ELEMENTS) {
+      elements.push(node);
+      node = walker.nextNode();
+    }
+    if (node) budget.limited = true;
+    budget.elements = elements;
+    // Only the bounded element snapshot is used for descendants as well;
+    // do not run an unbounded selector below each media element.
+    const mediaSources = new Map();
+    for (const element of elements) {
+      if (!element.matches("source[src]")) continue;
+      const media = element.closest("video, audio");
+      if (!media) continue;
+      if (!mediaSources.has(media)) mediaSources.set(media, []);
+      mediaSources.get(media).push(element);
+    }
+    return mediaSources;
+  }
+
+  function collectDom(root = document, seen = seenDom, limit = Infinity, budget = null) {
     const candidates = [];
     if (limit <= 0) return candidates;
-    const add = candidate => addCandidate(candidates, candidate, seen);
+    const add = candidate => {
+      // Existing background normalization rejects URLs beyond 8192 chars.
+      // Keep a very large raw attribute out of explicit recovery URL parsing.
+      if (budget && String(candidate.url || "").length > 8192) return;
+      addCandidate(candidates, candidate, seen);
+    };
     const scope = root?.querySelectorAll ? root : document;
+    const mediaSources = budget ? indexRecoveryElements(budget) : null;
     // A mutation may itself be an image/video rather than a containing block.
-    const nodes = (selector) => scope.matches?.(selector)
-      ? [scope, ...scope.querySelectorAll(selector)]
-      : scope.querySelectorAll(selector);
+    const nodes = (selector) => budget ? budget.elements.filter(node => node.matches(selector))
+      : scope.matches?.(selector) ? [scope, ...scope.querySelectorAll(selector)] : scope.querySelectorAll(selector);
+    const srcset = value => budget ? recoverySrcsetUrls(value, budget) : srcsetUrls(value);
 
     for (const media of nodes("video, audio")) {
       const mediaKind = media.tagName.toLowerCase() === "audio" ? "audio" : "video";
@@ -79,7 +160,7 @@
         height: mediaKind === "video" ? media.videoHeight : null,
       });
       if (candidates.length >= limit) return candidates;
-      for (const source of media.querySelectorAll("source[src]")) {
+      for (const source of budget ? (mediaSources.get(media) || []) : media.querySelectorAll("source[src]")) {
         add({
           url: source.src,
           mediaKind,
@@ -101,7 +182,7 @@
         height: image.naturalHeight,
       });
       if (candidates.length >= limit) return candidates;
-      for (const url of srcsetUrls(image.srcset)) {
+      for (const url of srcset(image.srcset)) {
         add({
           url,
           mediaKind: "image",
@@ -113,7 +194,7 @@
     }
 
     for (const source of nodes("picture source[srcset]")) {
-      for (const url of srcsetUrls(source.srcset)) {
+      for (const url of srcset(source.srcset)) {
         add({
           url,
           mediaKind: "image",
@@ -178,7 +259,7 @@
     const mediaKind = type.includes("audio") ? "audio" : type.includes("image") ? "image" : "video";
     for (const key of ["contentUrl", "embedUrl"] ) {
       if (recoveryLimit !== null && candidates.length >= recoveryLimit) return;
-      if (typeof value[key] === "string") {
+      if (typeof value[key] === "string" && (recoveryLimit === null || value[key].length <= 8192)) {
         addCandidate(candidates, {
           url: value[key],
           mediaKind,
@@ -190,7 +271,7 @@
     const thumbnails = value.thumbnailUrl;
     for (const thumbnail of Array.isArray(thumbnails) ? thumbnails : thumbnails ? [thumbnails] : []) {
       if (recoveryLimit !== null && candidates.length >= recoveryLimit) return;
-      if (typeof thumbnail === "string") {
+      if (typeof thumbnail === "string" && (recoveryLimit === null || thumbnail.length <= 8192)) {
         addCandidate(candidates, {
           url: thumbnail,
           mediaKind: "image",
@@ -205,16 +286,21 @@
     }
   }
 
-  function collectJsonLd(seen = seenDom, recoveryLimit = null) {
+  function collectJsonLd(seen = seenDom, recoveryLimit = null, budget = null) {
     const candidates = [];
     let scripts = 0, totalChars = 0;
-    for (const script of document.querySelectorAll("script[type='application/ld+json']")) {
-      if (recoveryLimit !== null && (candidates.length >= recoveryLimit || scripts++ >= 30)) break;
+    const nodes = budget ? budget.elements.filter(node => node.matches("script[type='application/ld+json']"))
+      : document.querySelectorAll("script[type='application/ld+json']");
+    for (const script of nodes) {
+      if (recoveryLimit !== null) {
+        if (candidates.length >= recoveryLimit) break;
+        if (scripts++ >= 30) { if (budget) budget.limited = true; break; }
+      }
       try {
         const raw = script.textContent || "null";
         if (recoveryLimit !== null) {
-          if (raw.length > 2500000) continue;
-          if (totalChars + raw.length > 5000000) break;
+          if (raw.length > 2500000) { if (budget) budget.limited = true; continue; }
+          if (totalChars + raw.length > 5000000) { if (budget) budget.limited = true; break; }
           totalChars += raw.length;
         }
         walkJsonLd(JSON.parse(raw), candidates, 0, seen, recoveryLimit);
@@ -278,8 +364,12 @@
       if (!samePage()) return stale();
       if (!currentAccess()) return blocked();
       const seen = new Set();
-      const dom = collectDom(document, seen, MAX_RECOVERY_CANDIDATES);
-      const current = [...dom, ...collectJsonLd(seen, Math.min(60, MAX_RECOVERY_CANDIDATES - dom.length))];
+      const budget = {limited:false,srcsetChars:0,srcsetTokens:0,elements:[]};
+      const dom = collectDom(document, seen, MAX_RECOVERY_CANDIDATES, budget);
+      const remaining = MAX_RECOVERY_CANDIDATES - dom.length;
+      const jsonLd = collectJsonLd(seen, Math.min(60, remaining), budget);
+      if (remaining > 60 && jsonLd.length >= 60) budget.limited = true;
+      const current = [...dom, ...jsonLd];
       // Even a network-only page has to pass a live-tab and saved-policy
       // check before showing its existing background inventory.
       for (let i = 0; i < Math.max(1, current.length); i += MAX_BATCH) {
@@ -295,7 +385,11 @@
       const snapshot = await chrome.runtime.sendMessage({type:"galaxy:get-candidates"});
       if (!samePage()) return stale();
       if (!currentAccess()) return blocked();
-      if (snapshot?.ok) updateChipCount(snapshot.count || 0);
+      if (snapshot?.ok) {
+        updateChipCount(snapshot.count || 0);
+        return {...snapshot,recoveryLimited:budget.limited,
+          recoveryCandidateLimited:current.length >= MAX_RECOVERY_CANDIDATES || snapshot.count >= MAX_RECOVERY_CANDIDATES};
+      }
       return snapshot;
     })();
     recovering = {pageUrl,revision,promise};
@@ -460,7 +554,12 @@
 
     statusNode = document.createElement("div");
     statusNode.className = "g-status";
-    if (response?.ok) statusNode.textContent = `${candidates.length} 个候选源 · 数据仅保存在扩展内存中`;
+    if (response?.ok) {
+      const limits = [];
+      if (response.recoveryCandidateLimited) limits.push("本次达到200候选上限，可能还有未显示或未检查的元素");
+      if (response.recoveryLimited) limits.push("本次扫描达到资源上限，部分元素未检查");
+      statusNode.textContent = `${candidates.length} 个候选源 · ${limits.length ? limits.join("；") : "数据仅保存在扩展内存中"}`;
+    }
     else {statusNode.textContent = response?.error || "无法读取当前候选，请重试。";statusNode.dataset.kind="error";}
     panel.appendChild(statusNode);
   }
