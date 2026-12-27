@@ -191,6 +191,30 @@ jobs:
           python -B browser-extension/tests/test_candidate_selection_browser.py \
             --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
             --chromium "$chromium_path" --strict-identity --timing-budget-ms 250 --out artifacts/extension-product/candidate-selection-browser
+      - name: Verify unchanged explicit candidate refresh keeps the actual mounted inventory
+        # Actual local Chromium UI and controlled extension API snapshots;
+        # exact metadata/order/identity/lifecycle assertions, no actual save.
+        env:
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: |
+          chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$chromium_path"
+          python -B browser-extension/tests/test_candidate_hot_snapshot_browser.py \
+            --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
+            --chromium "$chromium_path" --out artifacts/extension-product/candidate-hot-snapshot-browser
+      - name: Verify strict passive 200-row cold and unchanged hot refresh
+        # One highest-count nominal pair, no per-row product instrumentation,
+        # no trace/CPU simulation. Full local evidence also covers 20/100.
+        env:
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: |
+          chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$chromium_path"
+          python -B browser-extension/tests/test_candidate_render_baseline_browser.py \
+            --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
+            --chromium "$chromium_path" --rows 200 --rounds 1 --require-hot-reuse --out artifacts/extension-product/candidate-render-baseline
       - name: Upload real product-capture smoke evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

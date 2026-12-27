@@ -37,6 +37,9 @@
   // rebuild this map together with the DOM; selection changes never do.
   const renderedDirectControls = new Map();
   let submitting = false;
+  let submissionVersion = 0;
+  let currentInventoryStamp = null;
+  let paintedInventory = null;
   let refreshVersion = 0;
   let dialogOpenVersion = 0;
   // Volatile receipt state only for this exact current identified gallery.
@@ -143,6 +146,7 @@
   async function downloadOne(candidate, control) {
     if (submitting) return;
     const restoreFocus = preserveSubmissionFocus(control);
+    submissionVersion++;
     submitting = true;
     updateSelectionUi();
     setStatus(`正在创建 ${mediaLabel(candidate.mediaKind)} 下载任务…`);
@@ -170,6 +174,7 @@
       return;
     }
     const restoreFocus = preserveSubmissionFocus(batchButton);
+    submissionVersion++;
     submitting = true;
     updateSelectionUi();
     setStatus(`正在提交 ${ids.length} 个下载任务…`);
@@ -208,8 +213,7 @@
       button.textContent = `${label} ${countForFilter(key)}`;
       button.addEventListener("click", () => {
         activeFilter = key;
-        renderTabs();
-        renderRows();
+        renderInventoryView();
       });
       tabsNode.appendChild(button);
     }
@@ -324,27 +328,109 @@
     updateSelectionUi();
   }
 
+  // Stamp only successful, complete public candidate data. Unknown nested
+  // or malformed fields conservatively force the original render path.
+  // This is a paint-equality check, never a cache of source permissions.
+  function inventoryStamp(response) {
+    const rows = response?.candidates;
+    if (response?.ok !== true || !Array.isArray(rows) || !Number.isSafeInteger(response.count) ||
+        response.count !== rows.length || rows.length > 200) return null;
+    const ids = new Set(), stamp = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+      const keys = Object.keys(row).sort();
+      const owns = key => Object.prototype.hasOwnProperty.call(row, key);
+      const strings = ["id","mediaKind","source","label","qualityLabel"];
+      const booleans = ["directDownload","galaxyHandoff"];
+      if (strings.some(key => !owns(key) || typeof row[key] !== "string") ||
+          booleans.some(key => !owns(key) || typeof row[key] !== "boolean") ||
+          ["width","height"].some(key => !owns(key) || (row[key] !== null && !Number.isFinite(row[key]))) ||
+          !owns("rankScore") || !Number.isFinite(row.rankScore) || !row.id || ids.has(row.id)) return null;
+      ids.add(row.id);
+      const tuple = [];
+      for (const key of keys) {
+        const value = row[key];
+        if (value !== null && typeof value !== "string" && typeof value !== "boolean" && !Number.isFinite(value)) return null;
+        tuple.push(key, value);
+      }
+      stamp.push(Object.freeze(tuple));
+    }
+    return Object.freeze(stamp);
+  }
+
+  function sameInventoryStamp(a, b) {
+    return a && b && a.length === b.length && a.every((tuple, i) =>
+      tuple.length === b[i].length && tuple.every((value, j) => Object.is(value, b[i][j])));
+  }
+
+  function renderInventoryView() {
+    paintedInventory = null;
+    renderTabs();
+    renderRows();
+    if (currentInventoryStamp) paintedInventory = {
+      stamp: currentInventoryStamp, pageUrl: location.href, filter: activeFilter,
+      openVersion: dialogOpenVersion, host, shadow, dialog, listNode, tabsNode,
+    };
+  }
+
+  function canReuseInventoryPaint(nextStamp, next, pageUrl) {
+    const view = paintedInventory;
+    if (!view || view.pageUrl !== pageUrl || view.filter !== activeFilter ||
+        view.openVersion !== dialogOpenVersion || view.host !== host || view.shadow !== shadow ||
+        view.dialog !== dialog || view.listNode !== listNode || view.tabsNode !== tabsNode ||
+        !host?.isConnected || !listNode?.isConnected || !tabsNode?.isConnected ||
+        !dialog?.classList.contains("open") || !sameInventoryStamp(view.stamp, nextStamp)) return false;
+    // Ensure the actual rows and short-lived direct-control map still
+    // describe the current selection and visible filter, not stale DOM.
+    const visible = next.filter(matchesFilter);
+    const direct = visible.filter(candidate => candidate.directDownload);
+    if (listNode.childElementCount !== Math.max(1, visible.length) ||
+        tabsNode.childElementCount !== FILTERS.length || renderedDirectControls.size !== direct.length) return false;
+    return direct.every(candidate => {
+      const controls = renderedDirectControls.get(candidate.id);
+      return !!controls && controls.checkbox.isConnected && controls.direct.isConnected &&
+        listNode.contains(controls.checkbox) && listNode.contains(controls.direct) &&
+        controls.checkbox.checked === selectedIds.has(candidate.id) &&
+        controls.checkbox.disabled === submitting && controls.direct.disabled === submitting;
+    });
+  }
+
   async function refreshCandidates(rediscover = false) {
     const version = ++refreshVersion;
     const pageUrl = location.href;
     const duringSubmission = submitting;
+    const submissionAtStart = submissionVersion;
+    const discovery = globalThis.GalaxyCandidateDiscovery;
+    const usedLiveRecovery = rediscover && !duringSubmission && typeof discovery?.refreshCurrentCandidates === "function";
+    // A refresh can outlive a whole later submission (both flags false
+    // again by reply time). Do not replace that newer action receipt.
+    const canReportRefresh = () => !submitting && !duringSubmission && submissionAtStart === submissionVersion;
     if (!submitting) setStatus("正在读取当前页面候选源…");
     try {
-      const response = await (rediscover && !duringSubmission && globalThis.GalaxyCandidateDiscovery
-        ? globalThis.GalaxyCandidateDiscovery.refreshCurrentCandidates()
+      const response = await (usedLiveRecovery
+        ? discovery.refreshCurrentCandidates()
         : chrome.runtime.sendMessage({ type: "galaxy:get-candidates" }));
       if (version !== refreshVersion) return;
       if (location.href !== pageUrl) {
-        selectedIds.clear(); candidates = []; renderTabs(); renderRows();
-        if (!submitting && !duringSubmission) setStatus("页面已切换，请刷新候选。", "warn");
+        selectedIds.clear(); candidates = []; currentInventoryStamp = null; renderInventoryView();
+        if (canReportRefresh()) setStatus("页面已切换，请刷新候选。", "warn");
         return;
       }
-      candidates = response?.ok && Array.isArray(response.candidates) ? response.candidates : [];
+      const next = response?.ok && Array.isArray(response.candidates) ? response.candidates : [];
+      const nextStamp = inventoryStamp(response);
+      candidates = next;
+      currentInventoryStamp = nextStamp;
       const validIds = new Set(candidates.filter((candidate) => candidate.directDownload).map((candidate) => candidate.id));
       for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
-      renderTabs();
-      renderRows();
-      if (!submitting && !duringSubmission) {
+      if (usedLiveRecovery && !duringSubmission && !submitting && submissionAtStart === submissionVersion &&
+          canReuseInventoryPaint(nextStamp, next, pageUrl)) {
+        // Same successful inventory; keep actual DOM/control/focus identity.
+        // The source scan, live policy, reply status and current selection
+        // synchronization still ran exactly as on the full paint path.
+        updateSelectionUi();
+        paintedInventory.stamp = nextStamp;
+      } else renderInventoryView();
+      if (canReportRefresh()) {
         if (response?.ok) {
           const candidateLimit = response.recoveryCandidateLimited ? "本次达到200候选上限，可能还有未显示或未检查的元素。" : "";
           const resourceLimit = response.recoveryLimited ? "本次扫描达到资源上限，部分元素未检查。" : "";
@@ -353,10 +439,9 @@
       }
     } catch (error) {
       if (version !== refreshVersion) return;
-      candidates = []; selectedIds.clear();
-      renderTabs();
-      renderRows();
-      if (!submitting && !duringSubmission) setStatus(String(error?.message || error), "error");
+      candidates = []; selectedIds.clear(); currentInventoryStamp = null;
+      renderInventoryView();
+      if (canReportRefresh()) setStatus(String(error?.message || error), "error");
     }
   }
 
@@ -410,6 +495,7 @@
         " 如需手动重新下载，可在图片分类选择。水印状态未验证。", unknown ? "warn" : "success");
       return;
     }
+    submissionVersion++;
     submitting = true;
     updateSelectionUi();
     let accepted = 0, failed = 0, unconfirmed = 0, changed = false, unavailable = false, rejected = false;
@@ -483,6 +569,7 @@
 
   function closeBrowser() {
     if (dialog?.classList.contains("open")) dialogOpenVersion++;
+    paintedInventory = null;
     if (dialog) dialog.classList.remove("open");
   }
 
@@ -498,12 +585,15 @@
     // A toolbar-message close/reopen is a new UI session even if no
     // trusted pointer/key event reaches this document during submission.
     dialogOpenVersion++;
+    paintedInventory = null;
     dialog.classList.toggle("open", opening);
     if (opening) void refreshCandidates(true);
   }
 
   function install() {
     if (host && document.documentElement.contains(host)) return;
+    paintedInventory = null;
+    currentInventoryStamp = null;
     host = document.createElement("div");
     host.id = HOST_ID;
     host.style.cssText = "all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:none;";
@@ -588,8 +678,7 @@
     dialog.appendChild(shell);
     shadow.append(style, dialog);
     document.documentElement.appendChild(host);
-    renderTabs();
-    renderRows();
+    renderInventoryView();
   }
 
   chrome.runtime.onMessage.addListener((message) => {
@@ -603,6 +692,8 @@
       if(postImagesButton)updatePostButton();
       if(captionPanel){captionPanel.hidden=true;captionPanel.replaceChildren();}
       candidates = [];
+      currentInventoryStamp = null;
+      paintedInventory = null;
       if (dialog?.classList.contains("open")) void refreshCandidates();
     }
   });
