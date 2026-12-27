@@ -32,7 +32,7 @@ async def run(a):
                         await cards.nth(i).evaluate("e=>e.scrollIntoView({behavior:'instant',block:'center'})")
                         entries=await visible_marks(p);assert entries
                         name=f'{theme}-{i}.png';raw=await p.screenshot(path=str(a.evidence/name))
-                        for rec in painted_pixels(raw,entries):visited[rec['key']]=rec
+                        for rec in await painted_pixels(p,raw,entries):visited[rec['key']]=rec
                         shots.append({'name':name,'sha256':hashlib.sha256(raw).hexdigest()})
                     assert len(visited)==32,(theme,sorted(visited))
                     assert not blocked,blocked

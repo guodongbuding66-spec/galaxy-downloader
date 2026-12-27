@@ -1,7 +1,5 @@
 """Verify the actual *painted* product mark on-screen; do not force offscreen/lazy images eager."""
-import io
-from math import ceil, floor
-from PIL import Image
+import base64
 
 GEOMETRY="""() => [...document.querySelectorAll('[data-platform-support-item]')].flatMap(card=>{
  const slot=card.querySelector('[data-platform-support-icon]'),r=slot.getBoundingClientRect();
@@ -13,32 +11,31 @@ GEOMETRY="""() => [...document.querySelectorAll('[data-platform-support-item]')]
    complete:!img||img.complete, name:img?.currentSrc?.split('/').pop()||slot.textContent.trim()}]
 })"""
 
-def rgb_lum(c):
-    parts=[v/255 for v in c[:3]]
-    return sum(k*(v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4)
-               for v,k in zip(parts,(.2126,.7152,.0722)))
-
-def contrast(a,b):
-    low,high=sorted((rgb_lum(a),rgb_lum(b)));return (high+.05)/(low+.05)
-
-def painted_pixels(bitmap,entries):
-    img=Image.open(io.BytesIO(bitmap)).convert('RGB')
-    records=[]
-    for e in entries:
-        if not e['image']:
-            assert e['key']=='generic' and e['name']=='WEB',e
-            continue
-        assert e['complete'] and e['width']>0 and e['height']>0,e
-        x,y,w,h=e['frame'];ix,iy,iw,ih=e['image']
-        # 24px slot; 20px mark. Sample the known two-pixel side gutter rather
-        # than inferring a color from page styles. This includes real compositing.
-        bg=img.getpixel((floor(x+1),floor(y+h/2)))
-        region=img.crop((ceil(ix),ceil(iy),floor(ix+iw),floor(iy+ih)))
-        ratios=[contrast(p,bg) for p in region.getdata()]
-        ink=sum(v>=2.7 for v in ratios);peak=max(ratios,default=0)
-        assert ink>=12 and peak>=2.85,(e['key'],e['name'],ink,peak,bg)
-        records.append(dict(key=e['key'],asset=e['name'],ink=ink,peak=round(peak,3)))
-    return records
+async def painted_pixels(page,bitmap,entries):
+    # Decode the *original Playwright screenshot*, not the DOM images under test.
+    # The browser CI profile only installs Playwright. Avoid adding a desktop
+    # imaging dependency simply to decode a screenshot.
+    return await page.evaluate("""async ({encoded,entries})=>{
+      const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+      const img=await createImageBitmap(new Blob([bytes],{type:'image/png'}));
+      try{
+        const cv=new OffscreenCanvas(img.width,img.height);
+        const ctx=cv.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0);
+        const lum=c=>[.2126,.7152,.0722].reduce((v,k,i)=>{
+          const t=c[i]/255;return v+k*(t<=.04045?t/12.92:((t+.055)/1.055)**2.4)},0);
+        return entries.flatMap(e=>{
+          if(!e.image){if(e.key!=='generic'||e.name!=='WEB')throw Error('Invalid text mark: '+e.key);return []}
+          if(!e.complete||!(e.width>0&&e.height>0))throw Error('Undecoded mark: '+e.key);
+          const [x,y,w,h]=e.frame,[ix,iy,iw,ih]=e.image;
+          const bg=lum(ctx.getImageData(Math.floor(x+1),Math.floor(y+h/2),1,1).data);
+          const px=ctx.getImageData(Math.ceil(ix),Math.ceil(iy),Math.floor(ix+iw)-Math.ceil(ix),Math.floor(iy+ih)-Math.ceil(iy)).data;
+          let ink=0,peak=1;
+          for(let i=0;i<px.length;i+=4){const v=lum(px.subarray(i,i+3)),r=(Math.max(v,bg)+.05)/(Math.min(v,bg)+.05);peak=Math.max(peak,r);if(r>=2.7)ink++}
+          if(ink<12||peak<2.85)throw Error('Blank or faint mark '+e.key+': '+ink+' pixels, peak '+peak);
+          return [{key:e.key,asset:e.name,ink,peak:+peak.toFixed(3)}]
+        });
+      } finally {img.close()}
+    }""",{'encoded':base64.b64encode(bitmap).decode('ascii'),'entries':entries})
 
 async def visible_marks(page):
     entries=await page.evaluate(GEOMETRY)

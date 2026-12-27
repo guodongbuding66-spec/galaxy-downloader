@@ -113,7 +113,7 @@ async def run(args):
                         name=prefix+'-'+tag+'.png'
                         marks = await visible_marks(p) if tag in ('workspace-open','featured') else []
                         bitmap = await p.screenshot(path=str(args.evidence/name))
-                        if marks: painted_pixels(bitmap,marks)
+                        if marks: await painted_pixels(p,bitmap,marks)
                         shots.append(name)
                     async def center(el):
                         await el.evaluate("e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})")
