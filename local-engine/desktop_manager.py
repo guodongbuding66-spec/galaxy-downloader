@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 import tkinter as tk
+from concurrent.futures import Future
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
@@ -16,6 +19,7 @@ from desktop_hooks import (
     show_desktop_presenter,
 )
 from job_history import clear_history, load_history
+from bridge_submission_policy import JobSubmissionResult
 from workspace_policy import (
     DEFAULT_WORKSPACE_PREFERENCES,
     load_workspace_preferences,
@@ -54,7 +58,170 @@ def _selected_history_item(tree: ttk.Treeview, items: dict[str, dict[str, Any]])
     return items.get(selection[0]) if selection else None
 
 
-def _retry_history_item(window, engine_module, item: dict[str, Any], parent: tk.Misc) -> None:
+_HISTORY_RETRY_LOCK = threading.Lock()
+_HISTORY_RETRY_PENDING_TEXT = "重试提交中，等待确认"
+_HISTORY_RETRY_PENDING_BUTTON = "提交确认中"
+_HISTORY_RETRY_STALE_TEXT = "历史记录已更新，未提交重试"
+_HISTORY_RETRY_FEEDBACK_LIMIT = 32
+
+
+def _history_retry_id(item: dict[str, Any] | None) -> str:
+    return str(item.get("id") or "") if item else ""
+
+
+def _history_retry_revision(item: dict[str, Any] | None) -> str:
+    if not item:
+        return ""
+    try:
+        canonical = json.dumps(item, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return ""
+    # Keep only a private, non-persistent revision digest. In particular, a
+    # later record reusing an ID cannot inherit an old success/reject notice.
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _history_retry_status(window, item: dict[str, Any] | None) -> tuple[bool, str]:
+    ident = _history_retry_id(item)
+    if not ident:
+        return False, ""
+    revision = _history_retry_revision(item)
+    with _HISTORY_RETRY_LOCK:
+        if ident in getattr(window, "_history_retry_pending", {}):
+            return True, _HISTORY_RETRY_PENDING_TEXT
+        previous_revision, message = getattr(window, "_history_retry_feedback", {}).get(ident, ("", ""))
+        return False, message if revision and revision == previous_revision else ""
+
+
+def _retry_feedback(window, ident: str, revision: str, message: str) -> None:
+    """Caller holds the retry lock. Keep only bounded, safe display receipts."""
+    feedback = getattr(window, "_history_retry_feedback", None)
+    if feedback is None:
+        feedback = window._history_retry_feedback = {}
+    feedback.pop(ident, None)
+    feedback[ident] = (revision, message)
+    while len(feedback) > _HISTORY_RETRY_FEEDBACK_LIMIT:
+        feedback.pop(next(iter(feedback)))
+
+
+def _register_history_retry_listener(window, name: str, callback) -> None:
+    # UI thread only. Dialog recreation replaces, rather than multiplies,
+    # listeners; the application-owned pending map is deliberately separate.
+    listeners = getattr(window, "_history_retry_listeners", None)
+    if listeners is None:
+        listeners = window._history_retry_listeners = {}
+    listeners[name] = callback
+
+
+def _unregister_history_retry_listener(window, name: str, callback) -> None:
+    listeners = getattr(window, "_history_retry_listeners", {})
+    if listeners.get(name) is callback:
+        listeners.pop(name, None)
+
+
+def _refresh_history_retry_listeners(window) -> None:
+    for callback in tuple(getattr(window, "_history_retry_listeners", {}).values()):
+        try:
+            callback()
+        except tk.TclError:
+            # A dialog can be destroyed between receipt delivery and refresh.
+            pass
+
+
+def _begin_history_retry(window, engine_module, item: dict[str, Any]):
+    ident = _history_retry_id(item)
+    revision = _history_retry_revision(item)
+    if not ident or not revision:
+        return None
+    with _HISTORY_RETRY_LOCK:
+        if ident in getattr(window, "_history_retry_pending", {}):
+            return None
+    # The legacy manager's displayed row can outlive a clear or replacement.
+    # Revalidate one exact current record, never infer identity from its URL.
+    matches = [record for record in load_history(engine_module) if _history_retry_id(record) == ident]
+    with _HISTORY_RETRY_LOCK:
+        pending = getattr(window, "_history_retry_pending", None)
+        if pending is None:
+            pending = window._history_retry_pending = {}
+        if ident in pending:
+            return None
+        if len(matches) != 1 or matches[0] != item:
+            _retry_feedback(window, ident, revision, _HISTORY_RETRY_STALE_TEXT)
+            return None
+        token = object()
+        pending[ident] = token
+        getattr(window, "_history_retry_feedback", {}).pop(ident, None)
+        return token
+
+
+def _retry_receipt_text(result: JobSubmissionResult) -> str:
+    if result.accepted:
+        return "重试已加入等待队列" if result.code == "QUEUED" else "重试已提交"
+    # Local feedback must not expose a URL, validation exception or token.
+    return {
+        "QUEUE_FULL": "队列已满，重试未提交",
+        "ENGINE_SHUTTING_DOWN": "正在关闭，重试未提交",
+        "BAD_REQUEST": "任务参数无效，重试未提交",
+        "ENGINE_HANDOFF_TIMEOUT": "提交未执行，可再次重试",
+    }.get(result.code, "重试未提交，请稍后再试")
+
+
+def _finish_history_retry(window, ident: str, revision: str, token, result: JobSubmissionResult) -> bool:
+    with _HISTORY_RETRY_LOCK:
+        pending = getattr(window, "_history_retry_pending", {})
+        if pending.get(ident) is not token:
+            return False
+        pending.pop(ident)
+        _retry_feedback(window, ident, revision, _retry_receipt_text(result))
+        return True
+
+
+def _submit_history_retry(window, engine_module, item: dict[str, Any], payload: dict[str, Any]) -> bool:
+    ident = _history_retry_id(item)
+    revision = _history_retry_revision(item)
+    token = _begin_history_retry(window, engine_module, item)
+    if token is None:
+        _refresh_history_retry_listeners(window)
+        return False
+
+    def worker() -> None:
+        receipt: Future[JobSubmissionResult] = Future()
+        submit = getattr(window, "_submit_history_retry_job", None)
+        if not callable(submit):
+            receipt.set_result(JobSubmissionResult(False, "Local retry admission unavailable", 500, "INTERNAL_ERROR"))
+        else:
+            try:
+                submit(payload, receipt)
+            except Exception:
+                # The native submission path publishes a definite validation
+                # failure itself. Do not infer failure if an admission may
+                # already be claimed; wait for its actual receipt.
+                pass
+        result = receipt.result()
+        if not _finish_history_retry(window, ident, revision, token, result):
+            return
+        try:
+            window.after(0, lambda: _refresh_history_retry_listeners(window))
+        except (tk.TclError, RuntimeError):
+            pass
+
+    # The pending state is visible immediately, before starting this worker.
+    # No lock is held while refreshing widgets or scheduling the thread.
+    started = False
+    try:
+        _refresh_history_retry_listeners(window)
+    finally:
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+            started = True
+        except Exception:
+            _finish_history_retry(window, ident, revision, token,
+                                  JobSubmissionResult(False, "Local retry worker not started", 500, "INTERNAL_ERROR"))
+            _refresh_history_retry_listeners(window)
+    return started
+
+
+def _retry_history_item(window, engine_module, item: dict[str, Any], parent: tk.Misc) -> bool:
     payload = dict(item.get("retryPayload") or {})
     source_url = str(payload.get("sourceUrl") or "").strip()
     if not source_url:
@@ -63,44 +230,12 @@ def _retry_history_item(window, engine_module, item: dict[str, Any], parent: tk.
             "这个历史任务没有可安全重试的来源地址。\n\n为避免把 token、登录参数或跟踪参数写入历史，Galaxy 不会保存未知查询参数。",
             parent=parent,
         )
-        return
+        return False
 
     # A deliberate retry must not be suppressed by the optional download archive.
     payload["skipPreviouslyDownloaded"] = False
     payload["displayTitle"] = str(item.get("fileName") or item.get("label") or item.get("sourceHost") or "历史任务重试")[:120]
-
-    def worker() -> None:
-        try:
-            result = window.submit_bridge_job(payload)
-            accepted = bool(getattr(result, "accepted", False))
-            message = str(getattr(result, "message", ""))
-            code = str(getattr(result, "code", ""))
-        except Exception as exc:  # noqa: BLE001
-            accepted = False
-            message = str(exc)
-            code = ""
-
-        def finish() -> None:
-            if not _window_exists(parent):
-                return
-            if accepted:
-                window.set_status(
-                    window.status_var.get(),
-                    "历史任务已重新提交；如果当前任务正在运行，它会进入等待队列。",
-                )
-            else:
-                messagebox.showwarning(
-                    engine_module.APP_NAME,
-                    f"无法重新提交历史任务。\n\n{message or code or '未知错误'}",
-                    parent=parent,
-                )
-
-        try:
-            window.after(0, finish)
-        except tk.TclError:
-            pass
-
-    threading.Thread(target=worker, daemon=True).start()
+    return _submit_history_retry(window, engine_module, item, payload)
 
 
 def _show_history_manager(window, engine_module) -> None:
@@ -125,13 +260,9 @@ def _show_history_manager(window, engine_module) -> None:
     shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
     shell.pack(fill="both", expand=True)
     ui._label(shell, "下载历史", size=16, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(
-        shell,
-        "支持搜索、状态筛选和安全重试。历史只保存在本机；未知 URL 查询参数不会持久化。",
-        size=8,
-        color=ui.MUTED,
-        bg=ui.BG,
-    ).pack(anchor="w", pady=(4, 12))
+    introduction_text = "支持搜索、状态筛选和安全重试。历史只保存在本机；未知 URL 查询参数不会持久化。"
+    introduction = ui._label(shell, introduction_text, size=8, color=ui.MUTED, bg=ui.BG)
+    introduction.pack(anchor="w", pady=(4, 12))
 
     filters = tk.Frame(shell, bg=ui.BG)
     filters.pack(fill="x", pady=(0, 10))
@@ -221,7 +352,10 @@ def _show_history_manager(window, engine_module) -> None:
         if retry_button is None:
             return
         item = _selected_history_item(tree, item_by_iid)
-        retry_button.state(["!disabled"] if item and item.get("retryable") else ["disabled"])
+        pending, feedback = _history_retry_status(window, item)
+        retry_button.configure(text=_HISTORY_RETRY_PENDING_BUTTON if pending else "重新下载")
+        retry_button.state(["!disabled"] if item and item.get("retryable") and not pending else ["disabled"])
+        introduction.configure(text=feedback or introduction_text)
 
     def refresh(*_args) -> None:
         selected_id = None
@@ -309,8 +443,13 @@ def _show_history_manager(window, engine_module) -> None:
 
     def retry_selected() -> None:
         item = _selected_history_item(tree, item_by_iid)
-        if item:
-            _retry_history_item(window, engine_module, item, dialog)
+        if item and not _retry_history_item(window, engine_module, item, dialog):
+            _pending, feedback = _history_retry_status(window, item)
+            if feedback == _HISTORY_RETRY_STALE_TEXT:
+                # Remove/reload the stale visible row rather than leaving an
+                # apparently actionable historical record that no longer exists.
+                refresh()
+                introduction.configure(text=_HISTORY_RETRY_STALE_TEXT)
 
     def clear_all() -> None:
         if not load_history(engine_module):
@@ -339,11 +478,20 @@ def _show_history_manager(window, engine_module) -> None:
     search_var.trace_add("write", lambda *_args: refresh())
     status_var.trace_add("write", lambda *_args: refresh())
 
+    def dispose(event=None) -> None:
+        if event is not None and event.widget is not dialog:
+            return
+        _unregister_history_retry_listener(window, "manager", selection_changed)
+        if getattr(window, "_history_window", None) is dialog:
+            window._history_window = None
+
     def close() -> None:
-        window._history_window = None
+        dispose()
         dialog.destroy()
 
+    dialog.bind("<Destroy>", dispose, add="+")
     dialog.protocol("WM_DELETE_WINDOW", close)
+    _register_history_retry_listener(window, "manager", selection_changed)
     refresh()
 
 

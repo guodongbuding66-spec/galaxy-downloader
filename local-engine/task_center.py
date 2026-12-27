@@ -4,7 +4,6 @@ import copy
 from collections import Counter
 from dataclasses import dataclass
 import re
-import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
@@ -430,38 +429,6 @@ def _matches_filter(row: dict[str, Any], filter_key: str, query: str, *, exact_q
     return not query or query in _row_search_text(row)
 
 
-def _submit_retry_payload(window, engine_module, payload: dict[str, Any], parent: tk.Misc, success_text: str) -> None:
-    def worker() -> None:
-        try:
-            result = window.submit_bridge_job(payload)
-            accepted = bool(getattr(result, "accepted", False))
-            message = str(getattr(result, "message", ""))
-            code = str(getattr(result, "code", ""))
-        except Exception as exc:  # noqa: BLE001
-            accepted = False
-            message = str(exc)
-            code = ""
-
-        def finish() -> None:
-            if not _window_exists(parent):
-                return
-            if accepted:
-                window.set_status(window.status_var.get(), success_text)
-            else:
-                messagebox.showwarning(
-                    engine_module.APP_NAME,
-                    f"无法提交任务。\n\n{message or code or '未知错误'}",
-                    parent=parent,
-                )
-
-        try:
-            window.after(0, finish)
-        except tk.TclError:
-            pass
-
-    threading.Thread(target=worker, daemon=True).start()
-
-
 def _standard_retry(window, engine_module, item: dict[str, Any], parent: tk.Misc) -> None:
     manager._retry_history_item(window, engine_module, item, parent)
 
@@ -476,13 +443,7 @@ def _smart_retry(window, engine_module, item: dict[str, Any], parent: tk.Misc) -
             parent=parent,
         )
         return
-    _submit_retry_payload(
-        window,
-        engine_module,
-        payload,
-        parent,
-        "智能重试已提交；恢复参数只作用于这一项任务，不会修改工作台全局设置。",
-    )
+    manager._submit_history_retry(window, engine_module, item, payload)
 
 
 def _show_task_center(window, engine_module, initial_filter: str | None = None) -> None:
@@ -524,6 +485,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     summary.grid(row=0, column=1, sticky="ne", padx=(LAYOUT["content"], 0))
     full_introduction = "统一管理下载、等待队列、暂停/中断与历史；继续前请核对恢复判断。"
     compact_introduction = "继续前请核对恢复判断。"
+    retry_feedback_text = ""
+    history_retry_pending = False
     dense_layout = False
     introduction = ui._label(heading, full_introduction,
                              size="caption", color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
@@ -896,12 +859,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if dense:
                 # Keep the important restoration warning beside the title;
                 # the full task counts have their own uninterrupted row.
-                introduction.configure(text=compact_introduction, anchor="e", justify="right")
+                introduction.configure(text=retry_feedback_text or compact_introduction, anchor="e", justify="right")
                 introduction.grid_configure(row=0, column=1, columnspan=1, sticky="ne", padx=(LAYOUT["content"], 0), pady=0)
                 summary.configure(anchor="w", justify="left")
                 summary.grid_configure(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=(LAYOUT["micro"], 0))
             else:
-                introduction.configure(text=full_introduction, anchor="w", justify="left")
+                introduction.configure(text=retry_feedback_text or full_introduction, anchor="w", justify="left")
                 introduction.grid_configure(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=(LAYOUT["micro"], 0))
                 summary.configure(anchor="e", justify="right")
                 summary.grid_configure(row=0, column=1, columnspan=1, sticky="ne", padx=(LAYOUT["content"], 0), pady=0)
@@ -1016,7 +979,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         texts = tuple(str(button.cget("text")) for button in action_widgets)
         enabled = tuple(str(button.cget("state")) != "disabled" for button in action_widgets)
         has_selection = bool(tree.selection()) if dense_layout else False
-        signature = (width, texts, dense_layout, enabled if dense_layout else (), has_selection)
+        signature = (width, texts, dense_layout, enabled if dense_layout else (), has_selection, history_retry_pending)
         if signature == action_signature:
             return
         action_signature = signature
@@ -1024,7 +987,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         # In an ultra-compact viewport show every currently usable action,
         # rather than reserving rows for disabled controls. Commands, state
         # eligibility and creation/tab order remain exactly the same.
-        shown = [button for button, usable in zip(action_widgets, enabled) if usable or not dense_layout]
+        shown = [button for button, usable in zip(action_widgets, enabled)
+                 if usable or not dense_layout or (history_retry_pending and button is retry_button)]
         for button in action_widgets:
             if button not in shown and button.winfo_manager():
                 button.place_forget()
@@ -1170,6 +1134,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
     def update_actions(_event=None) -> None:
         nonlocal integrity_first, presented_open_path, presented_reveal_path, detail_scope, terminal_origin
+        nonlocal history_retry_pending, retry_feedback_text
         rows = selected_rows()
         one = rows[0] if len(rows) == 1 else None
         token = one.get("uiRunToken") if one and one.get("kind") == "active" else None
@@ -1190,6 +1155,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if rows:
             cancel_terminal_follow()
         item = selected_history()
+        history_retry_pending, retry_feedback_text = manager._history_retry_status(window, item)
+        introduction_text = retry_feedback_text or (compact_introduction if dense_layout else full_introduction)
+        if str(introduction.cget("text")) != introduction_text:
+            introduction.configure(text=introduction_text)
         resume = selected_resume()
         provider = selected_provider()
         provider_actions = tuple(provider.get("providerActions") or ()) if provider else ()
@@ -1255,10 +1224,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 retry_button.configure(text="从头重试" if selected_aria2_restart() else "重试任务")
                 retry_button.state(["!disabled"])
             else:
-                retry_button.configure(text="原参数重试")
-                retry_button.state(["!disabled"] if item and item.get("retryable") else ["disabled"])
+                retry_button.configure(text=manager._HISTORY_RETRY_PENDING_BUTTON if history_retry_pending else "原参数重试")
+                retry_button.state(["!disabled"] if item and item.get("retryable") and not history_retry_pending else ["disabled"])
         if smart_button is not None:
-            smart_button.state(["!disabled"] if item and item.get("smartRetryable") else ["disabled"])
+            smart_button.state(["!disabled"] if item and item.get("smartRetryable") and not history_retry_pending else ["disabled"])
 
         # Derived state is consistent with keyboard navigation. A disabled
         # action must not retain a second blue focus ring while another row
@@ -1716,7 +1685,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             return
         item = selected_history()
         allowed = "smartRetryable" if smart else "retryable"
-        if not item or not item.get(allowed) or item != before:
+        if not item or not item.get(allowed) or item != before or manager._history_retry_status(window, item)[0]:
             return
         if smart:
             _smart_retry(window, engine_module, item, dialog)
@@ -2001,6 +1970,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     pending_tick = None
     disposed = False
 
+    def refresh_history_retry_actions() -> None:
+        # An unrelated receipt must not revisit active-run selection intent
+        # or viewport layout. Only the displayed historical item uses it.
+        if selected_history() is not None:
+            update_actions()
+
     def tick() -> None:
         nonlocal pending_tick
         pending_tick = None
@@ -2015,6 +1990,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if disposed or (event is not None and event.widget is not dialog):
             return
         disposed = True
+        manager._unregister_history_retry_listener(window, "task-center", refresh_history_retry_actions)
         invalidate_terminal_intent()
         for sequence in terminal_intent_sequences:
             try:
@@ -2033,6 +2009,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
     dialog.bind("<Destroy>", dispose, add="+")
     dialog.protocol("WM_DELETE_WINDOW", close)
+    manager._register_history_retry_listener(window, "task-center", refresh_history_retry_actions)
     refresh(force=True)
     pending_tick = dialog.after(750, tick)
 

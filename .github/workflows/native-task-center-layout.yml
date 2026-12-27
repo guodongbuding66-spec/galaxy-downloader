@@ -8,6 +8,11 @@ on:
       - 'local-engine/job_history.py'
       - 'local-engine/engine.py'
       - 'local-engine/job_queue.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/bridge_submission_policy.py'
+      - 'local-engine/desktop_preview_handoff.py'
+      - 'local-engine/failure_policy.py'
+      - 'scripts/test-native-history-retry-receipts.py'
       - 'local-engine/local_task_provider.py'
       - 'local-engine/aria2_task_provider.py'
       - 'scripts/test-native-task-center-state.py'
@@ -48,6 +53,11 @@ on:
       - 'local-engine/job_history.py'
       - 'local-engine/engine.py'
       - 'local-engine/job_queue.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/bridge_submission_policy.py'
+      - 'local-engine/desktop_preview_handoff.py'
+      - 'local-engine/failure_policy.py'
+      - 'scripts/test-native-history-retry-receipts.py'
       - 'local-engine/local_task_provider.py'
       - 'local-engine/aria2_task_provider.py'
       - 'scripts/test-native-task-center-state.py'
@@ -324,6 +334,28 @@ jobs:
             xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-pause-persistence-failure.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --theme dark --scale 2.6667 --geometry 790x570 --out "${{ runner.temp }}/task-center/pause-persistence-failure"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-pause-persistence-failure.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --theme light --scale 1.3333 --geometry 1366x900 --out "${{ runner.temp }}/task-center/pause-persistence-failure"
+          fi
+      - name: Actual same-history retry confirmation and late admission receipts
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18267'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            # The current installed sidebar uses Task Center; exercise its
+            # seven receipt scenarios on the true 800px physical viewport.
+            # The legacy lower-order history component has pre-existing fixed
+            # minimum geometry beyond this screen. Its separate full-width
+            # scenario remains mandatory in the 100% profile until adaptive
+            # legacy layout is implemented; do not count it here.
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-history-retry-receipts.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 790x570 --tk-scale 2.6667 --theme dark --out "${{ runner.temp }}/task-center/history-retry-receipts" --case same-standard --case cross-smart-standard --case sidebar-reopen --case different-id-same-url --case definite-reject-then-retry --case claimed-timeout-late-ack --case unclaimed-timeout-no-late-admission
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-history-retry-receipts.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 1366x900 --tk-scale 1.3333 --theme light --out "${{ runner.temp }}/task-center/history-retry-receipts"
           fi
       - name: Upload original screenshots and layout reports
         if: always()
