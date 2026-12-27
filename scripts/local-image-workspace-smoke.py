@@ -6,7 +6,9 @@ import io
 import json
 from pathlib import Path
 import zipfile
-from PIL import Image
+from importlib import import_module
+
+_png = import_module("local-image-layout-smoke")
 from playwright.async_api import async_playwright, expect
 
 CASES = [('en',1366,'light'),('en',320,'dark'),('zh',1366,'dark'),('zh',320,'light'),
@@ -15,15 +17,11 @@ CASES = [('en',1366,'light'),('en',320,'dark'),('zh',1366,'dark'),('zh',320,'lig
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 def raw_png(i):
-    image = Image.new('RGB',(8,6))
-    image.putdata([((i*29+x*7)%256,(y*33+i)%256,(x+y+i)*8) for y in range(6) for x in range(8)])
-    out=io.BytesIO(); image.save(out,format='PNG')
-    return out.getvalue()
+    return _png.png([[((i*29+x*7)%256,(y*33+i)%256,(x+y+i)*8,255) for x in range(8)] for y in range(6)])
 def pixels(b):
-    with Image.open(io.BytesIO(b)) as im:
-        im.load()
-        assert im.size == (8,6) and im.format == 'PNG'
-        return im.convert('RGB').tobytes()
+    rows=_png.read_png(b)
+    assert len(rows)==6 and all(len(row)==8 for row in rows)
+    return bytes(v for row in rows for pixel in row for v in pixel)
 
 def profile_id(case):return '-'.join(map(str,case))
 

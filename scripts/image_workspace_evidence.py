@@ -2,7 +2,9 @@
 from __future__ import annotations
 import argparse, hashlib, io, json, zipfile
 from pathlib import Path
-from PIL import Image
+from importlib import import_module
+_png = import_module("local-image-layout-smoke")
+_dimensions = import_module("verify-qa-evidence").png_dimensions
 
 LOCALES={'en':[(1366,'light'),(320,'dark')],'zh':[(1366,'dark'),(320,'light')],
          'zh-tw':[(1366,'light'),(390,'dark')],'ja':[(1366,'dark'),(320,'light')],
@@ -21,12 +23,11 @@ def req(v,why):
 def digest(b):return hashlib.sha256(b).hexdigest()
 def verify_png(data,i):
     req(data.startswith(b'\x89PNG\r\n\x1a\n'),'Not a PNG')
-    with Image.open(io.BytesIO(data)) as im:
-        im.load();req(im.size==(8,6) and im.format=='PNG','Wrong PNG geometry')
-        im=im.convert('RGB')
-        for y in range(6):
-            for x in range(8):
-                req(im.getpixel((x,y))==((i*29+x*7)%256,(y*33+i)%256,(x+y+i)*8),'Wrong actual converted pixel')
+    req(_dimensions(data)==(8,6),'Wrong PNG geometry')
+    rows=_png.read_png(data)
+    for y in range(6):
+        for x in range(8):
+            req(rows[y][x]==((i*29+x*7)%256,(y*33+i)%256,(x+y+i)*8,255),'Wrong actual converted pixel')
 
 def verify_folder(root: Path):
     profiles={f'{l}-{w}-{t}':w for l,pairs in LOCALES.items() for w,t in pairs}
@@ -46,8 +47,7 @@ def verify_folder(root: Path):
         imgs=dict(row['screens']);req(len(row['screens'])==len(SHOTS) and set(imgs)=={x+'.png' for x in SHOTS},'Wrong screenshots')
         for name,h in imgs.items():
             raw=(f/name).read_bytes();req(h==digest(raw),'Wrong screenshot hash')
-            with Image.open(io.BytesIO(raw)) as im:
-                im.load();req(im.format=='PNG' and im.size==(w,844),'Wrong screenshot size')
+            req(_dimensions(raw)==(w,844),'Wrong screenshot size')
         raw=(f/FILES[0]).read_bytes();z=(f/'galaxy-images.zip').read_bytes()
         req(row['sha256']=={FILES[0]:digest(raw),'galaxy-images.zip':digest(z)},'Wrong output checksum')
         verify_png(raw,1)
