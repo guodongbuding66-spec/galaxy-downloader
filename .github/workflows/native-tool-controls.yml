@@ -63,6 +63,9 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tool-controls.py --screens "${{ runner.temp }}/tool-controls/compact-200" --geometry 680x460 --tk-scale 2.6667
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode light --scale 1.3333 --evidence "${{ runner.temp }}/tool-controls/keyboard-light-100"
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode dark --scale 2.6667 --evidence "${{ runner.temp }}/tool-controls/keyboard-dark-200"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode dark --scale 2.6667 --geometry 680x460 --evidence "${{ runner.temp }}/tool-controls/keyboard-dark-compact-200"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode dark --scale 1.3333 --evidence "${{ runner.temp }}/tool-controls/keyboard-dark-100"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-tools-keyboard.py --mode light --scale 2.6667 --geometry 680x460 --evidence "${{ runner.temp }}/tool-controls/keyboard-light-200"
       - name: Upload original screenshot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

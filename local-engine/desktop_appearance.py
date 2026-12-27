@@ -93,35 +93,63 @@ def show_appearance_dialog(parent, *, opener=None) -> None:
     dialog.configure(bg=ui.BG)
     dialog.transient(parent)
     dialog.resizable(False, False)
-    shell = tk.Frame(dialog, bg=ui.BG, padx=LAYOUT["panel"], pady=LAYOUT["section"])
+    # Keep the parent's chrome visually separate without adding a second
+    # heavy accent outline. Neutral surface and border establish the layer.
+    shell = tk.Frame(dialog, bg=ui.PANEL, padx=LAYOUT["panel"], pady=LAYOUT["section"],
+                     highlightthickness=1, highlightbackground=ui.BORDER_SOFT,
+                     highlightcolor=ui.BORDER_SOFT)
     shell.pack(fill="both", expand=True)
-    # Use font measurements to fit the actual Tk/DPI, not a fixed pixel size.
+    # Measure the actual CJK fonts at the active DPI. Each status has complete
+    # phrase lines, rather than allowing a lone final character to wrap.
     body = tkfont.Font(master=dialog, font=font("body_sm"))
-    width = min(max(420, body.measure("重新打开本机工作台后，新的外观设置将生效。") + 2 * LAYOUT["section"]),
-                max(240, dialog.winfo_screenwidth() - 100))
+    initial_message = "重新打开本机工作台后生效。\n不会中断当前下载任务。"
+    pending_message = "尚未保存选择。\n重新打开本机工作台后生效。"
+    saved_message = "已保存。\n重新打开本机工作台后生效。"
+    current_message = "已保存。当前外观已生效。"
+    error_message = "无法保存外观设置。\n请检查应用设置目录。"
+    phrase_width = max(body.measure(line) for message in
+                       (initial_message, pending_message, saved_message, current_message, error_message)
+                       for line in message.splitlines())
+    max_width = max(240, dialog.winfo_screenwidth() - 4 * LAYOUT["panel"])
+    width = min(phrase_width + LAYOUT["inline"] * 2, max_width)
     names = {"dark": "深色", "light": "浅灰"}
-    choice = tk.StringVar(dialog, value=read_mode())
-    ui._label(shell, "工作台外观", size="title_sm", weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(shell, f"当前：{names[THEME_MODE]} · 仅调整界面颜色", size="body_sm", color=ui.MUTED,
-              bg=ui.BG, wraplength=width, justify="left").pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["section"]))
-    options = tk.Frame(shell, bg=ui.PANEL, padx=LAYOUT["content"], pady=LAYOUT["inline"], highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
+    saved_mode = read_mode()
+    choice = tk.StringVar(dialog, value=saved_mode)
+    ui._label(shell, "工作台外观", size="title_sm", weight="bold", bg=ui.PANEL).pack(anchor="w")
+    ui._label(shell, f"当前使用：{names[THEME_MODE]} · 仅改变配色", size="caption", color=ui.MUTED,
+              bg=ui.PANEL, wraplength=width, justify="left").pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["section"]))
+    options = tk.Frame(shell, bg=ui.PANEL_2, padx=LAYOUT["content"], pady=LAYOUT["inline"],
+                       highlightthickness=1, highlightbackground=ui.BORDER_SOFT,
+                       highlightcolor=ui.BORDER_SOFT)
     options.pack(fill="x")
     spacing = target_padding(body.metrics("linespace"), compact=True)
     radios = []
     for mode in MODES:
         radio = tk.Radiobutton(options, text=names[mode], value=mode, variable=choice,
-                              bg=ui.PANEL, fg=ui.TEXT, activebackground=ui.PANEL_2,
+                              bg=ui.PANEL_2, fg=ui.TEXT, activebackground=ui.PANEL_3,
                               activeforeground=ui.TEXT, selectcolor=ui.PANEL_3,
-                              font=font("body_sm", bold=True), anchor="w", padx=LAYOUT["inline"],
-                              pady=spacing, highlightthickness=2, highlightbackground=ui.PANEL,
+                              font=font("body_sm"), anchor="w", padx=LAYOUT["inline"],
+                              pady=spacing, highlightthickness=2, highlightbackground=ui.PANEL_2,
                               highlightcolor=ui.FOCUS, takefocus=True, relief="flat", bd=0)
+        # Native Tk radio clicks select without moving the old keyboard
+        # focus on some platforms. Let the user's click own its row so
+        # the real indicator and visible focus ring agree.
+        radio.bind("<Button-1>", lambda event: event.widget.focus_set(), add="+")
         radio.pack(fill="x")
         radios.append(radio)
-    status = ui._label(shell, "重新打开本机工作台后生效。不会中断当前下载任务。",
-                       size="body_sm", color=ui.MUTED, bg=ui.BG, wraplength=width, justify="left", anchor="w")
+    status = ui._label(shell, initial_message, size="body_sm", color=ui.MUTED,
+                       bg=ui.PANEL, wraplength=width, justify="left", anchor="nw")
     status.pack(fill="x", pady=(LAYOUT["section"], LAYOUT["inline"]))
-    footer = tk.Frame(shell, bg=ui.BG)
+    footer = tk.Frame(shell, bg=ui.PANEL)
     footer.pack(side="bottom", fill="x")
+
+    def update_pending(*_args):
+        # A new choice invalidates the preceding save confirmation. Avoid
+        # presenting green success for an unsaved option.
+        message = pending_message if choice.get() != saved_mode else initial_message
+        status.configure(text=message, fg=ui.MUTED)
+
+    choice.trace_add("write", update_pending)
 
     def close(_event=None):
         parent._appearance_window = None
@@ -135,28 +163,35 @@ def show_appearance_dialog(parent, *, opener=None) -> None:
         return "break"
 
     def save():
+        nonlocal saved_mode
         try:
             save_mode(choice.get())
         except (OSError, ValueError, RuntimeError):
-            status.configure(text="无法保存外观设置，请检查应用设置目录。", fg=ui.DANGER)
+            status.configure(text=error_message, fg=ui.DANGER)
         else:
-            message = ("已保存。重新打开本机工作台后生效。" if choice.get() != THEME_MODE
-                       else "已保存。当前外观已生效。")
+            saved_mode = choice.get()
+            message = saved_message if saved_mode != THEME_MODE else current_message
             status.configure(text=message, fg=ui.SUCCESS)
 
-    ui.ActionButton(footer, text="关闭", command=close, kind="ghost", compact=True).pack(side="left")
-    ui.ActionButton(footer, text="保存外观", command=save, kind="primary", compact=True).pack(side="right")
+    cancel_button = ui.ActionButton(footer, text="关闭", command=close, kind="secondary", compact=True)
+    save_button = ui.ActionButton(footer, text="保存外观", command=save, kind="primary", compact=True)
+    save_button.pack(side="right")
+    cancel_button.pack(side="right", padx=(0, LAYOUT["inline"]))
     dialog.bind("<Escape>", close)
     dialog.protocol("WM_DELETE_WINDOW", close)
     dialog.update_idletasks()
     # A shorter save confirmation must not shrink the window out from under
     # the pointer or move its action buttons. Keep the measured initial size
     # as a minimum so a longer message can still expand naturally.
-    dialog.minsize(dialog.winfo_reqwidth(), dialog.winfo_reqheight())
+    # A single-purpose Desktop dialog starts at a comfortable compact width;
+    # larger fonts may exceed it. Never scale this floor above measured needs.
+    dialog_width = max(dialog.winfo_reqwidth(), min(320, max_width))
+    dialog_height = dialog.winfo_reqheight()
+    dialog.minsize(dialog_width, dialog_height)
     # Center without moving a chosen native window (including multiple screens).
-    x = max(0, parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_reqwidth()) // 2)
-    y = max(0, parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_reqheight()) // 2)
-    dialog.geometry(f"+{x}+{y}")
+    x = max(0, parent.winfo_rootx() + (parent.winfo_width() - dialog_width) // 2)
+    y = max(0, parent.winfo_rooty() + (parent.winfo_height() - dialog_height) // 2)
+    dialog.geometry(f"{dialog_width}x{dialog_height}+{x}+{y}")
 
     def focus_choice():
         radios[MODES.index(choice.get())].focus_set()

@@ -227,6 +227,7 @@ def _history_rows(engine_module) -> list[dict[str, Any]]:
                 "whenShort": when_short,
                 "whenDetail": when_detail,
                 "label": str(item.get("fileName") or item.get("label") or "历史任务")[:220],
+                "labelDetail": str(item.get("fileName") or item.get("label") or "历史任务"),
                 "detail": str(item.get("detail") or ""),
                 "advice": str(item.get("failureAdvice") or ""),
                 "failureLabel": str(item.get("failureLabel") or ""),
@@ -256,6 +257,7 @@ def _row_search_text(row: dict[str, Any]) -> str:
             "sourceUrl",
             "videoQuality",
             "label",
+            "labelDetail",
             "detail",
             "advice",
             "failureLabel",
@@ -404,7 +406,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     title.grid(row=0, column=0, sticky="nw")
     summary_var = tk.StringVar(value=_summary_text([]))
     summary = ui._label(heading, variable=summary_var, size="body_sm", weight="bold",
-                        color=ui.CYAN, bg=ui.BG, anchor="e", justify="right")
+                        color=ui.MUTED, bg=ui.BG, anchor="e", justify="right")
     summary.grid(row=0, column=1, sticky="ne", padx=(LAYOUT["content"], 0))
     introduction = ui._label(heading, "统一管理下载、等待队列、暂停/中断与历史；继续前请核对恢复判断。",
                              size="caption", color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
@@ -428,13 +430,14 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     dialog._task_center_filter_var = filter_var
     ui._label(filters, "搜索", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=0)
     search = ui._entry(filters, query_var, 1)
-    search.configure(selectbackground=ui.COLOR["button_primary"], selectforeground=ui.COLOR["button_primary_text"])
+    search.configure(bg=ui.PANEL, selectbackground=ui.COLOR["button_primary"],
+                     selectforeground=ui.COLOR["button_primary_text"])
     search.grid(row=0, column=1, sticky="ew", padx=(LAYOUT["inline"], LAYOUT["content"]), ipady=LAYOUT["inline"])
     ui._label(filters, "范围", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=2)
     ttk.Combobox(filters, textvariable=filter_var, values=tuple(FILTERS), width=8, state="readonly",
                  style="Galaxy.TCombobox").grid(row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["content"]))
     count_var = tk.StringVar(value="0 项")
-    ui._label(filters, variable=count_var, size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(row=0, column=4)
+    ui._label(filters, variable=count_var, size="body_sm", weight="bold", color=ui.CYAN, bg=ui.BG).grid(row=0, column=4)
 
     style = ttk.Style(dialog)
     cell_font = font("body_sm")
@@ -477,6 +480,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     columns = ("state", "source", "quality", "when", "task", "recovery")
     tree = ttk.Treeview(card, columns=columns, show="headings", selectmode="extended",
                         style="Galaxy.TaskCenter.Treeview")
+    tree.tag_configure("row-even", background=ui.PANEL)
+    tree.tag_configure("row-odd", background=ui.PANEL_2)
     headings = {
         "state": ("状态", 72),
         "source": ("来源", 135),
@@ -500,9 +505,9 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 "从头下载", "从头重试", "核验后续传", "核验后继续", "核验后重试",
                 "待核验发布", "从零开始", "继续任务", "重试任务", "不提供恢复", "重新开始", "尝试续传",
             )) + 16)
-        tree.heading(key, text=column_title)
+        tree.heading(key, text=column_title, anchor="w")
         preferred_widths[key] = max(width, minimum)
-        tree.column(key, width=preferred_widths[key], minwidth=minimum, stretch=False)
+        tree.column(key, width=preferred_widths[key], minwidth=minimum, stretch=False, anchor="w")
     vertical = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Galaxy.Vertical.TScrollbar")
     horizontal = ttk.Scrollbar(card, orient="horizontal", command=tree.xview, style=horizontal_style)
 
@@ -518,6 +523,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     tree.grid(row=0, column=0, sticky="nsew")
     vertical.grid(row=0, column=1, sticky="ns")
     horizontal.grid(row=1, column=0, sticky="ew")
+    empty_table_hint: tk.Label | None = None
     last_tree_width = None
     automatic_widths = {}
     manual_widths = {}
@@ -608,8 +614,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     detail_scroll.pack(side="right", fill="y")
     detail_text.pack(side="left", fill="both", expand=True)
     detail_text.tag_configure("advice", foreground=ui.CYAN)
+    detail_text.tag_configure("title", font=font("caption", bold=True), foreground=ui.TEXT)
     detail_signature = None
+    detail_scope: tuple[tuple[str, ...], ...] = ()
+    previous_detail_scope: tuple[tuple[str, ...], ...] | None = None
     compact_layout = None
+    roomy_layout = False
 
     def fit_detail():
         # Tk's word wrapping treats a long Chinese safety sentence as one
@@ -618,43 +628,61 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         # the full original advice and metadata remain scrollable.
         has_integrity_advice = integrity_first and bool(advice_var.get())
         detail_text.configure(wrap="char" if has_integrity_advice else "word",
-                              height=2 if has_integrity_advice or not compact_layout else 1)
+                              height=3 if roomy_layout else 2 if has_integrity_advice or not compact_layout else 1)
 
-    def render_details(*_args):
-        nonlocal detail_signature
+    def render_details():
+        nonlocal detail_signature, previous_detail_scope
         signature = (detail_var.get(), advice_var.get(), integrity_first)
-        if signature == detail_signature:
+        same_selection = detail_scope == previous_detail_scope
+        if signature == detail_signature and same_selection:
             return
+        # A task can refresh every 750 ms. Preserve the user's reading
+        # position. A changed integrity notice or new selection starts at top.
+        keep_position = same_selection and detail_signature is not None and not (
+            signature[2] and (not detail_signature[2] or signature[1] != detail_signature[1])
+        )
+        first, last = detail_text.yview()
+        top_index = detail_text.index("@0,0")
         detail_signature = signature
+        previous_detail_scope = detail_scope
         fit_detail()
         detail_text.configure(state="normal")
         detail_text.delete("1.0", "end")
+
+        def insert_summary():
+            title_line, split, rest = signature[0].partition("\n")
+            detail_text.insert("end", title_line, "title")
+            if split:
+                detail_text.insert("end", split + rest)
+
         if signature[2] and signature[1]:
-            # The transfer integrity warning must be visible before the source
-            # metadata, especially when only one line fits at high DPI.
             detail_text.insert("end", signature[1] + "\n", "advice")
-            detail_text.insert("end", signature[0])
+            insert_summary()
         else:
-            detail_text.insert("end", signature[0])
+            insert_summary()
             if signature[1]:
                 detail_text.insert("end", "\n" + signature[1], "advice")
         detail_text.configure(state="disabled")
-        detail_text.yview_moveto(0)
+        if keep_position and first > 0:
+            if last >= 1:
+                detail_text.yview_moveto(1)
+            else:
+                detail_text.yview(top_index)
+        else:
+            detail_text.yview_moveto(0)
 
-    detail_var.trace_add("write", render_details)
-    advice_var.trace_add("write", render_details)
     render_details()
 
     def compact_vertical(event):
-        nonlocal compact_layout
+        nonlocal compact_layout, roomy_layout
         if event.widget is not dialog:
             return
-        # On the smallest supported window at high DPI preserve usable rows,
-        # not just the visible footer. All text is still scrollable.
-        compact = event.height < 650 and float(dialog.tk.call("tk", "scaling")) > 1.8
-        if compact == compact_layout:
+        scaling = float(dialog.tk.call("tk", "scaling"))
+        compact = event.height < 650 and scaling > 1.8
+        roomy = event.height >= max(700, 300 + 180 * scaling)
+        if compact == compact_layout and roomy == roomy_layout:
             return
-        compact_layout = compact
+        compact_layout, roomy_layout = compact, roomy
         title.configure(font=font("title_sm" if compact else "title", bold=True))
         fit_detail()
 
@@ -722,13 +750,17 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                       for i in range(1, len(entries))
                       if row_width(entries[:i]) <= width and row_width(entries[i:]) <= width]
             if splits:
-                _, split = min(splits)
+                split = 6 if width >= 1000 and any(index == 6 for _, index in splits) else min(splits)[1]
                 rows = [entries[:split], entries[split:]]
         for row_index, row in enumerate(rows):
             x = 0
+            # Give the wide toolbar a measured rhythm; tight windows keep
+            # the actual minimum targets and the existing adaptive wrap.
+            extra = min(36, max(0, (width - row_width(row)) // max(1, len(row)))) if width >= 1000 else 0
             for button, required in row:
-                button.place(x=x, y=row_index * (height + gap), width=required, height=height)
-                x += required + gap
+                actual = required + extra
+                button.place(x=x, y=row_index * (height + gap), width=actual, height=height)
+                x += actual + gap
         footer.configure(height=len(rows) * height + (len(rows) - 1) * gap)
 
     footer.bind("<Configure>", layout_actions, add="+")
@@ -792,7 +824,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         return [str(row.get("jobId") or "") for row in rows if row.get("jobId")]
 
     def update_actions(_event=None) -> None:
-        nonlocal integrity_first, presented_open_path, presented_reveal_path
+        nonlocal integrity_first, presented_open_path, presented_reveal_path, detail_scope
         rows = selected_rows()
         one = rows[0] if len(rows) == 1 else None
         item = selected_history()
@@ -875,14 +907,23 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 if focused is button:
                     tree.focus_set()
         layout_actions()
+        detail_scope = tuple(_row_identity(row) for row in rows)
         integrity_first = bool(one and one.get("providerName") == "aria2")
         if one is None:
-            detail_var.set(f"已选择 {len(rows)} 项。多选时只开放批量队列操作。" if rows else "选择一个任务查看详情。")
+            if rows:
+                message = f"已选择 {len(rows)} 项。多选时只开放批量队列操作。"
+            elif not row_by_iid:
+                message = ("当前筛选无结果。清除搜索或切换范围。" if query_var.get().strip() or FILTERS.get(filter_var.get(), "")
+                           else "暂无任务。提交任务后可在此查看进度和历史。")
+            else:
+                message = "选择任务查看完整名称、时间和可用操作。"
+            detail_var.set(message)
             advice_var.set("")
+            render_details()
             return
         detail = str(one.get("detail") or "").strip()
         source = str(one.get("sourceUrl") or one.get("sourceHost") or "—")
-        title_text = str(one.get("label") or "—")
+        title_text = str(one.get("labelDetail") or one.get("label") or "—")
         state_label = STATE_LABELS.get(str(one.get("state")), str(one.get("state")))
         metadata = [str(one.get("videoQuality") or "—"), str(one.get("whenDetail") or one.get("when") or "—"), source]
         detail_var.set(f"{state_label} · {title_text}\n" + " · ".join(metadata) + (f"\n{detail}" if detail else ""))
@@ -891,9 +932,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if one.get("kind") == "resume":
             failure = str(one.get("recoveryLabel") or failure).strip()
         advice_var.set((f"{failure}：" if failure else "") + advice if advice else "")
+        render_details()
 
     def refresh(force: bool = False) -> None:
-        nonlocal last_signature, last_total_count
+        nonlocal last_signature, last_total_count, empty_table_hint
         rows = _task_rows(window, engine_module)
         summary_var.set(_summary_text(rows))
         if pause_button is not None:
@@ -902,6 +944,18 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         query = query_var.get().strip().lower()
         filter_key = FILTERS.get(filter_var.get(), "")
         visible = [row for row in rows if _matches_filter(row, filter_key, query)]
+        # A zero-result view must communicate the empty state in the results
+        # area itself. It has no focus target and never covers a real row.
+        if not visible:
+            hint = "没有匹配的任务" if query or filter_key else "暂无任务"
+            if empty_table_hint is None:
+                empty_table_hint = ui._label(card, hint, size="body_sm", color=ui.MUTED, bg=ui.PANEL, anchor="w")
+                empty_table_hint.place(in_=tree, x=LAYOUT["content"], y=header_metrics.metrics("linespace") + 22)
+            elif empty_table_hint.cget("text") != hint:
+                empty_table_hint.configure(text=hint)
+        elif empty_table_hint is not None:
+            empty_table_hint.destroy()
+            empty_table_hint = None
         signature = tuple((_row_identity(row), _tree_values(row, short_time=short_time)) for row in visible)
         changed = signature != last_signature or len(rows) != last_total_count
         previous_keys = tuple(item[0] for item in last_signature)
@@ -930,7 +984,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             for index, (row, entry) in enumerate(zip(visible, signature)):
                 iid = str(index)
                 row_by_iid[iid] = row
-                tree.insert("", "end", iid=iid, values=entry[1])
+                tree.insert("", "end", iid=iid, values=entry[1], tags=("row-even" if index % 2 == 0 else "row-odd",))
                 if entry[0] in selected_keys:
                     tree.selection_add(iid)
                 if entry[0] == focused_key:

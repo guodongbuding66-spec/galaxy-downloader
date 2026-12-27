@@ -214,17 +214,34 @@ def main():
             def activate(label, expected):
                 previous = len(requests)
                 release.clear()
-                click(dialog, label)
+                canvas = next(w for w in descendants(dialog) if isinstance(w, tk.Canvas))
+                target = controls(dialog)[label]
+                target.focus_force()
+                pump()
+                scroll_before = canvas.canvasy(0)
+                pointer.click(target)
+                pump(.12)
                 until = time.monotonic() + 5
                 while len(requests) == previous and time.monotonic() < until:
                     pump()
                 assert len(requests) == previous + 1 and requests[-1][:3] == list(expected) + [True], (label, requests)
                 assert all(str(button.cget("state")) == "disabled" for button in controls(dialog).values()), label
+                footer_state = next(w for w in descendants(dialog)
+                                    if isinstance(w, tk.Label) and w.cget("textvariable")
+                                    and str(w.getvar(w.cget("textvariable"))) == "工具操作进行中…")
+                x,y=footer_state.winfo_rootx(),footer_state.winfo_rooty()
+                assert app.winfo_containing(x+footer_state.winfo_width()//2,y+footer_state.winfo_height()//2) is footer_state
+                assert abs(canvas.canvasy(0)-scroll_before)<=1, (label,"busy state jumped scroll",scroll_before,canvas.canvasy(0))
+                assert app.focus_get().winfo_toplevel()==dialog, (label,"focus escaped tools")
+                if label == "更新 yt-dlp":
+                    shot("tools-busy", dialog)
                 release.set()
                 until = time.monotonic() + 8
                 while str(controls(dialog)["刷新本地状态"].cget("state")) == "disabled" and time.monotonic() < until:
                     pump()
                 assert str(controls(dialog)["刷新本地状态"].cget("state")) == "normal", label
+                assert str(footer_state.getvar(footer_state.cget("textvariable"))) == "本地工具与版本"
+                report.setdefault("busyFeedback",[]).append({"action":label,"stationaryScroll":True,"footerVisible":True})
                 assert notices and "QA: provider not contacted" in notices[-1], (label, notices)
                 assert not errors, errors
                 report["checks"].append(label)
