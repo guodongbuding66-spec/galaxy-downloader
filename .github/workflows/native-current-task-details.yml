@@ -13,6 +13,10 @@ on:
       - 'local-engine/desktop_runtime.py'
       - 'local-engine/recovery_display.py'
       - 'scripts/test-native-current-task-details.py'
+      - 'scripts/test-native-status-projection.py'
+      - 'scripts/test-local-native-status-projection.py'
+      - 'scripts/test-native-transfer-presentation.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-current-task-details.yml'
@@ -29,6 +33,10 @@ on:
       - 'local-engine/desktop_runtime.py'
       - 'local-engine/recovery_display.py'
       - 'scripts/test-native-current-task-details.py'
+      - 'scripts/test-native-status-projection.py'
+      - 'scripts/test-local-native-status-projection.py'
+      - 'scripts/test-native-transfer-presentation.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-current-task-details.yml'
@@ -63,6 +71,18 @@ jobs:
         run: |
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
           xvfb-run -a -s '-screen 0 ${{ matrix.screen }}x24' python scripts/test-native-current-task-details.py --geometry "${{ matrix.geometry }}" --theme "${{ matrix.theme }}" --scale "${{ matrix.scale }}" --out "${{ runner.temp }}/current-task-details"
+      - name: Actual long current status and complete task-details copy
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1
+          GALAXY_LOCAL_BRIDGE_PORT: '18297'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          python scripts/test-local-native-status-projection.py
+          xvfb-run -a -s '-screen 0 ${{ matrix.screen }}x24' python scripts/test-native-status-projection.py --geometry "${{ matrix.geometry }}" --theme "${{ matrix.theme }}" --scale "${{ matrix.scale }}" --out "${{ runner.temp }}/current-task-details/status-projection"
       - name: Upload actual screenshots and report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

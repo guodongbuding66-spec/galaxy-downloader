@@ -273,13 +273,15 @@
     updateSelectionUi();
   }
 
-  async function refreshCandidates() {
+  async function refreshCandidates(rediscover = false) {
     const version = ++refreshVersion;
     const pageUrl = location.href;
     const duringSubmission = submitting;
     if (!submitting) setStatus("正在读取当前页面候选源…");
     try {
-      const response = await chrome.runtime.sendMessage({ type: "galaxy:get-candidates" });
+      const response = await (rediscover && !duringSubmission && globalThis.GalaxyCandidateDiscovery
+        ? globalThis.GalaxyCandidateDiscovery.refreshCurrentCandidates()
+        : chrome.runtime.sendMessage({ type: "galaxy:get-candidates" }));
       if (version !== refreshVersion) return;
       if (location.href !== pageUrl) {
         selectedIds.clear(); candidates = []; renderTabs(); renderRows();
@@ -291,7 +293,10 @@
       for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
       renderTabs();
       renderRows();
-      if (!submitting && !duringSubmission) setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
+      if (!submitting && !duringSubmission) {
+        if (response?.ok) setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
+        else setStatus(response?.error || "无法读取当前候选，请重试。", "warn");
+      }
     } catch (error) {
       if (version !== refreshVersion) return;
       candidates = []; selectedIds.clear();
@@ -436,7 +441,7 @@
     updatePostButton();
     const opening = !dialog.classList.contains("open");
     dialog.classList.toggle("open", opening);
-    if (opening) void refreshCandidates();
+    if (opening) void refreshCandidates(true);
   }
 
   function install() {
@@ -497,7 +502,7 @@
     const refresh = document.createElement("button");
     refresh.type = "button";
     refresh.textContent = "刷新";
-    refresh.addEventListener("click", () => void refreshCandidates());
+    refresh.addEventListener("click", () => void refreshCandidates(true));
     batchButton = document.createElement("button");
     batchButton.type = "button";
     batchButton.className = "primary";

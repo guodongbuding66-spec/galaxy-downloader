@@ -23,6 +23,7 @@ on:
       - 'scripts/test-native-actionbutton-hover-transition.py'
       - 'scripts/test-native-storage-nav-label.py'
       - 'scripts/test-native-diagnostic-copy-status.py'
+      - 'scripts/test-native-settings-status-isolation.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
@@ -49,6 +50,7 @@ on:
       - 'scripts/test-native-actionbutton-hover-transition.py'
       - 'scripts/test-native-storage-nav-label.py'
       - 'scripts/test-native-diagnostic-copy-status.py'
+      - 'scripts/test-native-settings-status-isolation.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
@@ -139,6 +141,20 @@ jobs:
           xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-diagnostic-copy-status.py --out "${{ runner.temp }}/native-visual/diagnostic-copy-dark-200" --theme dark --scale 2.6667 --geometry 780x540
           export GALAXY_LOCAL_BRIDGE_PORT=18223
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-diagnostic-copy-status.py --out "${{ runner.temp }}/native-visual/diagnostic-copy-light-100" --theme light --scale 1.3333 --geometry 1366x900
+      - name: Real settings saves preserve the current transfer status
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY" all_proxy="$ALL_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18224
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-settings-status-isolation.py --expect-commit "${{ github.sha }}" --out "${{ runner.temp }}/native-visual/settings-status-light-100" --theme light --scale 1.3333 --geometry 1366x900
+          export GALAXY_LOCAL_BRIDGE_PORT=18225
+          xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-settings-status-isolation.py --expect-commit "${{ github.sha }}" --out "${{ runner.temp }}/native-visual/settings-status-dark-200" --theme dark --scale 2.6667 --geometry 780x540
       - name: Upload original screenshot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

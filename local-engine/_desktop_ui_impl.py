@@ -1136,10 +1136,6 @@ def _save_media_preferences(window, engine_module) -> None:
         values[f"sb:{category}"].set(category in cleaned_categories)
     values["useAria2c"].set(bool(cleaned.get("useAria2c", False)))
     window._preset_status_var.set("已保存。新任务在网页没有单独覆盖时会使用这些默认值。")
-    window.set_status(
-        "Ready" if not window.running else window.status_var.get(),
-        "高级下载默认设置已保存。当前运行任务不会被修改。",
-    )
 
 
 def _reset_media_preferences(window, engine_module) -> None:

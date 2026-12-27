@@ -544,10 +544,6 @@ def _show_settings(window, engine_module) -> None:
             status_label.configure(fg=ui.DANGER)
             return
         saved_preferences = dict(cleaned)
-        window.set_status(
-            window.status_var.get(),
-            "工作台设置已保存。网络、文件组织和提醒选项从下一项新任务开始生效。",
-        )
         style_var.set(manager.STYLE_LABELS[str(cleaned["outputNameStyle"])])
         source_var.set(bool(cleaned["organizeBySource"]))
         history_var.set(bool(cleaned["historyEnabled"]))

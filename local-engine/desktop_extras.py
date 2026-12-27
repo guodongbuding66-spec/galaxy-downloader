@@ -304,7 +304,7 @@ def _job_lines(window) -> list[tuple[str, str]]:
     return run_job_lines_hooks(window, lines)
 
 
-def _show_job_details(window, engine_module, *, opener=None) -> None:
+def _show_job_details(window, engine_module, *, opener=None, include_current_status=False) -> None:
     from desktop_design_tokens import LAYOUT, font
     from desktop_dpi import _work_area
     from desktop_native_v17 import _scroll_surface
@@ -312,11 +312,32 @@ def _show_job_details(window, engine_module, *, opener=None) -> None:
 
     # This remains a read-only snapshot of the exact existing job lines.
     # The footer is not allocated after an unbounded frame of parameter rows.
+    job_at_open = getattr(window, "job", None)
     lines = _job_lines(window)
+    # Only the main "Task Details" action may disclose the clipped current
+    # presentation. Other windows keep their existing job/selection scope.
+    # This is the same text already available on the main workbench, not a
+    # new log record or a changed bulk task-information copy.
+    full_status = None
+    status_transition = False
+    if include_current_status:
+        presentation = getattr(window, "_galaxy_transfer_presentation", None)
+        if presentation is not None and presentation.detail_truncated:
+            full_status = presentation.full_status_for_details(job_at_open)
+            status_transition = full_status is None
+        previous = getattr(window, "_galaxy_main_details_window", None)
+        if previous is not None and previous.winfo_exists():
+            previous.destroy()  # explicitly reopen a single main snapshot
     explicit_opener = opener is not None
     if opener is None:
         opener = getattr(window, "_job_detail_button", None)
     dialog = tk.Toplevel(window)
+    if include_current_status:
+        window._galaxy_main_details_window = dialog
+        def clear_main_details(event):
+            if event.widget is dialog and getattr(window, "_galaxy_main_details_window", None) is dialog:
+                window._galaxy_main_details_window = None
+        dialog.bind("<Destroy>", clear_main_details, add="+")
     dialog.title("任务详情 · Galaxy Local Engine")
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
@@ -339,7 +360,10 @@ def _show_job_details(window, engine_module, *, opener=None) -> None:
     header.grid(row=0, column=0, sticky="ew", pady=(0, LAYOUT["inline"]))
     tk.Label(header, text="当前任务详情", font=font("title_sm", bold=True),
              bg=ui.BG, fg=ui.TEXT, anchor="w").pack(anchor="w")
-    subtitle = tk.Label(header, text="展示最终交给本机下载器的关键参数。",
+    description = ("展示当前界面所见状态快照与任务参数。" if full_status is not None
+                   else "当前状态正在更新，请稍后重新打开详情；任务参数仍可查看。" if status_transition
+                   else "展示最终交给本机下载器的关键参数。")
+    subtitle = tk.Label(header, text=description,
                         font=font("body_sm"), fg=ui.MUTED, bg=ui.BG,
                         justify="left", anchor="w")
     subtitle.pack(fill="x", pady=(LAYOUT["micro"],0))
@@ -359,15 +383,27 @@ def _show_job_details(window, engine_module, *, opener=None) -> None:
     value_font = tkfont.Font(master=dialog, font=font("body"))
     label_max = max((key_font.measure(str(name)) for name, _value in lines),default=1)
     rows = []
-    for index, (name, value) in enumerate(lines):
+    status_copy_prompt = None
+    display_lines = lines
+    if full_status is not None:
+        # A separate explicit copy action retains the bulk parameter copy's
+        # existing fields and redaction scope. Use the same scroll card.
+        ui.ActionButton(card, text="复制完整状态", command=lambda: copy_status(),
+                        kind="secondary", compact=True).pack(anchor="w", pady=(0, LAYOUT["inline"]))
+        status_copy_prompt = tk.Label(card, text="完整状态可能含原始链接，请谨慎分享。",
+                                      font=font("body_sm"), bg=ui.PANEL, fg=ui.MUTED,
+                                      justify="left", anchor="w", wraplength=400)
+        status_copy_prompt.pack(fill="x")
+        display_lines = [("打开时的完整状态", full_status), *lines]
+    for index, (name, value) in enumerate(display_lines):
         row = tk.Frame(card, bg=ui.PANEL, pady=LAYOUT["micro"])
         row.pack(fill="x")
         key = tk.Label(row, text=name, font=font("body", bold=True),
                        bg=ui.PANEL, fg=ui.MUTED, justify="left", anchor="nw")
         text = tk.Label(row, text=value or "—", font=font("body"),
                         bg=ui.PANEL, fg=ui.TEXT, justify="left", anchor="nw")
-        rows.append((row,key,text,str(value or "—")))
-        if index < len(lines) - 1:
+        rows.append((row,key,text,str(value or "—"), full_status is not None and index == 0))
+        if index < len(display_lines) - 1:
             ui._divider(card).pack(fill="x")
     last_width = None
 
@@ -377,13 +413,15 @@ def _show_job_details(window, engine_module, *, opener=None) -> None:
         if width <= 1 or width == last_width:
             return
         last_width = width
+        if status_copy_prompt is not None:
+            status_copy_prompt.configure(wraplength=max(1, width-4))
         gap = LAYOUT["content"]
         label_width = min(label_max+8, max(1, round(width*.38)))
         value_width = max(1,width-label_width-gap)
-        for row,key,text,raw in rows:
+        for row,key,text,raw,is_current_status in rows:
             # Keep ordinary parameters aligned; long values get the full
             # available line rather than an arbitrarily squeezed right column.
-            stacked = (width < label_max+8+gap+value_font.measure("https://")+12
+            stacked = (is_current_status or width < label_max+8+gap+value_font.measure("https://")+12
                        or "\n" in raw or value_font.measure(raw)>2*value_width)
             row.grid_columnconfigure(0, weight=1 if stacked else 0, minsize=0 if stacked else label_width)
             row.grid_columnconfigure(1, weight=0 if stacked else 1, minsize=0)
@@ -415,6 +453,18 @@ def _show_job_details(window, engine_module, *, opener=None) -> None:
             message.set("复制失败，请重试")
         else:
             message.set(f"已复制 {len(lines)} 项参数")
+
+    def copy_status() -> None:
+        if full_status is None:
+            return
+        try:
+            dialog.clipboard_clear()
+            dialog.clipboard_append(full_status)
+            dialog.update_idletasks()
+        except tk.TclError:
+            message.set("复制失败，请重试")
+        else:
+            message.set("已复制完整状态")
 
     def focusable(target):
         try:
@@ -589,7 +639,7 @@ def install_desktop_extras(engine_module):
         window._job_detail_button = ui.ActionButton(
             actions,
             text="任务详情",
-            command=lambda: _show_job_details(window, engine_module),
+            command=lambda: _show_job_details(window, engine_module, include_current_status=True),
             kind="ghost",
             compact=True,
         )

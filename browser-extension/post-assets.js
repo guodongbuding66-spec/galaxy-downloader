@@ -219,5 +219,5 @@
     if(visibleAccessBlocked(doc))return null;
     return fromPage(doc,page);
   }
-  globalThis.GalaxyPostAssets=Object.freeze({extract,fromPage,productId,confirmProductImage,galleryFromPage});
+  globalThis.GalaxyPostAssets=Object.freeze({extract,fromPage,productId,confirmProductImage,galleryFromPage,visibleAccessBlocked});
 })();

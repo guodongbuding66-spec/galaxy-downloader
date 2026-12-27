@@ -3,6 +3,7 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 import time
+import unicodedata
 import webbrowser
 from tkinter import ttk
 
@@ -312,6 +313,103 @@ class _CurrentTaskActions:
         self._presentation = presentation
 
 
+def _status_clusters(text: str) -> list[str]:
+    """Keep common combining/variation/ZWJ sequences intact in visual cuts."""
+    clusters: list[str] = []
+    for char in text:
+        if clusters and (unicodedata.category(char).startswith("M") or char == "\u200d"
+                         or clusters[-1].endswith("\u200d") or "\U0001f3fb" <= char <= "\U0001f3ff"
+                         or ("\U0001f1e6" <= char <= "\U0001f1ff"
+                             and len(clusters[-1]) == 1
+                             and "\U0001f1e6" <= clusters[-1] <= "\U0001f1ff")):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    return clusters
+
+
+def _status_fit_count(clusters: list[str], width: int, measure, *, suffix=False) -> int:
+    low, high = 0, len(clusters)
+    while low < high:
+        middle = (low + high + 1) // 2
+        part = clusters[-middle:] if suffix else clusters[:middle]
+        if measure("".join(part)) <= width:
+            low = middle
+        else:
+            high = middle - 1
+    return low
+
+
+def _status_fits_two_lines(value: str, width: int, measure) -> bool:
+    # Approximate Tk's actual word/character breaks using the same configured
+    # font, retaining explicit lines and stopping as soon as a third is needed.
+    lines = 0
+    for physical in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        lines += 1
+        if lines > 2:
+            return False
+        if measure(physical) <= width:
+            continue
+        remaining = _status_clusters(physical)
+        while remaining:
+            count = _status_fit_count(remaining, width, measure)
+            if count >= len(remaining):
+                break
+            if count <= 0:
+                return False
+            # Prefer the last complete word when Tk can break there.
+            split = next((i for i in range(count, 0, -1) if remaining[i-1].isspace()), count)
+            skip = split
+            while skip < len(remaining) and remaining[skip].isspace():
+                skip += 1
+            remaining = remaining[skip:]
+            if remaining:
+                lines += 1
+                if lines > 2:
+                    return False
+    return True
+
+
+def _status_fallback_candidate(cluster: str) -> bool:
+    # Native fallback for joined/variation and pictographic glyphs can be
+    # different from the configured text font (notably color fonts on X11).
+    return any(char in "\u200d\ufe0f" or (ord(char) >= 0x2600
+               and unicodedata.category(char) == "So") for char in cluster)
+
+
+def _project_transfer_detail(value: str, width: int, measure, *, unreliable=None,
+                             force=False) -> tuple[str, bool]:
+    """Bound only the on-screen status; never alter its authoritative value."""
+    clusters = _status_clusters(" ".join(value.split()))
+    unsafe = [index for index, cluster in enumerate(clusters)
+              if unreliable is not None and _status_fallback_candidate(cluster) and unreliable(cluster)]
+    if not force and not unsafe and _status_fits_two_lines(value, width, measure):
+        return value, False
+    # A visible middle ellipsis exposes both the error/title beginning and
+    # its distinguishing tail (often the file extension). The existing
+    # Task Details action is explicitly indicated, not another scroll pane.
+    marker = "… 任务详情 · "
+    if measure(marker) > width:
+        marker = "…详情 "
+    if measure(marker) > width:
+        marker = "…" if measure("…") <= width else ""
+    # A broken fallback cluster is middle omission, not a modified original
+    # glyph: exact prefix before the first, exact suffix after the last.
+    head = clusters[:unsafe[0]] if unsafe else clusters
+    leading = min(_status_fit_count(head, width, measure), max(0, len(clusters)-1))
+    first = "".join(clusters[:leading]).rstrip()
+    rest = clusters[max(leading, unsafe[-1]+1):] if unsafe else clusters[leading:]
+    trailing = _status_fit_count(rest, max(0, width-measure(marker)), measure, suffix=True)
+    tail = rest[-trailing:] if trailing else []
+    while tail and measure(marker+"".join(tail)) > width:
+        tail = tail[1:]
+    tail_text = "".join(tail).lstrip()
+    if marker.endswith("· ") and tail_text.startswith("·"):
+        tail_text = tail_text[1:].lstrip()
+    second = marker + tail_text if tail_text else marker.rstrip().removesuffix("·").rstrip()
+    return (first + "\n" + second if first else second), True
+
+
 class _TransferPresentation:
     """Compact status; transfer geometry and metrics exist only when useful.
 
@@ -331,13 +429,21 @@ class _TransferPresentation:
         self.state_line.grid_columnconfigure(1, weight=1)
         self.state = _label(self.state_line, variable=window._galaxy_status_display_var,
                             size="body", weight="bold", color=ui.MUTED, anchor="w")
-        self.detail = _label(self.state_line, variable=window._galaxy_detail_display_var,
+        # Keep the raw display variable available to the bridge/UI and the
+        # existing details dialog. Only this Label receives a projection.
+        self.detail_display = tk.StringVar(value=window._galaxy_detail_display_var.get())
+        self.detail = _label(self.state_line, variable=self.detail_display,
                              size="body_sm", color=ui.MUTED, justify="left",
                              anchor="nw", wraplength=400)
+        self.detail_truncated = False
+        self._detail_projection_key = None
+        self._detail_identity = None
+        self._detail_font = tkfont.Font(master=window, font=self.detail.cget("font"))
+        self._detail_probe = None
+        self._detail_glyphs = {}
         self._state_layout = None
         self._status_font = tkfont.Font(master=window, font=self.state.cget("font"))
         self._state_wrap = 0
-        self._detail_wrap = 0
         self._message_min = tkfont.Font(master=window, font=font("body_sm")).measure("等待下载任务")
         self._progress_wrap = 0
 
@@ -378,6 +484,111 @@ class _TransferPresentation:
         self.current.bind("<Configure>", self._fit, add="+")
         self._fit()
 
+    def _native_detail_size(self, text, wrap):
+        # Never pack/grid this single measuring label. Native layout is
+        # synchronous for requested geometry; do not enter the event loop.
+        if self._detail_probe is None:
+            options = {name: self.detail.cget(name) for name in
+                       ("font", "padx", "pady", "borderwidth", "highlightthickness", "justify")}
+            self._detail_probe = tk.Label(self.window, **options)
+        self._detail_probe.configure(text=text, wraplength=wrap)
+        return self._detail_probe.winfo_reqwidth(), self._detail_probe.winfo_reqheight()
+
+    def _set_detail_projection(self, raw, width):
+        line_height = self._detail_font.metrics("linespace")
+        height_limit = 2 * line_height + 8
+        budget = max(1, width - 6)
+        probes_left = 24
+        padding = 2 * sum(self.detail.winfo_pixels(self.detail.cget(name))
+                          for name in ("padx", "borderwidth", "highlightthickness"))
+        sentinel_width = self._detail_font.measure("M")
+
+        def unreliable(cluster):
+            nonlocal probes_left
+            key = (line_height, cluster)
+            if key in self._detail_glyphs:
+                return self._detail_glyphs[key]
+            if probes_left <= 0:
+                return True
+            probes_left -= 1
+            # Tk/X11's faulty color-font fallback has returned wildly
+            # inconsistent and even negative font.measure() results for
+            # an identical ZWJ emoji. Compare actual Label geometry to
+            # repeated nominal widths, also rejecting nonsensical sizes.
+            context = "M" + cluster + "M"
+            metrics = [(self._detail_font.measure(cluster),
+                        self._native_detail_size(cluster, 0),
+                        self._detail_font.measure(context),
+                        self._native_detail_size(context, 0)) for _ in range(3)]
+            # A zero request is also corrupt for a visible pictogram;
+            # check surrounding ordinary letters, not just the glyph alone.
+            suspect = (len(set(metrics)) != 1 or any(
+                nominal <= 0 or nominal > max(8, len(cluster)*line_height*3)
+                or native_width <= padding
+                or abs(native_width - padding - nominal) > 2
+                or native_height > line_height + 8
+                or abs(run_nominal - (2 * sentinel_width + nominal)) > 4
+                or abs(run_width - padding - run_nominal) > 2
+                or run_height > line_height + 8
+                for nominal, (native_width, native_height), run_nominal, (run_width, run_height) in metrics))
+            if len(self._detail_glyphs) >= 128:
+                self._detail_glyphs.clear()
+            self._detail_glyphs[key] = suspect
+            return suspect
+
+        def display(candidate, truncated):
+            # Projected lines are already explicit. Disable implicit
+            # wrapping only if native requested width AND height fit.
+            wrap = 0 if truncated else budget
+            native_width, native_height = self._native_detail_size(candidate, wrap)
+            has_text = any(not char.isspace() and unicodedata.category(char)[0] not in "CM"
+                           for char in candidate)
+            if native_width > width or native_height > height_limit or (has_text and native_width <= padding):
+                return False
+            if any(_status_fallback_candidate(cluster) for cluster in _status_clusters(candidate)):
+                # The same configured text can produce inconsistent native
+                # requests on a broken fallback font; a fresh text layout
+                # must agree before publishing it.
+                self._native_detail_size("", 0)
+                if self._native_detail_size(candidate, wrap) != (native_width, native_height):
+                    return False
+            if int(self.detail.cget("wraplength")) != wrap:
+                self.detail.configure(wraplength=wrap)
+            if self.detail_display.get() != candidate:
+                self.detail_display.set(candidate)
+            actual = (self.detail.winfo_reqwidth(), self.detail.winfo_reqheight())
+            return (actual == (native_width, native_height)
+                    and actual[0] <= width and actual[1] <= height_limit)
+
+        try:
+            candidate, truncated = _project_transfer_detail(raw, budget, self._detail_font.measure,
+                                                            unreliable=unreliable)
+            if display(candidate, truncated):
+                self.detail_truncated = truncated
+                return
+            # Even a nominally good glyph can fail when laid out in a
+            # full run. Bounded conservative fallback on the *display*
+            # only; keep ordinary text and the exact raw status untouched.
+            for reduced in (budget, max(1, budget * 3 // 4)):
+                candidate, truncated = _project_transfer_detail(
+                    raw, reduced, self._detail_font.measure,
+                    unreliable=lambda _cluster: True, force=True)
+                if display(candidate, truncated):
+                    self.detail_truncated = True
+                    return
+            for cue in ("… 任务详情", "…"):
+                if display(cue, True):
+                    self.detail_truncated = True
+                    return
+            # During an exceptionally small, transient layout no glyph
+            # may fit. Never leave a failed large candidate visible.
+            if self.detail_display.get():
+                self.detail_display.set("")
+            self.detail_truncated = True
+        finally:
+            if self._detail_probe is not None:
+                self._detail_probe.configure(text="")
+
     def _fit(self, _event=None):
         width = self.current.winfo_width()
         if width <= 1:
@@ -400,9 +611,11 @@ class _TransferPresentation:
             self._state_wrap = width
             self.state.configure(wraplength=max(1, width))
         detail_width = max(1, width if stacked else width - state_width - LAYOUT["content"])
-        if detail_width != self._detail_wrap:
-            self._detail_wrap = detail_width
-            self.detail.configure(wraplength=detail_width)
+        raw_detail = self.window._galaxy_detail_display_var.get()
+        projection_key = (raw_detail, detail_width, self._detail_font.metrics("linespace"))
+        if projection_key != self._detail_projection_key:
+            self._set_detail_projection(raw_detail, detail_width)
+            self._detail_projection_key = projection_key
         if width != self._progress_wrap:
             self._progress_wrap = width
             self.progress_label.configure(wraplength=max(1, width))
@@ -466,6 +679,38 @@ class _TransferPresentation:
             if str(button.cget("text")) != text:
                 button.configure(text=text)
 
+    @staticmethod
+    def _status_identity(status):
+        return tuple(status.get(key) for key in ("state", "status", "detail"))
+
+    def _remember_visible_status(self, status) -> None:
+        from desktop_task_identity import task_ui_run
+
+        # The UI receives a captured bridge snapshot every 180ms. Associate
+        # the exact visible string only with matching current job/run and
+        # status, never with a newly dispatched job that has not painted yet.
+        signature = self._status_identity(status)
+        with self.window._state_lock:
+            job = getattr(self.window, "job", None)
+            run = task_ui_run(self.window, job)
+            matches = self._status_identity(self.window._bridge_snapshot) == signature
+        self._detail_identity = ((job, run, signature, self.window._galaxy_detail_display_var.get())
+                                 if matches and (job is None or run is not None) else None)
+
+    def full_status_for_details(self, expected_job) -> str | None:
+        from desktop_task_identity import task_ui_run
+
+        captured = self._detail_identity
+        if not self.detail_truncated or captured is None:
+            return None
+        job, run, signature, text = captured
+        with self.window._state_lock:
+            current_job = getattr(self.window, "job", None)
+            matching = (current_job is job and current_job is expected_job
+                        and task_ui_run(self.window, current_job) is run
+                        and self._status_identity(self.window._bridge_snapshot) == signature)
+        return text if matching and self.window._galaxy_detail_display_var.get() == text else None
+
     def update(self, status):
         state = str(status.get("state") or "ready")
         self.sync_queue_status(status)
@@ -508,6 +753,7 @@ class _TransferPresentation:
                 self.metrics.pack_forget()
             self._metric_layout = None
         self._fit()
+        self._remember_visible_status(status)
         determinate_file = (state == "downloading" and status.get("progressDeterminate")
                             and status.get("progressScope") == "file")
         reduced_motion = bool(getattr(self.window, "_galaxy_reduced_motion", False))
