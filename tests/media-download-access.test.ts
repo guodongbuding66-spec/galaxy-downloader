@@ -80,6 +80,24 @@ describe('parsed media integrity and access boundaries', () => {
         await expect(requireMatchingRelatedMedia(probe(3), 'v.mp4', 'a.m4a')).resolves.toBe(false);
     });
 
+    it('ignores attached artwork and timed thumbnails when comparing the selected primary timelines', async () => {
+        const probe = {
+            ffprobe: vi.fn(async () => -1),
+            readFile: vi.fn()
+                .mockResolvedValueOnce(JSON.stringify({streams:[
+                    {codec_type:'video',duration:'0.04',disposition:{attached_pic:1}},
+                    {codec_type:'video',duration:'0.25',disposition:{timed_thumbnails:1}},
+                    {codec_type:'video',duration:'2',disposition:{attached_pic:0,timed_thumbnails:0}},
+                ]}))
+                .mockResolvedValueOnce(JSON.stringify({streams:[
+                    {codec_type:'video',duration:'0.04',disposition:{attached_pic:1}},
+                    {codec_type:'audio'},
+                ],format:{duration:'2'}})),
+            deleteFile: vi.fn(async () => true),
+        } as unknown as FFmpeg;
+        await expect(requireMatchingRelatedMedia(probe, 'v.mp4', 'a.mp3')).resolves.toBe(true);
+    });
+
     it('stops on a GET transport error after an unsupported HEAD without switching backend', async () => {
         const fetch = vi.fn().mockResolvedValueOnce(new Response(null,{status:405}))
             .mockRejectedValueOnce(new TypeError('CORS'));

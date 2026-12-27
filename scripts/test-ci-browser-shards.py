@@ -45,8 +45,11 @@ support_fixture=import_module("test-support-layout-evidence").make_fixture
 document_fixture=import_module("test-document-actions-evidence").make_fixture
 import platform_directory_design_evidence as directory_ui
 import parse_result_label_evidence as parse_label_ui
+import final_video_source_evidence as final_video_ui
 directory_fixture=import_module("test-platform-directory-design-evidence").make_fixture
 parse_label_fixture=import_module("test-parse-result-label-evidence").make_fixture
+final_video_fixture=import_module("test-final-video-source-evidence").make_fixture
+final_video_seal=import_module("test-final-video-source-evidence").seal_fixture
 SHA="3"*64
 IDENTITY={"version":"2.0.0","commit":"1"*40,"tree":"2"*40,"trackedChanges":False}
 
@@ -248,12 +251,14 @@ class Shards(unittest.TestCase):
                     test["evidenceSha256"]=directory_ui.verify(directory_fixture(d/"platform-directory-design"),create=True)
                 if test["script"]=="parse-result-label":
                     test["evidenceSha256"]=parse_label_ui.verify(parse_label_fixture(d/"parse-result-label"),create=True)
+                if test["script"]=="final-video-source":
+                    test["evidenceSha256"]=final_video_seal(final_video_fixture(d/"final-video-source"))
             (d/"receipt.json").write_text(json.dumps(row))
 
     def test_no_test_lost_or_duplicated(self):
         ci.validate_plan()
         self.assertEqual(len(ci.ORIGINAL_REQUIRED),24)
-        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),42)
+        self.assertEqual(sum(len(v) for v in ci.SHARDS.values()),43)
         for group in ((),ci.SHARDS["navigation"][:-1],ci.SHARDS["navigation"]+("browser-finished-file",),("unknown",)):
             with self.assertRaises(ValueError):
                 ci.validate_plan({**ci.SHARDS,"navigation":group})
@@ -535,7 +540,7 @@ class Shards(unittest.TestCase):
                     elif case=="duplicate":r["tests"][0]=r["tests"][1]
                     elif case=="short":r["tests"].pop()
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),42)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),43)
                 else:
                     with self.assertRaises((ValueError,FileNotFoundError)):ci.validate_receipts(root,IDENTITY,SHA)
 
@@ -647,6 +652,21 @@ class Shards(unittest.TestCase):
                 with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                     ci.validate_receipts(root,IDENTITY,SHA)
 
+    def test_final_video_source_raw_receipt_is_mandatory(self):
+        for fault in ("missing", "incorrect-post", "modified-file", "wrong-shard-hash"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as name:
+                root=Path(name);self.make_receipts(root)
+                shard=root/"ci-browser-receipt-media";folder=shard/"final-video-source"
+                if fault=="missing":(folder/"manifest.json").unlink()
+                elif fault=="incorrect-post":
+                    p=folder/"report.json";rows=json.loads(p.read_text());case=next(r for r in rows if r["case"]=="browser-connected");case["posts"]= [{"path":"/download","body":{"sourceUrl":"https://fixture.invalid/owned-unconfirmed"}}];p.write_text(json.dumps(rows))
+                elif fault=="modified-file":
+                    f=next(folder.glob("*.mp4"));f.write_bytes(f.read_bytes()+b"changed")
+                else:
+                    p=shard/"receipt.json";rec=json.loads(p.read_text());next(r for r in rec["tests"] if r["script"]=="final-video-source")["evidenceSha256"]="9"*64;p.write_text(json.dumps(rec))
+                with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
+                    ci.validate_receipts(root,IDENTITY,SHA)
+
     def test_audio_manifest_and_raw_artifacts_are_mandatory(self):
         for case in ("ok","missing-audio-shard","missing-manifest","missing-png","bad-png","missing-mp3","changed-mp3","duplicate-case","ranged-request","unexpected-engine","wrong-duration","wrong-receipt-hash","missing-evidence-hash"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
@@ -671,7 +691,7 @@ class Shards(unittest.TestCase):
                     elif case=="unexpected-engine":denied["core_requests"]=1
                     elif case=="wrong-duration":next(x for x in r["cases"] if x["case"]=="full")["downloads"][0]["duration_seconds"]=1.9
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),42)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),43)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)
@@ -724,7 +744,7 @@ class Shards(unittest.TestCase):
                     elif case=="wrong-error":r["cases"][1]["generic_error"]="Wrong"
                     elif case=="wrong-repeat":en["downloads"][1]["sha256"]="9"*64
                     p.write_text(json.dumps(r))
-                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),42)
+                if case=="ok":self.assertEqual(len(ci.validate_receipts(root,IDENTITY,SHA)),43)
                 else:
                     with self.assertRaises((ValueError,AssertionError,FileNotFoundError)):
                         ci.validate_receipts(root,IDENTITY,SHA)

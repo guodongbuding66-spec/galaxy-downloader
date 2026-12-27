@@ -15,6 +15,7 @@ import {
 } from '@/lib/hls-browser-download';
 import { assertMediaAccess, fetchMediaResource, MediaAccessRestrictionError } from '@/lib/media-download-access';
 import { getProxiedDownloadUrl, sanitizeFilename } from '@/lib/utils';
+import { RASTER_SNIFF_BYTES, sniffRasterType } from '@/lib/raster-image-file';
 
 export type FinalMediaStage =
   | 'resolving'
@@ -46,6 +47,24 @@ export interface FinalMediaInput {
   signal?: AbortSignal;
   onProgress?: (progress: FinalMediaProgress) => void;
   onWarning?: (warning: 'duration-unverified') => void;
+}
+
+export class VideoSourceTypeError extends Error {
+  constructor() {
+    super('The requested video source returned an image instead of a video stream');
+    this.name = 'VideoSourceTypeError';
+  }
+}
+
+/** Use the actual returned file, including assembled HLS, and the response's
+ * original MIME (an OPFS File's type may instead be derived from its filename).
+ * A missing MIME is not evidence against a valid video. */
+export async function assertPrimaryVideoFile(file: File, declaredContentType: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (/^image\//i.test(declaredContentType.trim())) throw new VideoSourceTypeError();
+  const prefix = new Uint8Array(await file.slice(0, RASTER_SNIFF_BYTES).arrayBuffer());
+  signal?.throwIfAborted();
+  if (sniffRasterType(prefix)) throw new VideoSourceTypeError();
 }
 
 interface RemoteFileResult {
@@ -408,6 +427,13 @@ async function fetchRemoteFile({
   }
 
   const contentType = response.headers.get('content-type') || '';
+  // A fresh resolver may return a poster instead of the requested video.
+  // Image demuxers otherwise allow FFmpeg to copy one still into an MP4 and
+  // report exit 0. Do not apply this guard to the legitimate cover input.
+  if (stage === 'downloading-video' && /^image\//i.test(contentType.trim())) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new VideoSourceTypeError();
+  }
   const bytes = await readResponseBytes({ response, signal, stage, progressStart, progressEnd, onProgress });
   const logicalResourceUrl = resolveLogicalHlsBaseUrl(url, response.url);
 
@@ -483,15 +509,19 @@ async function trackDuration(ffmpeg: FFmpeg, input: string, track: 'v' | 'a', si
   try {
     const result = await ffmpeg.ffprobe([
       '-v', 'error', '-show_entries',
-      'stream=codec_type,duration:format=duration', '-of', 'json', input, '-o', output,
+      'stream=codec_type,duration:stream_disposition=attached_pic,timed_thumbnails:format=duration', '-of', 'json', input, '-o', output,
     ], 15_000, { signal });
     // The shipped 0.12.9 core returns its unset ret=-1 on successful
     // ffprobe calls; check the actual complete JSON artifact in that case.
     if (result !== 0 && result !== -1) return NaN;
     const bytes = await ffmpeg.readFile(output, 'utf8', { signal });
     if (typeof bytes !== 'string') return NaN;
-    const info = JSON.parse(bytes) as { streams?: Array<{codec_type?: string; duration?: string}>, format?: { duration?: string } };
-    const mediaStreams = info.streams?.filter(s => s.codec_type === 'video' || s.codec_type === 'audio');
+    const info = JSON.parse(bytes) as {
+      streams?: Array<{codec_type?: string; duration?: string; disposition?: {attached_pic?: number; timed_thumbnails?: number}}>;
+      format?: {duration?: string};
+    };
+    const mediaStreams = info.streams?.filter(s => s.codec_type === 'audio'
+      || (s.codec_type === 'video' && !s.disposition?.attached_pic && !s.disposition?.timed_thumbnails));
     const stream = mediaStreams?.find(s => s.codec_type === (track === 'v' ? 'video' : 'audio'));
     if (!stream) return NaN;
     const duration = Number(stream.duration);
@@ -552,7 +582,9 @@ export function buildFinalMediaFfmpegArgs({
   const coverIndex = coverInput ? inputIndex++ : null;
   if (coverInput) args.push('-i', coverInput);
 
-  args.push('-map', '0:v:0');
+  // Upper-case V excludes attached artwork/thumbnail streams. An audio file
+  // with an embedded album cover must never become a 'finished video'.
+  args.push('-map', '0:V:0');
   if (audioIndex !== null) {
     args.push('-map', `${audioIndex}:a:0`);
   } else {
@@ -603,6 +635,10 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
     progressEnd: 36,
     onProgress: input.onProgress,
   });
+
+  // Check the actual final input, not just the resolver's MIME or filename.
+  // This also checks assembled HLS: a text playlist might point at a poster.
+  await assertPrimaryVideoFile(video.file, video.contentType, input.signal);
 
   const audio = input.audioUrl
     ? await fetchRemoteFile({

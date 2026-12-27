@@ -4,6 +4,7 @@ import { downloadToBrowserLocalFile, type BrowserLocalFile } from '@/lib/browser
 import { downloadBlob, withFFmpeg, checkFFmpegExit } from '@/lib/ffmpeg'
 import {
   buildFinalMediaFfmpegArgs,
+  assertPrimaryVideoFile,
   createFinalMediaFile as createLegacyFinalMediaFile,
   shouldStreamCopyAudio,
   requireMatchingRelatedMedia,
@@ -21,6 +22,7 @@ export {
   resolveLogicalHlsBaseUrl,
   shouldStreamCopyAudio,
   RelatedMediaDurationError,
+  VideoSourceTypeError,
 } from './final-media-export'
 
 interface MountedFile {
@@ -160,6 +162,7 @@ async function createBrowserLocalFinalMediaFile(input: FinalMediaInput): Promise
       onProgress: input.onProgress,
     })
     localResources.push(video)
+    await assertPrimaryVideoFile(video.file, video.contentType, input.signal)
 
     if (await isHlsFile(video.file)) {
       throw new Error('GALAXY_USE_LEGACY_HLS')

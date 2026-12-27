@@ -32,14 +32,12 @@ export default async function HomePage({
                     </div>
                 }
                 rightRail={
-                    <div className="min-w-0 space-y-3">
-                        <PlatformGuideCard locale={locale} />
-                        <div className="grid gap-3">
-                            <ViewportSideRailAd slot="1341604736" showOn="desktop" minHeight={90} />
-                            <ViewportSideRailAd slot="6380909506" showOn="desktop" minHeight={90} />
-                        </div>
+                    <div className="grid min-w-0 gap-3">
+                        <ViewportSideRailAd slot="1341604736" showOn="desktop" minHeight={90} />
+                        <ViewportSideRailAd slot="6380909506" showOn="desktop" minHeight={90} />
                     </div>
                 }
+                platformDirectory={<PlatformGuideCard locale={locale} workspace />}
                 mobileAd={
                     <ViewportSideRailAd slot="5740014745" showOn="mobile" height={250} />
                 }

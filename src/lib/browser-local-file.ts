@@ -10,6 +10,8 @@ export interface BrowserLocalDownloadProgress {
 export interface BrowserLocalFile {
   file: File
   storage: 'opfs' | 'memory'
+  /** Actual response declaration, not filename-derived stored File.type. */
+  contentType: string
   cleanup: () => Promise<void>
 }
 
@@ -93,6 +95,7 @@ async function streamResponseToOpfs(
       // at the end of storageName.
       file: stored,
       storage: 'opfs',
+      contentType: response.headers.get('content-type') || '',
       cleanup: async () => {
         await directory.removeEntry(storageName).catch(() => undefined)
       },
@@ -147,6 +150,7 @@ async function streamResponseToMemory(
   return {
     file,
     storage: 'memory',
+    contentType: response.headers.get('content-type') || '',
     cleanup: async () => undefined,
   }
 }

@@ -206,6 +206,8 @@ jobs:
         run: python3 scripts/test-platform-directory-design-evidence.py
       - name: Verify parse result content identity and original status evidence
         run: python3 scripts/test-parse-result-label-evidence.py
+      - name: Verify explicit browser route, original media and output receipts
+        run: python3 scripts/test-final-video-source-evidence.py
 
       # The container Worker has separate dependencies and a dedicated
       # typecheck in container-backend-ci.yml.
@@ -348,7 +350,7 @@ jobs:
           merge-multiple: false
           digest-mismatch: error
 
-      - name: Require all 37 tests (24 original + 13 added) and identical source/build fingerprints
+      - name: Require all 43 tests (24 original + 19 added) and identical source/build fingerprints
         run: python3 scripts/ci-browser-shards.py verify --evidence "$RUNNER_TEMP/galaxy-ci-receipts" --bundle-sha "$BUILD_BUNDLE_SHA"
 
   codeql:

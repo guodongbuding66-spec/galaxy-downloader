@@ -8,9 +8,12 @@ import { getPlatformDirectoryCopy } from '@/lib/platform-directory-copy';
 interface PlatformGuideCardProps {
     className?: string;
     locale: Locale;
+    workspace?: boolean;
 }
 
-export function PlatformGuideCard({ className, locale }: PlatformGuideCardProps) {
+export function PlatformGuideCard({ className, locale, workspace = false }: PlatformGuideCardProps) {
+    // The workspace owns its single outer frame and heading.
+    if (workspace) return <PlatformDirectory workspace />;
     return (
         <Card className={cn('overflow-hidden', className)}>
             <CardHeader className="p-4 pb-3 sm:p-4 sm:pb-3">

@@ -111,17 +111,20 @@ async def check_locale(browser, origin, locale, screenshots, sem):
             await page.wait_for_function("document.querySelector('#url') && !document.querySelector('#url').disabled", timeout=45000)
             await page.wait_for_function("document.documentElement.classList.contains('light')")
             grid = page.locator(GRID)
-            details = grid.locator("xpath=ancestor::details[1]")
-            summary = details.locator(":scope > summary")
-            await summary.focus()
-            await summary.press("Enter")
+            workspace = page.locator("[data-platform-directory-workspace]")
+            opener = page.locator("[data-platform-directory-open]")
+            closer = page.locator("[data-platform-directory-close]")
+            await opener.focus()
+            await opener.press("Enter")
             await grid.wait_for(state="visible")
-            assert await details.get_attribute("open") is not None, locale
+            assert await workspace.is_visible() and await opener.get_attribute("aria-expanded")=="true", locale
             assert await grid.get_attribute("role") == "list"
             assert await grid.get_by_role("listitem").count() == 33
             # Force a classic reserved scrollbar gutter in an otherwise
             # potentially overlay-scrollbar cloud browser.
-            await page.add_style_tag(content="details:has([data-platform-support-grid]){scrollbar-gutter:stable} details:has([data-platform-support-grid])::-webkit-scrollbar{width:16px}")
+            # The directory now uses the sole document scroll surface, so
+            # reserve its classic scrollbar gutter instead of an inner rail.
+            await page.add_style_tag(content="html{scrollbar-gutter:stable} html::-webkit-scrollbar{width:16px}")
             records = []
 
             async def measure(width, mode):
@@ -161,10 +164,11 @@ async def check_locale(browser, origin, locale, screenshots, sem):
                 await measure(1280,"dark")
             # All original platform names stay reachable by normal scrolling;
             # keyboard toggles the actual guide (the catalog itself is static).
-            await summary.focus()
-            await summary.press("Enter")
-            assert await details.get_attribute("open") is None
-            await summary.press("Enter")
+            await closer.focus()
+            await closer.press("Enter")
+            assert not await workspace.is_visible() and await opener.get_attribute("aria-expanded")=="false"
+            assert await opener.evaluate("e=>document.activeElement===e")
+            await opener.press("Enter")
             await grid.wait_for(state="visible")
             assert not errors, (locale, errors)
             print(json.dumps({"locale":locale,"allStatesPassed":len(records),"pageErrors":errors}),flush=True)

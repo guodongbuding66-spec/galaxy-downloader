@@ -24,7 +24,7 @@ const subscribeReady = () => () => {}
 const clientReady = () => true
 const serverReady = () => false
 
-export function PlatformDirectory() {
+export function PlatformDirectory({ workspace = false }: { workspace?: boolean } = {}) {
     const locale = useAppLocale()
     const dict = useDictionary()
     // A controlled search must not accept text before hydration can preserve
@@ -94,8 +94,9 @@ export function PlatformDirectory() {
 
     return (
         <div data-platform-directory className="min-w-0 space-y-3">
-            <p className="text-[13px] leading-5 text-muted-foreground">{browsing ? copy.intro : copy.quickIntro}</p>
-            <div className="min-w-0 space-y-2">
+            <p className="max-w-prose text-[13px] leading-5 text-muted-foreground">{browsing && !workspace ? copy.intro : copy.quickIntro}</p>
+            <div className={workspace ? 'grid min-w-0 gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end' : 'min-w-0 space-y-2'}>
+                <div className="min-w-0 space-y-1.5">
                 <label htmlFor={searchId} className="block text-sm font-medium leading-snug">{copy.searchLabel}</label>
                 <div className="relative min-w-0">
                     <Search aria-hidden="true" className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -110,6 +111,7 @@ export function PlatformDirectory() {
                         placeholder={ready ? copy.searchPlaceholder : copy.preparing}
                         className="h-11 min-w-0 ps-9 pe-2.5 text-sm"
                     />
+                </div>
                 </div>
                 <Button
                     type="button" variant="outline" size="sm"
@@ -129,7 +131,7 @@ export function PlatformDirectory() {
                     {browsing ? copy.back : copy.browse}
                 </Button>
             </div>
-            {browsing ? (
+            {browsing && !workspace ? (
                 <>
                     <p className="text-[13px] leading-5 text-muted-foreground" data-platform-directory-engine-scope>{copy.engineScope}</p>
                     <div className="space-y-2 border-y py-3 text-[13px] leading-5 text-muted-foreground">
@@ -139,14 +141,14 @@ export function PlatformDirectory() {
                         <p>{directoryMessage(copy.sampleDate,{date:DATE})}</p>
                     </div>
                 </>
-            ) : (
+            ) : !browsing ? (
                 <p className="text-[13px] leading-5 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:DATE})}</p>
-            )}
+            ) : null}
             <div id={resultsId} className="min-w-0 space-y-3">
                 {!browsing ? (
                     <>
                         <h3 className="text-sm font-semibold">{copy.featured}</h3>
-                        <PlatformSupportGrid dict={dict} copy={copy} />
+                        <PlatformSupportGrid dict={dict} copy={copy} workspace={workspace} />
                     </>
                 ) : (
                     <>
@@ -198,16 +200,25 @@ export function PlatformDirectory() {
                             <>
                                 <ul role="list" data-platform-directory-results className="divide-y">
                                     {visible.map(entry=>(
-                                        <li key={entry.key} data-platform-directory-entry={entry.key} className="flex min-w-0 flex-col gap-1.5 py-3 [overflow-wrap:anywhere]">
-                                            <span data-platform-directory-entry-name className="min-w-0 text-sm font-semibold">{entry.name}</span>
-                                            <span className="text-[13px] leading-5 text-muted-foreground">{copy.categories[entry.category]}</span>
+                                        <li key={entry.key} data-platform-directory-entry={entry.key}
+                                            className={workspace
+                                                ? 'flex min-w-0 flex-col gap-2 py-3 [overflow-wrap:anywhere] sm:grid sm:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,0.85fr)] sm:items-start sm:gap-4'
+                                                : 'flex min-w-0 flex-col gap-1.5 py-3 [overflow-wrap:anywhere]'}>
+                                            <div className="flex min-w-0 flex-col gap-1">
+                                                <span data-platform-directory-entry-name className="min-w-0 text-sm font-semibold">{entry.name}</span>
+                                                <span className="text-[13px] leading-5 text-muted-foreground">{copy.categories[entry.category]}</span>
+                                            </div>
                                             <PlatformDirectoryStatus entry={entry} copy={copy} className="items-start [&>span:first-child]:justify-start" />
-                                            {entry.evidence && <span className="text-[13px] leading-5 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:entry.evidence.checkedAt})}</span>}
-                                            {entry.key.startsWith('extractor:') && <span className="text-[13px] leading-5 text-muted-foreground">{copy.engineEntry}</span>}
+                                            {(entry.evidence || entry.key.startsWith('extractor:')) && (
+                                                <div className="flex min-w-0 flex-col gap-1">
+                                                    {entry.evidence && <span className="text-[13px] leading-5 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:entry.evidence.checkedAt})}</span>}
+                                                    {entry.key.startsWith('extractor:') && <span className="text-[13px] leading-5 text-muted-foreground">{copy.engineEntry}</span>}
+                                                </div>
+                                            )}
                                         </li>
                                     ))}
                                 </ul>
-                                <div className="flex min-w-0 flex-col gap-1.5">
+                                <div className={workspace ? 'flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between' : 'flex min-w-0 flex-col gap-1.5'}>
                                     <span className="text-[13px] leading-5 text-muted-foreground" data-platform-directory-range>
                                         {directoryMessage(copy.range,{from:offset+1,to:Math.min(offset+PAGE_SIZE,results.length),total:results.length})}
                                     </span>
@@ -227,7 +238,23 @@ export function PlatformDirectory() {
                     </>
                 )}
             </div>
-            {browsing && <p className="text-[13px] leading-5 text-muted-foreground">{copy.unknownHint}</p>}
+            {browsing && workspace && (
+                <section className="min-w-0 space-y-2 border-t pt-4" data-platform-directory-evidence-guide>
+                    <h3 className="text-sm font-semibold">{copy.evidenceGuide}</h3>
+                    <p className="max-w-prose text-[13px] leading-5 text-muted-foreground">{copy.intro}</p>
+                    <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+                        {PLATFORM_DIRECTORY_STATUSES.map(status => (
+                            <p key={status} className="min-w-0 text-[13px] leading-5 text-muted-foreground [overflow-wrap:anywhere]">
+                                <span className="block text-sm font-semibold text-foreground">{copy.statusShort[status]}</span>
+                                {copy.statusMeaning[status]}
+                            </p>
+                        ))}
+                    </div>
+                    <p className="max-w-prose text-[13px] leading-5 text-muted-foreground" data-platform-directory-engine-scope>{copy.engineScope}</p>
+                    <p className="text-[13px] leading-5 text-muted-foreground">{directoryMessage(copy.sampleDate,{date:DATE})}</p>
+                </section>
+            )}
+            {browsing && <p className="max-w-prose text-[13px] leading-5 text-muted-foreground">{copy.unknownHint}</p>}
         </div>
     )
 }

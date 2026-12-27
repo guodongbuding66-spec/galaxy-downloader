@@ -10,6 +10,7 @@ const UnifiedDownloaderDynamic = dynamic(
 interface Props {
     leftRail?: ReactNode;
     rightRail?: ReactNode;
+    platformDirectory?: ReactNode;
     mobileAd?: ReactNode;
     mobileGuides?: ReactNode;
     heroMeta?: ReactNode;
@@ -19,6 +20,7 @@ interface Props {
 export function UnifiedDownloaderClient({
     leftRail,
     rightRail,
+    platformDirectory,
     mobileAd,
     mobileGuides,
     heroMeta,
@@ -28,6 +30,7 @@ export function UnifiedDownloaderClient({
         <UnifiedDownloaderDynamic
             leftRail={leftRail}
             rightRail={rightRail}
+            platformDirectory={platformDirectory}
             mobileAd={mobileAd}
             mobileGuides={mobileGuides}
             heroMeta={heroMeta}
