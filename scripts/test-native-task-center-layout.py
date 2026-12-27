@@ -253,6 +253,37 @@ def main():
             settle(.85)
             def order():
                 return [item.job_id for item in app.pending_jobs]
+            # A rebuilt Treeview can retain a painted selection but lose
+            # its keyboard cursor. Match on machine state (no actual transfer).
+            combo.set("等待")
+            settle()
+            first = select("alpha")
+            tree.selection_add(next(i for i in tree.get_children() if tree.item(i, "values")[4] == "bravo"))
+            search.focus_force()
+            settle()
+            for key in "queued":
+                pointer.key(key)
+                settle(.025)
+            assert tree.focus() == first, ("same matching records lost keyboard cursor", tree.focus(), first)
+            assert {tree.item(i, "values")[4] for i in tree.selection()} == {"alpha", "bravo"}
+            tree.focus_force()
+            settle()
+            pointer.key("Down")
+            settle()
+            assert [tree.item(i, "values")[4] for i in tree.selection()] == ["bravo"]
+            # Now the iids change. Preserve bravo, not its former numeric slot.
+            search.delete(0, "end")
+            search.insert(0, "bravo")
+            settle()
+            assert tree.item(tree.focus(), "values")[4] == "bravo"
+            search.delete(0, "end")
+            search.insert(0, "charlie")
+            settle()
+            assert not tree.focus() and not tree.selection(), "hidden row focus transferred to unrelated task"
+            search.delete(0, "end")
+            combo.set("全部")
+            settle()
+            report["filterKeyboardCursor"] = "preserved on same and reindexed rows, cleared when hidden"
             select("charlie")
             report["queueKeyboard"] = {"forward": traverse(), "reverse": traverse(True)}
             click("上移")

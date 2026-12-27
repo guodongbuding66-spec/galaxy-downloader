@@ -861,7 +861,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         changed = signature != last_signature or len(rows) != last_total_count
         previous_keys = tuple(item[0] for item in last_signature)
         current_keys = tuple(item[0] for item in signature)
-        if not force and previous_keys == current_keys:
+        if previous_keys == current_keys:
             # Details, retry eligibility, source URLs and provider actions
             # can change without changing a single visible table cell. Keep
             # the selected key's complete current snapshot; update changed
@@ -873,15 +873,23 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                     tree.item(iid, values=entry[1])
         else:
             selected_keys = {_row_identity(row_by_iid[iid]) for iid in tree.selection() if iid in row_by_iid}
-            for iid in tree.get_children():
-                tree.delete(iid)
+            # A filter or provider refresh may move a surviving row to a
+            # different numeric iid. Preserve the keyboard cursor separately
+            # from selection, using its logical task identity, never its slot.
+            previous_focus = row_by_iid.get(tree.focus())
+            focused_key = _row_identity(previous_focus) if previous_focus is not None else None
+            children = tree.get_children()
+            if children:
+                tree.delete(*children)
             row_by_iid.clear()
             for index, (row, entry) in enumerate(zip(visible, signature)):
                 iid = str(index)
                 row_by_iid[iid] = row
                 tree.insert("", "end", iid=iid, values=entry[1])
-                if _row_identity(row) in selected_keys:
+                if entry[0] in selected_keys:
                     tree.selection_add(iid)
+                if entry[0] == focused_key:
+                    tree.focus(iid)
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
         last_total_count = len(rows)
