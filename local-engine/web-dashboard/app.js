@@ -368,18 +368,39 @@
     $('libraryAudio').textContent = Number(summary.audio) || 0
   }
 
+  function libraryPreviewAction(item) {
+    // The existing scoped playback ticket is only requested for indexed
+    // audio/video. Do not infer playable bytes from a filename or a title.
+    const id = String(item.id || '')
+    if (!/^[a-f0-9]{16,64}$/.test(id) || !['video', 'audio'].includes(item.mediaType)) return ''
+    const available = item.available === true
+    const title = item.title || item.fileName || id
+    return `<button class="button secondary library-preview-action" data-library-preview="${esc(id)}" data-library-media-type="${esc(item.mediaType)}" aria-controls="libraryPreview" aria-label="${esc(available ? '预览 ' + title : '文件缺失，无法预览 ' + title)}" type="button"${available ? '' : ' disabled'}>预览</button>`
+  }
+
+  const libraryMediaTypeLabels = new Map([['video','视频'], ['audio','音频'], ['image','图片'], ['other','其他']])
+
   function renderLibrary() {
     renderLibrarySummary()
-    $('libraryCount').textContent = `${state.mediaItems.length} item${state.mediaItems.length === 1 ? '' : 's'} on this page`
-    $('libraryPageLabel').textContent = `Page ${Math.floor(state.mediaOffset / state.mediaLimit) + 1}`
+    $('libraryCount').textContent = `当前页 ${state.mediaItems.length} 项`
+    $('libraryPageLabel').textContent = `第 ${Math.floor(state.mediaOffset / state.mediaLimit) + 1} 页`
     $('libraryPrevButton').disabled = state.mediaOffset === 0
     $('libraryNextButton').disabled = state.mediaItems.length < state.mediaLimit
-    $('libraryBody').innerHTML = state.mediaItems.length ? state.mediaItems.map((item) => `<tr><td><div class="title-cell"><div class="title-primary">${esc(item.title || item.fileName)}</div><div class="title-secondary">${esc(item.fileName || item.id)}</div></div></td><td><span class="media-type">${esc(item.mediaType || 'other')}</span></td><td class="numeric">${esc(formatDuration(item.durationSeconds))}</td><td class="numeric">${esc(formatBytes(item.sizeBytes))}</td><td>${esc(item.sourceHost || '—')}</td><td class="numeric">${esc(formatDate(item.finishedAt))}</td><td><span class="availability ${item.available ? 'available' : 'missing'}">${item.available ? 'Available' : 'Missing'}</span></td><td><button class="action" data-media-transcript="${esc(item.id)}" type="button">Transcript</button></td></tr>`).join('') : '<tr><td colspan="8"><div class="empty">No media items match this filter.</div></td></tr>'
+    $('libraryBody').innerHTML = state.mediaItems.length ? state.mediaItems.map((item) => `<tr><td><div class="library-title-entry"><div class="title-cell"><div class="title-primary">${esc(item.title || item.fileName)}</div><div class="title-secondary">${esc(item.fileName || item.id)}</div></div>${libraryPreviewAction(item)}</div></td><td><span class="media-type">${esc(libraryMediaTypeLabels.get(item.mediaType) || '其他')}</span></td><td class="numeric">${esc(formatDuration(item.durationSeconds))}</td><td class="numeric">${esc(formatBytes(item.sizeBytes))}</td><td>${esc(item.sourceHost || '—')}</td><td class="numeric">${esc(formatDate(item.finishedAt))}</td><td><span class="availability ${item.available ? 'available' : 'missing'}">${item.available ? '可用' : '缺失'}</span></td><td><button class="action" data-media-transcript="${esc(item.id)}" type="button">查看转写</button></td></tr>`).join('') : '<tr><td colspan="8"><div class="empty">没有匹配的媒体项目。</div></td></tr>'
+  }
+
+  function libraryErrorMessage(error, fallback) {
+    // Keep the Chinese UI useful without rewriting identifiers, filenames,
+    // source hosts or passing arbitrary server detail into this surface.
+    if (error instanceof Error && error.message === 'Headless API requires a valid Bearer token') {
+      return '连接认证已失效，请重新连接后重试。'
+    }
+    return fallback
   }
 
   async function loadLibrary({ preserveOffset = true } = {}) {
     if (!preserveOffset) state.mediaOffset = 0
-    $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">Loading Library…</div></td></tr>'
+    $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">正在读取媒体库…</div></td></tr>'
     const params = new URLSearchParams({ limit: String(state.mediaLimit), offset: String(state.mediaOffset) })
     if (state.mediaQuery) params.set('q', state.mediaQuery)
     if (state.mediaType) params.set('type', state.mediaType)
@@ -390,8 +411,8 @@
       renderLibrary()
       showError('')
     } catch (error) {
-      showError(error instanceof Error ? error.message : 'Unable to load Library')
-      $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">Library is unavailable.</div></td></tr>'
+      showError(libraryErrorMessage(error, '读取媒体库失败，请检查本机连接后重试。'))
+      $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">媒体库暂不可用。</div></td></tr>'
     }
   }
 
@@ -402,7 +423,7 @@
       state.mediaSummary = result.summary || state.mediaSummary
       await loadLibrary({ preserveOffset: false })
     } catch (error) {
-      showError(error instanceof Error ? error.message : 'Library sync failed')
+      showError(libraryErrorMessage(error, '同步媒体库失败，请检查本机连接后重试。'))
     } finally {
       $('librarySyncButton').disabled = false
     }

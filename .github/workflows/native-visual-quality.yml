@@ -19,6 +19,7 @@ on:
       - 'scripts/test-native-advanced-layout.py'
       - 'scripts/test-native-physical-screen.py'
       - 'scripts/test-native-actionbutton-keyboard.py'
+      - 'scripts/test-native-actionbutton-hover-transition.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
@@ -41,6 +42,7 @@ on:
       - 'scripts/test-native-advanced-layout.py'
       - 'scripts/test-native-physical-screen.py'
       - 'scripts/test-native-actionbutton-keyboard.py'
+      - 'scripts/test-native-actionbutton-hover-transition.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-visual-quality.yml'
@@ -80,6 +82,10 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-keyboard.py --out "${{ runner.temp }}/native-visual/button-light-100" --theme light --scale 1.3333 --geometry 1366x900 --reduced 0
           export GALAXY_LOCAL_BRIDGE_PORT=18196
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-keyboard.py --out "${{ runner.temp }}/native-visual/button-dark-200-reduced" --theme dark --scale 2.6667 --geometry 1020x720 --reduced 1
+          export GALAXY_LOCAL_BRIDGE_PORT=18197
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-hover-transition.py --out "${{ runner.temp }}/native-visual/hover-dark-100" --theme dark --scale 1.3333 --geometry 1366x900
+          export GALAXY_LOCAL_BRIDGE_PORT=18198
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-actionbutton-hover-transition.py --out "${{ runner.temp }}/native-visual/hover-light-200" --theme light --scale 2.6667 --geometry 1020x720
           export GALAXY_LOCAL_BRIDGE_PORT=18201
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-advanced-layout.py --out "${{ runner.temp }}/native-visual/advanced-light-100" --theme light --geometry 1366x900 --scale 1.3333 --reduced 0
           export GALAXY_LOCAL_BRIDGE_PORT=18202

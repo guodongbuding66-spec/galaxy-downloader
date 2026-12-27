@@ -152,6 +152,24 @@ class ActionButton(_impl.ActionButton):
             # The window or Tcl interpreter can be closing at idle.
             return
 
+    def _pointer_inside(self) -> bool:
+        try:
+            if not self.winfo_viewable():
+                return False
+            x, y = self.winfo_pointerxy()
+            return str(self.tk.call("winfo", "containing", "-displayof", self, x, y)) == str(self)
+        except tk.TclError:
+            return False
+
+    def state(self, spec: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+        was_disabled = "!disabled" in spec and str(self["state"]) == "disabled"
+        result = super().state(spec)
+        # Enabling beneath a stationary pointer does not generate a new
+        # <Enter>. Paint the actual hover once, without changing activation.
+        if was_disabled and "disabled" not in result and self._pointer_inside():
+            self.configure(bg=self._hover)
+        return result
+
     def set_kind(self, kind: str) -> None:
         """Change visual priority without recreating a command or focus target."""
         if kind == self._kind:
@@ -166,7 +184,11 @@ class ActionButton(_impl.ActionButton):
         self._kind = kind
         self._outline = BORDER if kind in {"secondary", "danger"} else self._base
         disabled = str(self["state"]) == "disabled"
-        fill = COLOR["button_disabled"] if disabled else self._base
+        # A priority change is visual only: preserve the physically hovered
+        # color and the held Space cue, without touching focus or relief.
+        fill = COLOR["button_disabled"] if disabled else (
+            self._hover if self._space_armed or self._pointer_inside() else self._base
+        )
         outline = COLOR["button_disabled"] if disabled else (FOCUS if str(self.tk.call("focus")) == str(self) else self._outline)
         self.configure(bg=fill, fg=foreground, activeforeground=foreground,
                        activebackground=fill if disabled else self._hover,
@@ -199,9 +221,7 @@ class ActionButton(_impl.ActionButton):
             if str(self["state"]) == "disabled":
                 self.configure(relief="flat")
                 return
-            x, y = self.winfo_pointerxy()
-            inside = str(self.tk.call("winfo", "containing", "-displayof", self, x, y)) == str(self)
-            self.configure(relief="flat", bg=self._hover if inside else self._base)
+            self.configure(relief="flat", bg=self._hover if self._pointer_inside() else self._base)
         except tk.TclError:
             pass
 

@@ -458,7 +458,9 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     window._task_center_window = dialog
     dialog.title("任务中心 · Galaxy Local Engine")
     dialog.geometry(f"{min(1120, dialog.winfo_screenwidth() - 30)}x{min(720, dialog.winfo_screenheight() - 80)}")
-    dialog.minsize(min(900, dialog.winfo_screenwidth() - 30), min(580, dialog.winfo_screenheight() - 80))
+    # The compact surface is usable down to this physically tested size,
+    # including when the user shrinks a window on a larger monitor.
+    dialog.minsize(min(770, dialog.winfo_screenwidth() - 30), min(520, dialog.winfo_screenheight() - 80))
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
 
@@ -475,17 +477,22 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     summary = ui._label(heading, variable=summary_var, size="body_sm", weight="bold",
                         color=ui.MUTED, bg=ui.BG, anchor="e", justify="right")
     summary.grid(row=0, column=1, sticky="ne", padx=(LAYOUT["content"], 0))
-    introduction = ui._label(heading, "统一管理下载、等待队列、暂停/中断与历史；继续前请核对恢复判断。",
+    full_introduction = "统一管理下载、等待队列、暂停/中断与历史；继续前请核对恢复判断。"
+    compact_introduction = "继续前请核对恢复判断。"
+    dense_layout = False
+    introduction = ui._label(heading, full_introduction,
                              size="caption", color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
     introduction.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(LAYOUT["micro"], 0))
 
-    def wrap_heading(event):
-        width = max(1, event.width - LAYOUT["micro"])
-        summary_width = max(1, width - title.winfo_reqwidth() - LAYOUT["content"])
+    def wrap_heading(event=None):
+        width = max(1, (event.width if event is not None else heading.winfo_width()) - LAYOUT["micro"])
+        alongside_title = max(1, width - title.winfo_reqwidth() - LAYOUT["content"])
+        summary_width = width if dense_layout else alongside_title
+        intro_width = alongside_title if dense_layout else width
         if int(summary.cget("wraplength")) != summary_width:
             summary.configure(wraplength=summary_width)
-        if int(introduction.cget("wraplength")) != width:
-            introduction.configure(wraplength=width)
+        if int(introduction.cget("wraplength")) != intro_width:
+            introduction.configure(wraplength=intro_width)
 
     heading.bind("<Configure>", wrap_heading, add="+")
 
@@ -693,14 +700,90 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     compact_layout = None
     roomy_layout = False
 
+    dense_anchor_after = None
+    dense_anchor_pending = None
+
+    def capture_dense_anchor():
+        # Only a *previously fully visible*, focused, single selection may be
+        # kept in view when the compact detail/toolbar takes more space.
+        # Never reveal an intentionally offscreen selection or change focus.
+        if not dense_layout:
+            return None
+        iid = tree.focus()
+        if not iid or tree.selection() != (iid,):
+            return None
+        bounds = tree.bbox(iid)
+        height = tree.winfo_height()
+        if not bounds or bounds[1] < 0 or bounds[1] + bounds[3] > height:
+            return None
+        row = row_by_iid.get(iid)
+        if row is None:
+            return None
+        return iid, _row_identity(row), height, tree.yview()[0]
+
+    def cancel_dense_anchor(_event=None):
+        nonlocal dense_anchor_after, dense_anchor_pending
+        dense_anchor_pending = None
+        if dense_anchor_after is not None:
+            try:
+                dialog.after_cancel(dense_anchor_after)
+            except tk.TclError:
+                pass
+            dense_anchor_after = None
+
+    def restore_dense_anchor(anchor):
+        nonlocal dense_anchor_after, dense_anchor_pending
+        if anchor is None:
+            return
+        cancel_dense_anchor()
+        dense_anchor_pending = anchor
+        # Observe the actual tree Configure instead of guessing when nested
+        # pack/grid layout will settle. Expire a no-op resize intent quickly.
+        dense_anchor_after = dialog.after(180, cancel_dense_anchor)
+
+    def after_dense_tree_resize(event):
+        if dense_anchor_pending is None:
+            return
+        iid, identity, old_height, first = dense_anchor_pending
+        if event.height >= old_height:
+            return
+        cancel_dense_anchor()
+        row = row_by_iid.get(iid)
+        if (not dense_layout or row is None or _row_identity(row) != identity
+                or tree.focus() != iid or tree.selection() != (iid,)
+                or abs(tree.yview()[0] - first) > 1e-6):
+            return
+        bounds = tree.bbox(iid)
+        if not bounds or bounds[1] < 0 or bounds[1] + bounds[3] > tree.winfo_height():
+            tree.see(iid)
+            # Some Tk themes regard a row clipped by one pixel as already
+            # seen. In that case move only one row, not a whole viewport.
+            bounds = tree.bbox(iid)
+            if bounds and bounds[1] + bounds[3] > tree.winfo_height():
+                tree.yview_scroll(1, "units")
+            elif bounds and bounds[1] < 0:
+                tree.yview_scroll(-1, "units")
+
+    tree.bind("<Configure>", after_dense_tree_resize, add="+")
+    for sequence in ("<ButtonPress-1>", "<Button-4>", "<Button-5>", "<MouseWheel>", "<KeyPress>"):
+        tree.bind(sequence, cancel_dense_anchor, add="+")
+    for bar in (vertical, horizontal):
+        bar.bind("<ButtonPress-1>", cancel_dense_anchor, add="+")
+        bar.bind("<B1-Motion>", cancel_dense_anchor, add="+")
+    dialog.bind("<Destroy>", lambda event: cancel_dense_anchor() if event.widget is dialog else None, add="+")
+
     def fit_detail():
         # Tk's word wrapping treats a long Chinese safety sentence as one
         # word. Even with advice first, a compact one-line viewport could
         # display only "未提供". Keep that sentence in the first two lines;
         # the full original advice and metadata remain scrollable.
         has_integrity_advice = integrity_first and bool(advice_var.get())
-        detail_text.configure(wrap="char" if has_integrity_advice else "word",
-                              height=3 if roomy_layout else 2 if has_integrity_advice or not compact_layout else 1)
+        current_metrics = dense_layout and len(detail_scope) == 1 and detail_scope[0][0] == "active"
+        compact_details = compact_layout or dense_layout
+        height = 3 if roomy_layout else 2 if has_integrity_advice or current_metrics or not compact_details else 1
+        anchor = capture_dense_anchor() if int(detail_text.cget("height")) != height else None
+        detail_text.configure(wrap="char" if has_integrity_advice else "word", height=height)
+        restore_dense_anchor(anchor)
 
     def render_details():
         nonlocal detail_signature, previous_detail_scope
@@ -746,16 +829,46 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     render_details()
 
     def compact_vertical(event):
-        nonlocal compact_layout, roomy_layout
+        nonlocal compact_layout, roomy_layout, dense_layout
         if event.widget is not dialog:
             return
         scaling = float(dialog.tk.call("tk", "scaling"))
         compact = event.height < 650 and scaling > 1.8
         roomy = event.height >= max(700, 300 + 180 * scaling)
-        if compact == compact_layout and roomy == roomy_layout:
+        # Below the existing 900px compact profile, three rows of disabled
+        # controls used to consume almost the entire 520px-high viewport.
+        # Very small physical windows also need the applicable-action surface
+        # at 100/125% DPI. Keep their existing body font/44px controls; size,
+        # not display scaling alone, determines whether the table can breathe.
+        ultra_small = event.width < 700 and event.height < 460
+        dense = (compact and event.width < 875 and event.height < 570) or ultra_small
+        if compact == compact_layout and roomy == roomy_layout and dense == dense_layout:
             return
-        compact_layout, roomy_layout = compact, roomy
+        changed_density = dense != dense_layout
+        compact_layout, roomy_layout, dense_layout = compact, roomy, dense
         title.configure(font=font("title_sm" if compact else "title", bold=True))
+        if changed_density:
+            if dense:
+                # Keep the important restoration warning beside the title;
+                # the full task counts have their own uninterrupted row.
+                introduction.configure(text=compact_introduction, anchor="e", justify="right")
+                introduction.grid_configure(row=0, column=1, columnspan=1, sticky="ne", padx=(LAYOUT["content"], 0), pady=0)
+                summary.configure(anchor="w", justify="left")
+                summary.grid_configure(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=(LAYOUT["micro"], 0))
+            else:
+                introduction.configure(text=full_introduction, anchor="w", justify="left")
+                introduction.grid_configure(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=(LAYOUT["micro"], 0))
+                summary.configure(anchor="e", justify="right")
+                summary.grid_configure(row=0, column=1, columnspan=1, sticky="ne", padx=(LAYOUT["content"], 0), pady=0)
+            space = LAYOUT["micro"] if dense else LAYOUT["inline"]
+            shell.configure(pady=LAYOUT["inline"] if dense else LAYOUT["content"])
+            filters.pack_configure(pady=(space, space))
+            card.configure(pady=LAYOUT["micro"] if dense else LAYOUT["inline"])
+            detail_card.configure(pady=max(1, LAYOUT["micro"] // 2) if dense else LAYOUT["micro"])
+            detail_card.pack_configure(pady=(space, 0))
+            footer.pack_configure(pady=(space, 0))
+            wrap_heading()
+            layout_actions()
         fit_detail()
 
     dialog.bind("<Configure>", compact_vertical, add="+")
@@ -771,33 +884,52 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     footer.pack(before=detail_card, side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
     action_widgets = []
     action_signature = None
+    action_hint = None
 
     normal_action_font = tkfont.Font(master=dialog, font=font("body_sm", bold=True))
     compact_action_font = tkfont.Font(master=dialog, font=font("caption", bold=True))
 
     def layout_actions(_event=None):
-        nonlocal action_signature
+        nonlocal action_signature, action_hint
         width = footer.winfo_width()
         if width < 10 or not action_widgets:
             return
         texts = tuple(str(button.cget("text")) for button in action_widgets)
-        signature = (width, texts)
+        enabled = tuple(str(button.cget("state")) != "disabled" for button in action_widgets)
+        has_selection = bool(tree.selection()) if dense_layout else False
+        signature = (width, texts, dense_layout, enabled if dense_layout else (), has_selection)
         if signature == action_signature:
             return
         action_signature = signature
-        gap = LAYOUT["micro"]
+        anchor = capture_dense_anchor()
+        # In an ultra-compact viewport show every currently usable action,
+        # rather than reserving rows for disabled controls. Commands, state
+        # eligibility and creation/tab order remain exactly the same.
+        shown = [button for button, usable in zip(action_widgets, enabled) if usable or not dense_layout]
+        for button in action_widgets:
+            if button not in shown and button.winfo_manager():
+                button.place_forget()
+        if action_hint is not None:
+            action_hint.destroy()
+            action_hint = None
+        if not shown:
+            footer.configure(height=1)
+            restore_dense_anchor(anchor)
+            return
+        gap = max(2, LAYOUT["micro"] - 1) if dense_layout else LAYOUT["micro"]
         # Measure Tk's actual requested control sizes, not a text-width
         # estimate. Border/padding and state-dependent labels can make an
         # estimated two-row fit unexpectedly wrap to three.
         def measure_actions(compact):
             metrics = compact_action_font if compact else normal_action_font
             type_token = "caption" if compact else "body_sm"
-            for button in action_widgets:
+            for button in shown:
                 border = 2 * (int(button.cget("bd")) + int(button.cget("highlightthickness")))
                 padding = max(4, (44 - metrics.metrics("linespace") - border + 1) // 2)
-                button.configure(font=font(type_token, bold=True), padx=LAYOUT["micro"] + 1 if compact else 11, pady=padding)
-            sizes = tuple((button.winfo_reqwidth(), button.winfo_reqheight()) for button in action_widgets)
-            return list(zip(action_widgets, (value[0] for value in sizes))), max(value[1] for value in sizes)
+                small_pad = LAYOUT["micro"] if dense_layout else LAYOUT["micro"] + 1
+                button.configure(font=font(type_token, bold=True), padx=small_pad if compact else 11, pady=padding)
+            sizes = tuple((button.winfo_reqwidth(), button.winfo_reqheight()) for button in shown)
+            return list(zip(shown, (value[0] for value in sizes))), max(value[1] for value in sizes)
 
         def row_width(row):
             return sum(required for _, required in row) + gap * max(0, len(row) - 1)
@@ -812,7 +944,17 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
         entries, height = measure_actions(False)
         rows = wrap(entries)
-        if len(rows) > 2:
+        if dense_layout and len(rows) > 1 and float(dialog.tk.call("tk", "scaling")) > 1.8:
+            # The existing compact button type size (never smaller) can make
+            # a whole applicable action group fit one row on a short screen.
+            small_entries, small_height = measure_actions(True)
+            small_rows = wrap(small_entries)
+            if len(small_rows) < len(rows):
+                entries, height, rows = small_entries, small_height, small_rows
+            else:
+                entries, height = measure_actions(False)
+                rows = wrap(entries)
+        elif len(rows) > 2 and not dense_layout:
             entries, height = measure_actions(True)
             rows = wrap(entries)
         # Keep a readable visual rhythm when two rows are needed. A greedy
@@ -835,6 +977,17 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 button.place(x=x, y=row_index * (height + gap), width=actual, height=height)
                 x += actual + gap
         footer.configure(height=len(rows) * height + (len(rows) - 1) * gap)
+        if dense_layout and len(shown) == 1:
+            message = "当前选择暂无其他可用操作" if has_selection else "选择任务后显示可用操作"
+            action_hint = ui._label(footer, message, size="caption", color=ui.MUTED, bg=ui.BG)
+            hint_width = action_hint.winfo_reqwidth()
+            hint_x = row_width(rows[0]) + LAYOUT["inline"]
+            if hint_x + hint_width <= width:
+                action_hint.place(x=hint_x, y=max(0, (height - action_hint.winfo_reqheight()) // 2), width=hint_width)
+            else:
+                action_hint.destroy()
+                action_hint = None
+        restore_dense_anchor(anchor)
 
     footer.bind("<Configure>", layout_actions, add="+")
 
@@ -1009,7 +1162,14 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if one.get("kind") == "active":
             speed, eta, downloaded = one.get("transferMetrics") or ("—", "—", "—")
             metrics_line = f"\n速度 {speed} · 剩余时间 {eta} · 当前文件已下载 {downloaded}"
-        detail_var.set(f"{state_label} · {title_text}\n" + " · ".join(metadata) + metrics_line + (f"\n{detail}" if detail else ""))
+        metadata_text = " · ".join(metadata)
+        if dense_layout and metrics_line:
+            # Put all current transfer metrics in the two visible detail
+            # lines. Full name/source/quality remain below, scrollable.
+            detail_var.set(f"{state_label} · 速度 {speed} · 剩余时间 {eta}\n当前文件已下载 {downloaded}\n"
+                           + title_text + "\n" + metadata_text + (f"\n{detail}" if detail else ""))
+        else:
+            detail_var.set(f"{state_label} · {title_text}\n" + metadata_text + metrics_line + (f"\n{detail}" if detail else ""))
         advice = str(one.get("advice") or "").strip()
         failure = str(one.get("failureLabel") or "").strip()
         if one.get("kind") == "resume":
@@ -1263,12 +1423,14 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 window.set_status(window.status_var.get(), f"已从等待队列移除 {removed} 个任务。")
             refresh(force=True)
 
-    def show_details() -> None:
+    def show_details(*, opener=None) -> None:
         if not refresh_selection() or not is_enabled(details_button):
             return
         rows = selected_rows()
         if len(rows) == 1 and rows[0].get("kind") == "active":
-            extras._show_job_details(window, engine_module, opener=details_button)
+            # Closing returns to the actual initiating control. A row double
+            # click should not redirect keyboard navigation to the footer.
+            extras._show_job_details(window, engine_module, opener=details_button if opener is None else opener)
 
     def copy_source() -> None:
         rows = selected_rows()
@@ -1397,7 +1559,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         elif row.get("kind") == "history":
             open_file(False)
         elif row.get("kind") == "active":
-            show_details()
+            show_details(opener=tree)
         return "break"
 
     tree.bind("<Button-1>", remember_pointer_press, add="+")

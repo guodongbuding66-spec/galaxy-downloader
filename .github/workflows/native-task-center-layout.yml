@@ -16,6 +16,8 @@ on:
       - 'local-engine/desktop_appearance.py'
       - 'local-engine/queue_controls.py'
       - 'scripts/test-native-task-center-layout.py'
+      - 'scripts/test-native-task-center-physical-compact.py'
+      - 'scripts/test-native-task-center-opener.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-lifecycle.py'
@@ -40,6 +42,8 @@ on:
       - 'local-engine/desktop_appearance.py'
       - 'local-engine/queue_controls.py'
       - 'scripts/test-native-task-center-layout.py'
+      - 'scripts/test-native-task-center-physical-compact.py'
+      - 'scripts/test-native-task-center-opener.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-lifecycle.py'
@@ -174,6 +178,49 @@ jobs:
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-lifecycle.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/lifecycle"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-lifecycle.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/lifecycle"
+          fi
+      - name: Actual physical small task center and applicable actions
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18231
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-task-center-physical-compact.py --appearance dark --geometry 770x520 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/physical-small-dark"
+            export GALAXY_LOCAL_BRIDGE_PORT=18232
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-task-center-physical-compact.py --appearance light --geometry 770x520 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/physical-small-light"
+            export GALAXY_LOCAL_BRIDGE_PORT=18233
+            xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-task-center-physical-compact.py --appearance dark --geometry 770x520 --tk-scale 2.6667 --roundtrip --screens "${{ runner.temp }}/task-center/physical-resize"
+          else
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-task-center-physical-compact.py --appearance light --geometry 770x520 --tk-scale 1.333 --no-expect-dense --screens "${{ runner.temp }}/task-center/physical-small-light"
+            export GALAXY_LOCAL_BRIDGE_PORT=18234
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-task-center-physical-compact.py --appearance light --geometry 610x400 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/physical-ultra-light100"
+            export GALAXY_LOCAL_BRIDGE_PORT=18235
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-task-center-physical-compact.py --appearance dark --geometry 610x400 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/physical-ultra-dark100"
+            export GALAXY_LOCAL_BRIDGE_PORT=18236
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-task-center-physical-compact.py --appearance light --geometry 610x400 --tk-scale 1.6667 --screens "${{ runner.temp }}/task-center/physical-ultra-light125"
+            export GALAXY_LOCAL_BRIDGE_PORT=18237
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-task-center-physical-compact.py --appearance dark --geometry 610x400 --tk-scale 1.6667 --offscreen-anchor --screens "${{ runner.temp }}/task-center/physical-ultra-dark125"
+          fi
+      - name: Actual task details caller focus after row, mouse and keyboard activation
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18263'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-task-center-opener.py --appearance dark --geometry 770x520 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/opener"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-opener.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/opener"
           fi
       - name: Upload original screenshots and layout reports
         if: always()

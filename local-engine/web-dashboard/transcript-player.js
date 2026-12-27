@@ -148,12 +148,13 @@
     setActiveSegment(entry && seconds < entry.end ? entry : null)
   }
 
-  async function issuePlayback(mediaId) {
+  async function issuePlayback(mediaId, signal) {
     const response = await fetch('/v1/media/' + encodeURIComponent(mediaId) + '/playback-ticket', {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: '{}',
       cache: 'no-store',
+      signal,
     })
     if (response.status === 401) throw new Error('Headless API requires a valid Bearer token')
     const payload = await response.json().catch(() => ({}))
@@ -206,7 +207,9 @@
     syncActiveSegment(media.currentTime)
     const playAttempt = media.play()
     if (playAttempt && typeof playAttempt.catch === 'function') {
-      playAttempt.catch(() => setStatus(mediaTitle(state.mediaId) + ' · ready at ' + formatTime(target) + '. Press play to continue.'))
+      playAttempt.catch(() => {
+        if (state.media === media) setStatus(mediaTitle(state.mediaId) + ' · ready at ' + formatTime(target) + '. Press play to continue.')
+      })
     }
     return true
   }
@@ -286,6 +289,232 @@
     }
   }
 
+  // The Library is a separate, modeless preview surface. It never writes a
+  // transcript/course/music position or requests a source URL from the user.
+  // Only the existing same-origin indexed-media playback ticket is used.
+  const library = { generation: 0, session: null, observer: null }
+  const LIBRARY_TICKET_WAIT = 15000
+  const LIBRARY_METADATA_WAIT = 20000
+
+  function libraryVisible() {
+    const view = $('libraryView')
+    return Boolean(view && !view.hidden && !view.classList.contains('is-hidden') &&
+      !document.body.classList.contains('credential-context-switching') &&
+      !document.documentElement.classList.contains('credential-cache-suspended'))
+  }
+
+  function libraryCurrent(session) {
+    return library.session === session && session.generation === library.generation && libraryVisible()
+  }
+
+  function libraryStatus(session, message, tone = '') {
+    if (!libraryCurrent(session)) return
+    const node = $('libraryPreviewStatus')
+    if (node.textContent !== message) node.textContent = message
+    node.dataset.tone = tone
+  }
+
+  function releaseLibraryMedia(session) {
+    clearTimeout(session.ticketTimer)
+    clearTimeout(session.metadataTimer)
+    session.controller.abort()
+    const media = session.media
+    session.media = null
+    if (media) {
+      try { media.pause() } catch (_) {}
+      media.removeAttribute('src')
+      try { media.load() } catch (_) {}
+      media.remove()
+    }
+    $('libraryPreviewStage').replaceChildren()
+    $('libraryPreviewStage').hidden = true
+  }
+
+  function closeLibraryPreview({ returnFocus = false } = {}) {
+    const session = library.session
+    if (!session) return
+    const panel = $('libraryPreview')
+    const ownsFocus = panel.contains(document.activeElement)
+    library.session = null
+    ++library.generation
+    releaseLibraryMedia(session)
+    panel.hidden = true
+    $('libraryPreviewRetry').hidden = true
+    $('libraryPreviewName').textContent = ''
+    $('libraryPreviewStatus').textContent = ''
+    delete $('libraryPreviewStatus').dataset.tone
+    if (returnFocus && ownsFocus && libraryVisible()) {
+      // A list/filter refresh may have replaced the original row.
+      const opener = Array.from(document.querySelectorAll('#libraryBody [data-library-preview]'))
+        .find((button) => button.dataset.libraryPreview === session.mediaId && !button.disabled && button.getClientRects().length)
+      const fallback = $('librarySearch')
+      const target = opener || (fallback?.getClientRects().length ? fallback : null)
+      target?.focus()
+    }
+  }
+
+  function libraryFailure(session, message) {
+    if (!libraryCurrent(session)) return
+    const focusedMedia = session.media !== null && document.activeElement === session.media
+    releaseLibraryMedia(session)
+    session.failed = true
+    libraryStatus(session, message, 'error')
+    const retry = $('libraryPreviewRetry')
+    retry.hidden = false
+    // Native controls retarget keyboard focus to their media host. Removing
+    // a failed focused host can drop focus onto BODY; hand it to the real
+    // recovery action, without stealing focus from another surface.
+    const focused = document.activeElement
+    if (focusedMedia && libraryCurrent(session) &&
+        (!focused || focused === document.body || focused === document.documentElement)) retry.focus()
+  }
+
+  function mountLibraryMedia(session, playback) {
+    if (!libraryCurrent(session) || session.failed) return
+    // Do not accept an inconsistent type or a response URL for another ID.
+    if (playback.mediaType !== session.mediaType || !playback.url.endsWith('/' + session.mediaId)) {
+      throw new Error('Playback ticket response is invalid')
+    }
+    const media = document.createElement(playback.mediaType === 'audio' ? 'audio' : 'video')
+    media.className = 'library-preview-media'
+    media.controls = true
+    media.preload = 'metadata'
+    media.setAttribute('playsinline', '')
+    media.setAttribute('aria-label', '本地媒体播放器：' + session.title)
+    session.media = media
+    const current = () => libraryCurrent(session) && session.media === media && !session.failed
+    let lastClock = 0
+    let metadataReady = false
+
+    media.addEventListener('loadedmetadata', () => {
+      if (!current()) return
+      clearTimeout(session.metadataTimer)
+      metadataReady = true
+      lastClock = media.currentTime
+      // Metadata/ticket success is not successful playback.
+      if (media.paused) libraryStatus(session, '已就绪，点击播放器的播放键开始。')
+    }, { once: true })
+    media.addEventListener('play', () => {
+      if (!current()) return
+      lastClock = media.currentTime
+      libraryStatus(session, '正在准备播放…')
+    })
+    media.addEventListener('playing', () => {
+      if (!current()) return
+      lastClock = media.currentTime
+    })
+    media.addEventListener('timeupdate', () => {
+      if (!current()) return
+      const now = media.currentTime
+      // A seek or a resolved play promise is not evidence of a running clock.
+      if (metadataReady && !media.paused && !media.ended && !media.seeking && now > lastClock + .01) {
+        libraryStatus(session, '正在播放', 'success')
+      }
+      lastClock = now
+    })
+    media.addEventListener('pause', () => {
+      if (current() && !media.ended && metadataReady) libraryStatus(session, '已暂停')
+    })
+    for (const event of ['waiting', 'stalled']) media.addEventListener(event, () => {
+      if (current() && !media.paused) {
+        libraryStatus(session, '正在缓冲…')
+      }
+    })
+    media.addEventListener('seeking', () => {
+      if (!current()) return
+      lastClock = media.currentTime
+      libraryStatus(session, '正在跳转…')
+    })
+    media.addEventListener('seeked', () => {
+      if (!current()) return
+      lastClock = media.currentTime
+      libraryStatus(session, media.paused ? '已暂停' : '正在准备播放…')
+    })
+    media.addEventListener('ended', () => {
+      if (current() && media.ended) libraryStatus(session, '播放完毕', 'success')
+    })
+    media.addEventListener('error', () => {
+      if (current()) libraryFailure(session, '无法播放此本地文件。请检查文件是否仍然可用、浏览器是否支持此格式，或重新打开预览。')
+    })
+
+    const stage = $('libraryPreviewStage')
+    stage.replaceChildren(media)
+    stage.hidden = false
+    libraryStatus(session, '正在读取媒体信息…')
+    session.metadataTimer = setTimeout(() => {
+      if (current() && !metadataReady) libraryFailure(session, '读取媒体信息超时。请检查文件，或重新打开预览。')
+    }, LIBRARY_METADATA_WAIT)
+    media.src = playback.url
+    media.load()
+    // There is deliberately no autoplay, no automatic seek, and no call
+    // to play(). The browser's real playback controls own user interaction.
+  }
+
+  async function openLibraryPreview(item, { moveFocus = true } = {}) {
+    if (!libraryVisible() || !item.mediaId || !['audio', 'video'].includes(item.mediaType)) return
+    if (library.session?.mediaId === item.mediaId && libraryCurrent(library.session) && !library.session.failed) {
+      if (moveFocus) $('libraryPreviewTitle').focus()
+      return
+    }
+    closeLibraryPreview()
+    // Cancel the old transcript session, including its pending ticket before
+    // it can mount a hidden/autoplaying player. Timestamp behavior is unchanged.
+    stopPlayer()
+    const session = {
+      ...item, generation: ++library.generation, controller: new AbortController(),
+      media: null, ticketTimer: 0, metadataTimer: 0, failed: false,
+    }
+    library.session = session
+    $('libraryPreviewName').textContent = item.title
+    $('libraryPreview').hidden = false
+    $('libraryPreviewRetry').hidden = true
+    libraryStatus(session, '正在准备本地预览…')
+    if (moveFocus) {
+      // Explicit activation brings the stable player heading to the start
+      // of the viewport before its asynchronously loaded video expands.
+      // No later media event scrolls or steals the user's focus.
+      $('libraryPreviewTitle').focus({ preventScroll: true })
+      $('libraryPreview').scrollIntoView({ block: 'start', behavior: 'auto' })
+    }
+    session.ticketTimer = setTimeout(() => {
+      libraryFailure(session, '准备预览超时，请重新打开。')
+    }, LIBRARY_TICKET_WAIT)
+    try {
+      const playback = await issuePlayback(item.mediaId, session.controller.signal)
+      clearTimeout(session.ticketTimer)
+      if (!libraryCurrent(session) || session.failed) return
+      mountLibraryMedia(session, playback)
+    } catch (error) {
+      clearTimeout(session.ticketTimer)
+      if (!libraryCurrent(session) || session.failed) return
+      const authentication = error instanceof Error && error.message === 'Headless API requires a valid Bearer token'
+      // Never expose a raw ticket, path, server detail or bearer in the UI.
+      libraryFailure(session, authentication ? '连接认证已失效，请重新连接后再预览。' : '无法准备本地预览。请检查文件是否仍然可用，或重新打开。')
+    }
+  }
+
+  function observeLibraryLifecycle() {
+    const view = $('libraryView')
+    if (!view || library.observer) return
+    library.observer = new MutationObserver(() => {
+      if (library.session && !libraryVisible()) closeLibraryPreview()
+    })
+    for (const node of [view, document.body, document.documentElement]) {
+      library.observer.observe(node, { attributes: true, attributeFilter: ['class', 'hidden', 'inert'] })
+    }
+    $('libraryPreviewClose').addEventListener('click', () => closeLibraryPreview({ returnFocus: true }))
+    $('libraryPreview').addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !document.fullscreenElement) {
+        event.preventDefault()
+        closeLibraryPreview({ returnFocus: true })
+      }
+    })
+    $('libraryPreviewRetry').addEventListener('click', () => {
+      const old = library.session
+      if (old?.failed) void openLibraryPreview({ mediaId: old.mediaId, mediaType: old.mediaType, title: old.title })
+    })
+  }
+
   function observeTranscriptResults() {
     const results = $('transcriptResults')
     if (!results || state.observer) return
@@ -298,15 +527,25 @@
   document.addEventListener('DOMContentLoaded', () => {
     installPlayer()
     observeTranscriptResults()
+    observeLibraryLifecycle()
   })
 
   document.addEventListener('click', (event) => {
     const target = event.target
     if (!(target instanceof Element)) return
 
+    const preview = target.closest('#libraryBody [data-library-preview]')
+    if (preview && !preview.disabled) {
+      const mediaId = publicMediaId(preview.dataset.libraryPreview)
+      const mediaType = preview.dataset.libraryMediaType
+      const title = String(preview.closest('tr')?.querySelector('.title-primary')?.textContent || mediaId)
+      if (mediaId) void openLibraryPreview({ mediaId, mediaType, title })
+      return
+    }
     const timestamp = target.closest('[data-transcript-seek]')
     if (timestamp) {
       event.preventDefault()
+      closeLibraryPreview()
       void openAtTimestamp(timestamp)
       return
     }
@@ -318,8 +557,11 @@
     }
   })
 
+  window.addEventListener('pagehide', () => closeLibraryPreview())
   window.addEventListener('beforeunload', () => {
     state.observer?.disconnect()
+    library.observer?.disconnect()
+    closeLibraryPreview()
     stopPlayer({ keepStatus: true })
   })
 })()
