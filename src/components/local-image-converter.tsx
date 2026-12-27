@@ -1,6 +1,8 @@
 'use client'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent } from 'react'
 import { useAppLocale } from '@/i18n/client'
+import { Files, SlidersHorizontal, ArrowDownToLine, ArrowDown, ChevronRight, Download } from 'lucide-react'
+import { IMAGE_WORKSPACE_COPY } from '@/lib/image-workspace-copy'
 import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
 import { IMAGE_TARGET_COPY } from '@/lib/image-target-copy'
@@ -25,6 +27,7 @@ type ResizeMode = 'long-edge' | 'contain' | 'cover'
 export function LocalImageConverter() {
     const locale = useAppLocale()
     const c = IMAGE_COPY[locale]
+    const w = IMAGE_WORKSPACE_COPY[locale]
     const l = IMAGE_LAYOUT_COPY[locale]
     const t = IMAGE_TARGET_COPY[locale]
     const q = IMAGE_QUEUE_COPY[locale]
@@ -260,41 +263,59 @@ export function LocalImageConverter() {
             if (task.current === controller) { task.current = null;setZipProgress(null) }
         }
     }
-    const cls = 'rounded-md border px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50'
-    return <main ref={surface} id="main-content" className="mx-auto w-full max-w-2xl space-y-5 px-4 py-8" onDragOver={dragOver} onDrop={drop}
+    const cls = 'min-h-11 min-w-11 rounded-md border px-3 py-2 text-[15px] leading-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50'
+    const action = cls + ' inline-flex items-center justify-center gap-2 font-medium transition-colors duration-100 motion-reduce:transition-none'
+    const secondary = action + ' bg-background hover:bg-muted active:bg-accent'
+    const sectionTitle = 'flex min-w-0 items-center gap-2.5 text-lg font-semibold leading-6 tracking-tight'
+    const glyph = 'size-[18px] shrink-0 text-muted-foreground'
+    return <main ref={surface} id="main-content" data-image-workspace className="mx-auto w-full max-w-[78rem] space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8" onDragOver={dragOver} onDrop={drop}
         onDragLeave={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))setDragActive(false)}} onDragEnd={()=>setDragActive(false)}>
-        <h1 className="text-2xl font-semibold">{c.title}</h1>
-        <p className="text-sm text-muted-foreground">{c.intro}</p>
-        <p className="text-xs text-muted-foreground">{c.limits}</p>
-        <p data-image-tiff-scope className="text-xs text-muted-foreground break-words">{tiffCopy.scope}</p>
-        <div className="grid min-w-0 gap-4 rounded-lg border bg-card p-4">
+        <header className="space-y-2 border-b pb-5">
+            <h1 className="text-[1.65rem] font-semibold leading-tight tracking-tight sm:text-3xl">{c.title}</h1>
+            <p className="max-w-prose text-[15px] leading-6 text-muted-foreground">{w.lead}</p>
+        </header>
+        <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)] lg:gap-10">
+        <section data-image-source-pane aria-labelledby="image-source-heading" className="grid min-w-0 content-start gap-4">
+            <h2 id="image-source-heading" className={sectionTitle}><Files aria-hidden="true" className={glyph}/>{w.input}</h2>
             <div data-image-file-drop data-active={dragActive||undefined}
-                className={'min-w-0 space-y-2 rounded-md border-2 border-dashed p-3 '+(dragActive?'border-primary bg-muted':'border-border')}>
+                className={'min-w-0 space-y-2 rounded-lg border border-dashed p-4 transition-colors duration-100 motion-reduce:transition-none '+(dragActive?'border-primary bg-accent':'border-border bg-muted/30')}>
                 <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                    <input ref={inputRef} className={cls + ' block w-full min-w-0'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/tiff" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
+                    <input ref={inputRef} className={cls + ' block w-full min-w-0 bg-background text-sm file:me-3 file:font-medium'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/tiff" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
                 </label>
-                <p id="image-file-drop-hint" className="break-words text-xs text-muted-foreground">{dragActive?q.active:l.dropHint}</p>
+                <p id="image-file-drop-hint" className="break-words text-[13px] leading-5 text-muted-foreground">{dragActive?q.active:l.dropHint}</p>
                 <label className="flex min-h-11 items-center gap-2 text-sm">
                     <input data-image-append-picker type="checkbox" checked={appendPicker} disabled={!ready||busy} onChange={e=>setAppendPicker(e.target.checked)}/>
                     {q.append}
                 </label>
             </div>
-            {queueMessage && <p role={queueMessage === 'orderChanged' ? 'status' : 'alert'} className="text-xs text-muted-foreground">{l[queueMessage]}</p>}
-            {removedName&&<p role="status" className="break-all text-xs text-muted-foreground">{q.removed}: {removedName}</p>}
+            <p className="text-[13px] leading-5 text-muted-foreground">{c.limits}</p>
+            {files.length > 0 && <a data-image-settings-jump href="#image-settings-heading" className={secondary+' justify-self-start lg:hidden'}><ArrowDown aria-hidden="true" className="size-4"/>{w.jump}</a>}
+            {queueMessage && <p role={queueMessage === 'orderChanged' ? 'status' : 'alert'} className="text-[13px] leading-5 text-muted-foreground">{l[queueMessage]}</p>}
+            {removedName&&<p role="status" className="break-all text-[13px] leading-5 text-muted-foreground">{q.removed}: {removedName}</p>}
             {files.length > 0 && <section aria-label={l.queueTitle} className="min-w-0 space-y-1">
-                <p className="text-xs font-medium">{l.queueTitle} · {files.length}/{IMAGE_LIMITS.files}</p>
+                <p className="pb-1 text-sm font-medium">{l.queueTitle} · {files.length}/{IMAGE_LIMITS.files}</p>
                 <ol ref={listRef} data-image-file-queue className="min-w-0 divide-y rounded-md border px-2">
-                    {files.map(({id,file},index)=><li className="min-w-0 space-y-1 py-2 text-xs" key={id} data-image-queue-row data-queue-id={id}>
-                        <div className="flex min-w-0 gap-2"><span className="shrink-0 tabular-nums">{index+1}.</span><span className="min-w-0 break-all" data-image-queue-name>{file.name}</span></div>
+                    {files.map(({id,file},index)=><li className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2 text-[13px] leading-5" key={id} data-image-queue-row data-queue-id={id}>
+                        <div className="flex min-w-0 flex-1 basis-32 gap-2"><span className="shrink-0 tabular-nums">{index+1}.</span><span className="min-w-0 break-all" data-image-queue-name>{file.name}</span></div>
                         <div className="flex flex-wrap gap-1">
-                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" data-action="up" aria-label={l.moveUp+' · '+(index+1)+'. '+file.name} disabled={busy||index===0} onClick={()=>move(id,-1)}>{l.moveUp}</button>
-                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" data-action="down" aria-label={l.moveDown+' · '+(index+1)+'. '+file.name} disabled={busy||index===files.length-1} onClick={()=>move(id,1)}>{l.moveDown}</button>
-                            <button type="button" className="min-h-11 rounded border px-2 focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50" data-action="remove" aria-label={l.remove+' · '+(index+1)+'. '+file.name} disabled={busy} onClick={()=>remove(id)}>{l.remove}</button>
+                            <button type="button" className="min-h-11 min-w-11 rounded px-2 font-medium hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 transition-colors duration-100 motion-reduce:transition-none" data-action="up" aria-label={l.moveUp+' · '+(index+1)+'. '+file.name} disabled={busy||index===0} onClick={()=>move(id,-1)}>{l.moveUp}</button>
+                            <button type="button" className="min-h-11 min-w-11 rounded px-2 font-medium hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 transition-colors duration-100 motion-reduce:transition-none" data-action="down" aria-label={l.moveDown+' · '+(index+1)+'. '+file.name} disabled={busy||index===files.length-1} onClick={()=>move(id,1)}>{l.moveDown}</button>
+                            <button type="button" className="min-h-11 min-w-11 rounded px-2 font-medium hover:bg-muted active:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 transition-colors duration-100 motion-reduce:transition-none" data-action="remove" aria-label={l.remove+' · '+(index+1)+'. '+file.name} disabled={busy} onClick={()=>remove(id)}>{l.remove}</button>
                         </div>
                     </li>)}
                 </ol>
             </section>}
-            <label className="grid gap-1 text-sm font-medium">{c.format}
+            <details data-image-specs className="border-y text-[13px] leading-5 text-muted-foreground">
+                <summary className="group flex min-h-11 cursor-pointer list-none items-center gap-2 py-2 font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                    <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90"/>{w.specs}
+                </summary>
+                <div className="space-y-2 pb-3"><p>{c.intro}</p><p data-image-tiff-scope>{tiffCopy.scope}</p></div>
+            </details>
+        </section>
+        <div className="grid min-w-0 content-start gap-5">
+        <section data-image-settings-pane aria-labelledby="image-settings-heading" className="grid min-w-0 gap-4 rounded-lg border bg-card p-4 sm:p-5">
+            <h2 id="image-settings-heading" tabIndex={-1} className={sectionTitle+' scroll-mt-20 focus-visible:outline-2 focus-visible:outline-ring'}><SlidersHorizontal aria-hidden="true" className={glyph}/>{w.options}</h2>
+            <label className="grid min-w-0 gap-1.5 text-sm font-medium">{c.format}
                 <select className={cls+' bg-background'} value={format} disabled={!ready || busy} onChange={e=>{clearOutputs();setFormat(e.target.value as ImageFormat)}}>{FORMATS.map(f=><option key={f} value={f}>{f.slice(6).toUpperCase()}</option>)}</select>
             </label>
             {format==='image/bmp'&&<fieldset className="grid min-w-0 gap-2">
@@ -319,7 +340,7 @@ export function LocalImageConverter() {
             </fieldset>}
             <fieldset className="grid min-w-0 gap-2">
                 <legend className="mb-1 text-sm font-medium">{l.resizeMode}</legend>
-                {(['long-edge','contain','cover'] as const).map(mode=><label key={mode} className="flex min-h-9 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
+                {(['long-edge','contain','cover'] as const).map(mode=><label key={mode} className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border px-2 text-sm">
                     <input type="radio" name="image-resize-mode" value={mode} checked={resizeMode===mode} disabled={!ready||busy}
                         onChange={()=>{clearOutputs();setResizeMode(mode)}}/>
                     <span className="min-w-0 break-words">{mode==='long-edge'?l.longEdgeMode:mode==='contain'?l.containMode:l.coverMode}</span>
@@ -331,7 +352,7 @@ export function LocalImageConverter() {
                     placeholder={c.original} value={maximum} disabled={!ready || busy}
                     aria-invalid={maximumSide === undefined} aria-describedby={maximumSide === undefined ? 'image-size-error image-size-hint' : 'image-size-hint'}
                     onChange={e=>{clearOutputs();setMaximum(e.target.value)}}/>
-                <p id="image-size-hint" className="text-xs text-muted-foreground">{c.sizeHint}</p>
+                <p id="image-size-hint" className="text-[13px] leading-5 text-muted-foreground">{c.sizeHint}</p>
                 {maximumSide === undefined && <p id="image-size-error" role="alert" className="text-sm text-destructive">{c.sizeError}</p>}
             </div>:<div className="grid min-w-0 gap-2">
                 <div className="grid min-w-0 grid-cols-2 gap-2">
@@ -347,8 +368,8 @@ export function LocalImageConverter() {
                     </label>
                 </div>
                 <p id="image-exact-limit" className={'text-xs '+(exactSize?'text-muted-foreground':'text-destructive')} role={!exactSize?'alert':undefined}>{l.exactLimit}</p>
-                <p id="image-exact-hint" className="text-xs text-muted-foreground">{resizeMode==='contain'?l.containHint:l.coverHint}</p>
-                <label className="flex min-h-9 min-w-0 items-center gap-2 text-sm">
+                <p id="image-exact-hint" className="text-[13px] leading-5 text-muted-foreground">{resizeMode==='contain'?l.containHint:l.coverHint}</p>
+                <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
                     <input id="image-allow-upscale" type="checkbox" checked={allowUpscale} disabled={!ready||busy}
                         onChange={e=>{clearOutputs();setAllowUpscale(e.target.checked)}}/>
                     <span className="break-words">{l.allowUpscale}</span>
@@ -381,7 +402,7 @@ export function LocalImageConverter() {
                     </div>
                     {!validBackground&&<p id="image-background-error" role="alert" className="text-xs text-destructive">{b.invalid}</p>}
                 </div>}
-                <p id="image-background-hint" className="text-xs text-muted-foreground">{b.hint}</p>
+                <p id="image-background-hint" className="text-[13px] leading-5 text-muted-foreground">{b.hint}</p>
             </fieldset>
             {!lossy ? <p className="text-sm text-muted-foreground">{format === 'image/png' ? c.lossless : format==='image/tiff'?tiffCopy.note:bmpBits===32?bmpCopy.note:c.bmpNote}</p> : <div className="grid min-w-0 gap-2">
                 <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-size-target">{t.size}
@@ -389,13 +410,13 @@ export function LocalImageConverter() {
                         disabled={!ready||busy} aria-invalid={targetBytes===undefined} aria-describedby={targetBytes===undefined?'image-target-hint image-target-error':'image-target-hint'}
                         onChange={e=>{clearOutputs();setSizeTarget(e.target.value)}}/>
                 </label>
-                <p id="image-target-hint" className="text-xs text-muted-foreground">{t.hint}</p>
+                <p id="image-target-hint" className="text-[13px] leading-5 text-muted-foreground">{t.hint}</p>
                 {targetBytes===undefined&&<p id="image-target-error" role="alert" className="text-xs text-destructive">{t.sizeError}</p>}
                 <label className="flex flex-wrap justify-between gap-2 text-sm font-medium" htmlFor="image-quality">{targetActive?t.maximumQuality:c.quality}<span aria-hidden="true">{quality}%</span></label>
-                <input id="image-quality" type="range" className="w-full min-w-0 accent-primary" min={1} max={100} step={1}
+                <input id="image-quality" type="range" className="min-h-11 w-full min-w-0 accent-primary" min={1} max={100} step={1}
                     disabled={!ready || busy} value={quality} aria-valuetext={quality+'%'} aria-describedby="image-quality-hint"
                     onChange={e=>{clearOutputs();setQuality(Number(e.target.value))}}/>
-                <p id="image-quality-hint" className="text-xs text-muted-foreground">{c.qualityHint}</p>
+                <p id="image-quality-hint" className="text-[13px] leading-5 text-muted-foreground">{c.qualityHint}</p>
                 {targetActive&&<>
                     <label className="grid min-w-0 gap-1 text-sm font-medium" htmlFor="image-minimum-quality">{t.minimumQuality}
                         <input id="image-minimum-quality" className={cls+' w-full min-w-0 bg-background'} type="text" inputMode="numeric" value={minimumQualityInput}
@@ -403,12 +424,14 @@ export function LocalImageConverter() {
                             onChange={e=>{clearOutputs();setMinimumQualityInput(e.target.value)}}/>
                     </label>
                     {!validTargetQuality&&<p id="image-target-quality-error" role="alert" className="text-xs text-destructive">{t.qualityError}</p>}
-                    <p id="image-target-bounds" className="text-xs text-muted-foreground">{t.boundsHint}</p>
+                    <p id="image-target-bounds" className="text-[13px] leading-5 text-muted-foreground">{t.boundsHint}</p>
                 </>}
             </div>}
-            <button type="button" className={cls+' bg-primary text-primary-foreground'} disabled={!ready || busy || !files.length || !validSize || !validTarget || !validBackground} onClick={()=>void start()}>{c.start}</button>
-            {busy && <button type="button" className={cls} onClick={()=>task.current?.abort()}>{c.stop}</button>}
-        </div>
+            <button type="button" data-image-start className={action+' w-full bg-primary text-primary-foreground enabled:hover:bg-primary/90 enabled:active:bg-primary/80'} disabled={!ready || busy || !files.length || !validSize || !validTarget || !validBackground} onClick={()=>void start()}>{c.start}</button>
+            {busy && <button data-image-stop type="button" className={secondary} onClick={()=>task.current?.abort()}>{c.stop}</button>}
+        </section>
+        <section data-image-results-pane aria-label={w.output} className="min-w-0 space-y-3 empty:hidden">
+        {(status || rows.length > 0) && <h2 className={sectionTitle}><ArrowDownToLine aria-hidden="true" className={glyph}/>{w.output}</h2>}
         <p role="status" aria-live="polite" className="text-sm">{zipProgress!==null?q.packing:(status==='zipStopped'?c.cancelled:status&&c[status])} {files.length > 0 && status && (status==='working'||status==='ready'||status==='cancelled'||status==='zipStopped') && rows.length + ' / ' + files.length}{rows.length > 0 && ' · '+c.ok+': '+rows.filter(r=>r.url).length+' · '+c.failed+': '+rows.filter(r=>r.error).length}</p>
         {zipProgress!==null&&<div className="flex items-center gap-2 text-sm">
             <progress data-image-zip-progress aria-label={q.packing} className="min-w-0 flex-1 accent-primary" max={100} value={zipProgress}/>
@@ -419,15 +442,18 @@ export function LocalImageConverter() {
             <span className="min-w-0 break-all">{r.source}{r.error ?
                 ' · '+(r.error==='coverTooSmall'?l.coverTooSmall:r.error==='targetUnmet'?t.targetUnmet:c[r.error])+(r.detail?' · '+r.detail:'')
                 : ' → '+r.name+' · '+r.detail}</span>
-            {r.url && <a className={'font-medium underline'+(savePaused?' cursor-not-allowed opacity-50':'')}
+            {r.url && <a className={secondary+(savePaused?' cursor-not-allowed opacity-50':'')}
                 href={r.url} download={r.name} onClick={saveClick} aria-disabled={savePaused}
-                aria-describedby="image-download-hint">{c.save}</a>}
+                aria-describedby="image-download-hint"><Download aria-hidden="true" className="size-4"/>{c.save}</a>}
         </li>)}</ul>}
-        {zip && <a className={cls+' inline-block'+(savePaused?' cursor-not-allowed opacity-50':'')} href={zip}
+        {zip && <a className={secondary+(savePaused?' cursor-not-allowed opacity-50':'')} href={zip}
             download="galaxy-images.zip" onClick={saveClick} aria-disabled={savePaused}
             aria-describedby="image-download-hint">{c.zip}</a>}
-        {rows.some(r=>r.url) && <p id="image-download-hint" className="text-xs text-muted-foreground">
+        {rows.some(r=>r.url) && <p id="image-download-hint" className="text-[13px] leading-5 text-muted-foreground">
             {c.saveHint} <span aria-live="polite">{savePaused ? c.saveWait : ''}</span>
         </p>}
+        </section>
+        </div>
+        </div>
     </main>
 }
