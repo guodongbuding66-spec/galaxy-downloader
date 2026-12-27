@@ -17,6 +17,7 @@ from yt_dlp.utils import DownloadCancelled
 
 from bridge import LocalBridge, bridge_is_running, post_job_to_running_engine
 from job_scheduler import media_worker_running, media_worker_slot_busy
+from desktop_task_identity import begin_task_ui_run, invalidate_task_ui_run, mark_task_ui_metrics_ready
 from external_ytdlp import (
     ExternalYtDlpError,
     build_external_command,
@@ -801,17 +802,22 @@ class EngineWindow(tk.Tk):
     def start_job(self) -> None:
         if not self.job or media_worker_running(self):
             return
+        # Presentation-only identity, established before the active row can
+        # appear. The worker admission, flags and persistence are unchanged.
+        ui_run = begin_task_ui_run(self, self.job)
         self._galaxy_worker_in_flight = True
         self.running = True
         try:
             self.cancel_event.clear()
             self._reset_job_ui()
+            mark_task_ui_metrics_ready(self, ui_run)
             self.cancel_button.state(["!disabled"])
             self._update_bridge(busy=True, state="starting")
             self.set_status("Starting", self.job.source_url)
             threading.Thread(target=self._run_owned_job, daemon=True).start()
         except Exception:
             # No worker was started if setup or Thread.start failed.
+            invalidate_task_ui_run(self, ui_run)
             self.running = False
             self._galaxy_worker_in_flight = False
             self._update_bridge(busy=False, state="failed")

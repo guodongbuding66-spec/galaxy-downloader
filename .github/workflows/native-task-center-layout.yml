@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'local-engine/task_center.py'
+      - 'local-engine/desktop_task_identity.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/job_queue.py'
       - 'local-engine/local_task_provider.py'
       - 'local-engine/aria2_task_provider.py'
       - 'scripts/test-native-task-center-state.py'
@@ -15,6 +18,8 @@ on:
       - 'scripts/test-native-task-center-layout.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
+      - 'scripts/test-native-task-center-lifecycle.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-task-center-visual.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
@@ -23,6 +28,9 @@ on:
     branches: [main]
     paths:
       - 'local-engine/task_center.py'
+      - 'local-engine/desktop_task_identity.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/job_queue.py'
       - 'local-engine/local_task_provider.py'
       - 'local-engine/aria2_task_provider.py'
       - 'scripts/test-native-task-center-state.py'
@@ -34,6 +42,8 @@ on:
       - 'scripts/test-native-task-center-layout.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
+      - 'scripts/test-native-task-center-lifecycle.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-task-center-visual.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
@@ -149,6 +159,21 @@ jobs:
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-visible-selection.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --history-rows 300 --screens "${{ runner.temp }}/task-center/visible-selection"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-visible-selection.py --appearance light --geometry 1120x720 --tk-scale 1.333 --history-rows 300 --screens "${{ runner.temp }}/task-center/visible-selection"
+          fi
+      - name: Actual waiting-to-current task continuity and current transfer metrics
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18229'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-lifecycle.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/lifecycle"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-lifecycle.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/lifecycle"
           fi
       - name: Upload original screenshots and layout reports
         if: always()

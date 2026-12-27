@@ -16,6 +16,7 @@ from bridge_submission_policy import (
     StructuredLocalBridge,
 )
 from job_scheduler import JobScheduler, media_worker_running, media_worker_slot_busy
+from desktop_task_identity import begin_task_ui_dispatch, end_task_ui_dispatch
 
 MAX_QUEUED_MEDIA_JOBS = 25
 MAX_QUEUE_LABEL_CHARS = 120
@@ -287,6 +288,9 @@ def install_job_queue_policy(engine_module):
             if queued is None:
                 return
             self.job = queued.job
+            # Display-only evidence of the actual dequeued job. It exists
+            # solely during this already-reserved synchronous start window.
+            ui_dispatch = begin_task_ui_dispatch(self, queued.job, queued.job_id)
             try:
                 self.start_job()
             except Exception:
@@ -304,6 +308,7 @@ def install_job_queue_policy(engine_module):
                     except Exception:
                         pass
             finally:
+                end_task_ui_dispatch(self, ui_dispatch)
                 self._galaxy_dispatch_reserved = False
 
         def _run_job(self) -> None:

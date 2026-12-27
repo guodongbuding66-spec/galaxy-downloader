@@ -45,16 +45,11 @@ def _open_path(path: Path, *, select_file: bool = False) -> subprocess.Popen | N
     return subprocess.Popen(["xdg-open", str(target)])
 
 
-def _current_file(window) -> Path | None:
-    if getattr(window, "running", False):
+def _file_for_receipt(snapshot: dict[str, Any], value: object) -> Path | None:
+    if snapshot.get("state") != "completed" and not (
+        snapshot.get("state") == "failed" and snapshot.get("outputOutcome") == "partial"
+    ):
         return None
-    with window._state_lock:
-        snapshot = window._bridge_snapshot
-        if snapshot.get("state") != "completed" and not (
-            snapshot.get("state") == "failed" and snapshot.get("outputOutcome") == "partial"
-        ):
-            return None
-    value = getattr(window, "last_path", None)
     if not value:
         return None
     try:
@@ -64,10 +59,37 @@ def _current_file(window) -> Path | None:
         return None
 
 
-def _sync_open_file_state(window) -> None:
+def _current_file(window) -> Path | None:
+    if getattr(window, "running", False):
+        return None
+    # Actual open actions always recheck the current file and receipt.
+    with window._state_lock:
+        snapshot = dict(window._bridge_snapshot)
+    return _file_for_receipt(snapshot, getattr(window, "last_path", None))
+
+
+def _sync_open_file_state(window, *, force: bool = True) -> None:
     button = getattr(window, "_open_file_button", None)
     if button is not None:
-        button.state(["!disabled" if _current_file(window) is not None else "disabled"])
+        # Both the queue and transfer ticks use this single native paint and
+        # cache. Eligibility and emphasis describe one captured receipt.
+        # The queue tick still checks the file on disk even if nothing in the
+        # receipt changed; the transfer tick checks only changed inputs.
+        with window._state_lock:
+            snapshot = dict(window._bridge_snapshot)
+        actions = getattr(window, "_galaxy_current_actions", None)
+        count = snapshot.get("verifiedOutputCount")
+        running = bool(getattr(window, "running", False))
+        value = getattr(window, "last_path", None)
+        key = (snapshot.get("state"), snapshot.get("outputOutcome"), type(count), count,
+               running, str(value or ""), actions is not None)
+        if not force and key == getattr(window, "_galaxy_open_file_presentation_key", None):
+            return
+        enabled = not running and _file_for_receipt(snapshot, value) is not None
+        button.state(["!disabled" if enabled else "disabled"])
+        if actions is not None:
+            actions.update(snapshot)
+        window._galaxy_open_file_presentation_key = key
 
 
 def _open_current_file(window, engine_module) -> None:
@@ -282,46 +304,178 @@ def _job_lines(window) -> list[tuple[str, str]]:
     return run_job_lines_hooks(window, lines)
 
 
-def _show_job_details(window, engine_module) -> None:
+def _show_job_details(window, engine_module, *, opener=None) -> None:
+    from desktop_design_tokens import LAYOUT, font
+    from desktop_dpi import _work_area
+    from desktop_native_v17 import _scroll_surface
+    from tkinter import font as tkfont
+
+    # This remains a read-only snapshot of the exact existing job lines.
+    # The footer is not allocated after an unbounded frame of parameter rows.
+    lines = _job_lines(window)
+    explicit_opener = opener is not None
+    if opener is None:
+        opener = getattr(window, "_job_detail_button", None)
     dialog = tk.Toplevel(window)
     dialog.title("任务详情 · Galaxy Local Engine")
-    dialog.geometry("650x520")
-    dialog.minsize(560, 430)
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
+    left, top, area_w, area_h, chrome_w, chrome_h = _work_area(window)
+    available_w = max(1, area_w-chrome_w-24)
+    available_h = max(1, area_h-chrome_h-48)
+    ratio = max(1.0, float(dialog.tk.call("tk", "scaling")) / (96.0/72.0))
+    width = min(round(720*ratio), available_w)
+    height = min(round(620*ratio), available_h)
+    dialog.minsize(min(500,width), min(350,height))
+    x = left + max(0,(area_w-width-chrome_w)//2)
+    y = top + max(0,(area_h-height-chrome_h)//2)
+    dialog.geometry(f"{width}x{height}{x:+d}{y:+d}")
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
+    shell = tk.Frame(dialog, bg=ui.BG, padx=LAYOUT["content"], pady=LAYOUT["content"])
     shell.pack(fill="both", expand=True)
-    ui._label(shell, "当前任务详情", size=15, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(shell, "展示最终交给本机下载器的关键参数。", size=8, color=ui.MUTED, bg=ui.BG).pack(anchor="w", pady=(3, 12))
+    shell.grid_columnconfigure(0, weight=1)
+    shell.grid_rowconfigure(1, weight=1)
+    header = tk.Frame(shell, bg=ui.BG)
+    header.grid(row=0, column=0, sticky="ew", pady=(0, LAYOUT["inline"]))
+    tk.Label(header, text="当前任务详情", font=font("title_sm", bold=True),
+             bg=ui.BG, fg=ui.TEXT, anchor="w").pack(anchor="w")
+    subtitle = tk.Label(header, text="展示最终交给本机下载器的关键参数。",
+                        font=font("body_sm"), fg=ui.MUTED, bg=ui.BG,
+                        justify="left", anchor="w")
+    subtitle.pack(fill="x", pady=(LAYOUT["micro"],0))
+    header.bind("<Configure>", lambda event: subtitle.configure(wraplength=max(1,event.width-2)), add="+")
 
-    card = tk.Frame(shell, bg=ui.PANEL, padx=14, pady=10, highlightthickness=1, highlightbackground=ui.BORDER)
-    card.pack(fill="both", expand=True)
-    lines = _job_lines(window)
+    outer, card = _scroll_surface(shell, bg=ui.PANEL, padding=LAYOUT["inline"])
+    outer.configure(highlightthickness=2, highlightbackground=ui.BORDER_SOFT)
+    outer.grid(row=1, column=0, sticky="nsew")
+    canvas = next(child for child in outer.winfo_children() if isinstance(child, tk.Canvas))
+    # Existing native surface already handles wheel, Page Up and Page Down.
+    # A visible focus border and Home/End make reading keyboard-discoverable.
+    canvas.bind("<FocusIn>", lambda _event: outer.configure(highlightbackground=ui.FOCUS), add="+")
+    canvas.bind("<FocusOut>", lambda _event: outer.configure(highlightbackground=ui.BORDER_SOFT), add="+")
+    canvas.bind("<Home>", lambda _event: (canvas.yview_moveto(0.0), "break")[1], add="+")
+    canvas.bind("<End>", lambda _event: (canvas.yview_moveto(1.0), "break")[1], add="+")
+    key_font = tkfont.Font(master=dialog, font=font("body", bold=True))
+    value_font = tkfont.Font(master=dialog, font=font("body"))
+    label_max = max((key_font.measure(str(name)) for name, _value in lines),default=1)
+    rows = []
     for index, (name, value) in enumerate(lines):
-        row = tk.Frame(card, bg=ui.PANEL, pady=5)
+        row = tk.Frame(card, bg=ui.PANEL, pady=LAYOUT["micro"])
         row.pack(fill="x")
-        ui._label(row, name, size=8, weight="bold", color=ui.SUBTLE).pack(side="left", anchor="n")
-        ui._label(
-            row,
-            value or "—",
-            size=8,
-            color=ui.TEXT,
-            wraplength=460,
-            justify="right",
-        ).pack(side="right", anchor="n")
+        key = tk.Label(row, text=name, font=font("body", bold=True),
+                       bg=ui.PANEL, fg=ui.MUTED, justify="left", anchor="nw")
+        text = tk.Label(row, text=value or "—", font=font("body"),
+                        bg=ui.PANEL, fg=ui.TEXT, justify="left", anchor="nw")
+        rows.append((row,key,text,str(value or "—")))
         if index < len(lines) - 1:
             ui._divider(card).pack(fill="x")
+    last_width = None
+
+    def fit_rows(event=None):
+        nonlocal last_width
+        width = (event.width if event is not None else card.winfo_width()) - 2*LAYOUT["inline"]
+        if width <= 1 or width == last_width:
+            return
+        last_width = width
+        gap = LAYOUT["content"]
+        label_width = min(label_max+8, max(1, round(width*.38)))
+        value_width = max(1,width-label_width-gap)
+        for row,key,text,raw in rows:
+            # Keep ordinary parameters aligned; long values get the full
+            # available line rather than an arbitrarily squeezed right column.
+            stacked = (width < label_max+8+gap+value_font.measure("https://")+12
+                       or "\n" in raw or value_font.measure(raw)>2*value_width)
+            row.grid_columnconfigure(0, weight=1 if stacked else 0, minsize=0 if stacked else label_width)
+            row.grid_columnconfigure(1, weight=0 if stacked else 1, minsize=0)
+            key.configure(wraplength=max(1,(width if stacked else label_width)-4))
+            text.configure(wraplength=max(1,(width if stacked else value_width)-4))
+            if stacked:
+                key.grid(row=0,column=0,columnspan=2,sticky="nw",padx=0,pady=0)
+                text.grid(row=1,column=0,columnspan=2,sticky="ew",padx=0,pady=(LAYOUT["micro"],0))
+            else:
+                key.grid(row=0,column=0,columnspan=1,sticky="nw",padx=0,pady=0)
+                text.grid(row=0,column=1,columnspan=1,sticky="ew",padx=(gap,0),pady=0)
+
+    card.bind("<Configure>", fit_rows, add="+")
+    footer = tk.Frame(shell, bg=ui.BG)
+    footer.grid(row=2, column=0, sticky="ew", pady=(LAYOUT["inline"],0))
+    footer.grid_columnconfigure(0,weight=1)
+    message = tk.StringVar(value=f"{len(lines)} 项参数")
+    feedback = tk.Label(footer,textvariable=message,font=font("body_sm"),
+                        bg=ui.BG,fg=ui.MUTED,justify="left",anchor="w")
+    feedback.grid(row=0,column=0,sticky="ew",padx=(0,LAYOUT["inline"]))
 
     def copy_details() -> None:
         text = "\n".join(f"{name}: {value}" for name, value in lines)
-        dialog.clipboard_clear()
-        dialog.clipboard_append(text)
-        dialog.update_idletasks()
+        try:
+            dialog.clipboard_clear()
+            dialog.clipboard_append(text)
+            dialog.update_idletasks()
+        except tk.TclError:
+            message.set("复制失败，请重试")
+        else:
+            message.set(f"已复制 {len(lines)} 项参数")
 
-    footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(12, 0))
-    ui.ActionButton(footer, text="复制任务信息", command=copy_details, kind="secondary", compact=True).pack(side="right")
+    def focusable(target):
+        try:
+            if target is None or not target.winfo_exists() or not target.winfo_viewable():
+                return False
+            if "state" in target.keys() and str(target.cget("state")) == "disabled":
+                return False
+            # A scrolled-out button can remain mapped; do not send focus
+            # to an action clipped outside its own top-level or viewport.
+            x, y = target.winfo_rootx(), target.winfo_rooty()
+            r, b = x + target.winfo_width(), y + target.winfo_height()
+            owner = target.winfo_toplevel()
+            left, top, area_w, area_h, _, _ = _work_area(owner)
+            if not (left <= x < r <= left + area_w and top <= y < b <= top + area_h):
+                return False
+            parent = target.master
+            while parent is not None:
+                px, py = parent.winfo_rootx(), parent.winfo_rooty()
+                if not (px <= x < r <= px + parent.winfo_width()
+                        and py <= y < b <= py + parent.winfo_height()):
+                    return False
+                if parent is owner:
+                    break
+                parent = parent.master
+            return True
+        except (KeyError, tk.TclError):
+            return False
+
+    def close(_event=None):
+        try:
+            focused = dialog.focus_displayof()
+            owned = focused is not None and focused.winfo_toplevel() is dialog
+        except (KeyError, tk.TclError):
+            owned = False
+        dialog.destroy()
+        if owned and window.winfo_exists():
+            if focusable(opener):
+                opener.focus_force()
+            elif not explicit_opener:
+                # Retain the main workbench's compact-navigation fallback.
+                # A caller from another window must never use that fallback
+                # when its own action is no longer available.
+                target = getattr(window,"_compact_workbench_switch",None)
+                if focusable(target):
+                    target.focus_force()
+        return "break"
+
+    copy_button = ui.ActionButton(footer,text="复制任务信息",command=copy_details,kind="primary",compact=True)
+    copy_button.grid(row=0,column=1,sticky="e",padx=(0,LAYOUT["inline"]))
+    close_button = ui.ActionButton(footer,text="关闭",command=close,kind="secondary",compact=True)
+    close_button.grid(row=0,column=2,sticky="e")
+    footer.bind("<Configure>",lambda event: feedback.configure(
+        wraplength=max(1,event.width-copy_button.winfo_reqwidth()-close_button.winfo_reqwidth()-3*LAYOUT["inline"])),add="+")
+    dialog.protocol("WM_DELETE_WINDOW",close)
+    dialog.bind("<Escape>",close)
+    # An explicit Open Details command owns this activation. Keep focus on
+    # its scroll region, even with a modeless parent on a wide workstation.
+    dialog.update_idletasks()
+    fit_rows()
+    dialog.lift()
+    canvas.focus_force()
 
 
 def _toggle_queue_pause(window) -> None:

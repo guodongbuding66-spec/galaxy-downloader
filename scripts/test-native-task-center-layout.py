@@ -144,7 +144,11 @@ def main():
         app.discard_resume_job = lambda job_id: (action_calls.append(["discard", job_id]) or True)
         task_center._standard_retry = lambda window, engine, item, parent: action_calls.append(["retry", item["id"]])
         task_center._smart_retry = lambda window, engine, item, parent: action_calls.append(["smart", item["id"]])
-        task_center.extras._show_job_details = lambda *a: action_calls.append(["details"])
+        def show_details_stub(window, _engine, *, opener):
+            assert window is app and opener.winfo_viewable() and opener.cget("text") == "任务详情"
+            assert opener is buttons()["任务详情"] and opener.winfo_toplevel() is app._task_center_window
+            action_calls.append(["details"])
+        task_center.extras._show_job_details = show_details_stub
         task_center.extras._open_path = lambda path, select_file=False: action_calls.append(["open-path", path.name, select_file])
         approved = False
         task_center.messagebox.askyesno = lambda *a, **k: approved

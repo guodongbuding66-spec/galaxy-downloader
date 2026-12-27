@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+from collections import Counter
 import re
 import threading
 import time
@@ -16,6 +17,7 @@ import desktop_manager as manager
 import desktop_ui as ui
 from desktop_hooks import register_after_build_ui_hook, register_desktop_presenter, register_history_button_hook
 from failure_policy import smart_retry_payload
+from desktop_task_identity import task_ui_metrics_ready, task_ui_run
 from job_history import _redacted_source_url, load_history
 from local_task_provider import perform_local_task_action
 
@@ -126,11 +128,21 @@ def _active_row(window) -> dict[str, Any] | None:
     except Exception:
         pass
     when = f"{max(0.0, min(progress, 100.0)):.1f}%"
+    transfer_metrics = ("—", "—", "—")
+    ui_run = task_ui_run(window, job)
     lock = getattr(window, "_state_lock", None)
     if lock is not None:
         with lock:
             snapshot = dict(getattr(window, "_bridge_snapshot", {}))
         state = snapshot.get("state")
+        if (state == "downloading" and bool(snapshot.get("busy")) and ui_run is not None
+                and task_ui_metrics_ready(window, ui_run)
+                and task_ui_run(window, job) is ui_run):
+            def metric(key: str) -> str:
+                raw = snapshot.get(key)
+                value = str(raw).strip() if raw is not None else ""
+                return value if value.casefold() not in {"", "—", "-", "n/a", "na", "unknown", "none"} else "—"
+            transfer_metrics = tuple(metric(key) for key in ("speed", "eta", "downloaded"))
         if state == "processing":
             when = "处理中"
         elif state in {"pausing", "cancelling"}:
@@ -149,6 +161,9 @@ def _active_row(window) -> dict[str, Any] | None:
         "when": when,
         "label": label,
         "detail": detail,
+        "transferMetrics": transfer_metrics,
+        "uiRunToken": ui_run.token if ui_run is not None else None,
+        "uiQueuedJobId": ui_run.queued_job_id if ui_run is not None else None,
         "advice": "当前任务正在运行。任务中心只查看状态；队列操作不会改变这一项。",
         "job": job,
     }
@@ -315,7 +330,8 @@ def _row_identity(row: dict[str, Any]) -> tuple[str, ...]:
         # The single active slot may be replaced by another job between ticks.
         # The previous row holds its object alive, so its identity cannot be
         # recycled while comparing the old and new selection.
-        return (kind, key, str(id(row.get("job"))))
+        run_token = row.get("uiRunToken")
+        return (kind, key, str(id(row.get("job"))), str(id(run_token)) if run_token is not None else "")
     if kind == "provider":
         return (kind, key, str(row.get("providerName") or ""), str(row.get("providerTaskId") or ""))
     if kind in {"queued", "resume"}:
@@ -323,6 +339,32 @@ def _row_identity(row: dict[str, Any]) -> tuple[str, ...]:
     if kind == "history":
         return (kind, key, str((row.get("item") or {}).get("id") or ""))
     return (kind, key)
+
+
+def _waiting_to_current_identity(previous: dict[str, Any], old_rows: list[dict[str, Any]],
+                                current_rows: list[dict[str, Any]]) -> tuple[str, ...] | None:
+    if previous.get("kind") != "queued":
+        return None
+    job_id = str(previous.get("jobId") or "")
+    job = getattr(previous.get("queued"), "job", None)
+    if not job_id or job is None:
+        return None
+    # The active run must carry the exact ID of the dequeued QueuedMediaJob,
+    # captured during its synchronous dispatch. Object identity by itself
+    # cannot prove that a removed job was not started directly afterwards.
+    old_waiting = [row for row in old_rows if row.get("kind") == "queued"]
+    if sum(str(row.get("jobId") or "") == job_id for row in old_waiting) != 1:
+        return None
+    if sum(getattr(row.get("queued"), "job", None) is job for row in old_waiting) != 1:
+        return None
+    for row in current_rows:
+        if row.get("kind") == "queued" and (str(row.get("jobId") or "") == job_id or getattr(row.get("queued"), "job", None) is job):
+            return None
+    matches = [row for row in current_rows if row.get("kind") == "active" and row.get("job") is job
+               and row.get("uiRunToken") is not None and row.get("uiQueuedJobId") == job_id]
+    if len(matches) != 1:
+        return None
+    return _row_identity(matches[0])
 
 
 def _tree_values(row: dict[str, Any], *, short_time: bool = False) -> tuple[str, ...]:
@@ -721,6 +763,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     row_by_iid: dict[str, dict[str, Any]] = {}
     last_signature: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
     last_total_count = -1
+    last_filter_scope: tuple[str, str] | None = None
 
     footer = tk.Frame(shell, bg=ui.BG)
     # Tk pack allocates this fixed operation area before the flexible table.
@@ -962,7 +1005,11 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         title_text = str(one.get("labelDetail") or one.get("label") or "—")
         state_label = STATE_LABELS.get(str(one.get("state")), str(one.get("state")))
         metadata = [str(one.get("videoQuality") or "—"), str(one.get("whenDetail") or one.get("when") or "—"), source]
-        detail_var.set(f"{state_label} · {title_text}\n" + " · ".join(metadata) + (f"\n{detail}" if detail else ""))
+        metrics_line = ""
+        if one.get("kind") == "active":
+            speed, eta, downloaded = one.get("transferMetrics") or ("—", "—", "—")
+            metrics_line = f"\n速度 {speed} · 剩余时间 {eta} · 当前文件已下载 {downloaded}"
+        detail_var.set(f"{state_label} · {title_text}\n" + " · ".join(metadata) + metrics_line + (f"\n{detail}" if detail else ""))
         advice = str(one.get("advice") or "").strip()
         failure = str(one.get("failureLabel") or "").strip()
         if one.get("kind") == "resume":
@@ -971,7 +1018,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         render_details()
 
     def refresh(force: bool = False) -> None:
-        nonlocal last_signature, last_total_count, empty_table_hint
+        nonlocal last_signature, last_total_count, last_filter_scope, empty_table_hint
         rows = _task_rows(window, engine_module)
         summary_var.set(_summary_text(rows))
         if pause_button is not None:
@@ -979,6 +1026,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
         query = query_var.get().strip().lower()
         filter_key = active_filter_id
+        filter_scope = (filter_key, query)
         visible = [row for row in rows if _matches_filter(row, filter_key, query)]
         # A zero-result view must communicate the empty state in the results
         # area itself. It has no focus target and never covers a real row.
@@ -1015,6 +1063,23 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             previous_focus_iid = tree.focus()
             previous_focus = row_by_iid.get(previous_focus_iid)
             focused_key = _row_identity(previous_focus) if previous_focus is not None else None
+            # Only a uniquely identified task may be restored after rebuilding
+            # numeric rows. Never expand a selection through a duplicate ID.
+            old_counts, new_counts = Counter(previous_keys), Counter(current_keys)
+            selected_keys = {key for key in selected_keys if old_counts[key] == 1 and new_counts[key] == 1}
+            if focused_key is not None and (old_counts[focused_key] != 1 or new_counts[focused_key] != 1):
+                focused_key = None
+            # Follow only an intentionally selected, focused single task in the
+            # unchanged unfiltered view. A filter/search, multi-selection or
+            # a missing/ambiguous linkage must not secretly select another row.
+            if (previous_focus is not None and previous_selection == (previous_focus_iid,)
+                    and filter_scope == ("", "") and last_filter_scope == filter_scope
+                    and _row_identity(previous_focus) not in current_keys):
+                old_rows = list(row_by_iid.values())
+                successor = _waiting_to_current_identity(previous_focus, old_rows, visible)
+                if successor is not None and new_counts[successor] == 1:
+                    selected_keys = {successor}
+                    focused_key = successor
             # Preserve an already visible selected cursor, not just its ID.
             # An intentionally offscreen selection or a different selected
             # row must never become an automatic viewport anchor.
@@ -1041,6 +1106,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
         last_total_count = len(rows)
+        last_filter_scope = filter_scope
         update_actions()
         if changed or force:
             try:
@@ -1202,7 +1268,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             return
         rows = selected_rows()
         if len(rows) == 1 and rows[0].get("kind") == "active":
-            extras._show_job_details(window, engine_module)
+            extras._show_job_details(window, engine_module, opener=details_button)
 
     def copy_source() -> None:
         rows = selected_rows()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -90,6 +91,50 @@ def assert_runtime_token_mapping() -> None:
     assert "_RUNTIME_ALIASES" in facade_source
 
 
+def _literal_assignment(path: Path, name: str):
+    # Read literal data from source rather than importing the appearance
+    # preference or a Tk runtime. This works on headless CI without a user HOME.
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            val = node.value
+            if isinstance(val, ast.Call) and isinstance(val.func, ast.Name) and val.func.id == "MappingProxyType":
+                assert len(val.args) == 1 and not val.keywords
+                val = val.args[0]
+            return ast.literal_eval(val)
+    raise AssertionError(f"missing literal runtime assignment: {name}")
+
+
+def assert_current_theme_motion_contract() -> None:
+    tokens = (DESIGN / "TOKENS.md").read_text(encoding="utf-8")
+    design = (DESIGN / "DESIGN.md").read_text(encoding="utf-8")
+    motion_doc = (DESIGN / "MOTION.md").read_text(encoding="utf-8")
+    dark = _literal_assignment(RUNTIME_TOKENS, "DARK_PALETTE")
+    light = _literal_assignment(RUNTIME_TOKENS, "LIGHT_PALETTE")
+    assert set(dark) == set(light), "theme token sets differ"
+    rows = re.findall(
+        r"^\| `([a-z_]+)` \| `(#[0-9A-F]{6})` \| `(#[0-9A-F]{6})` \| (?:`[A-Z_0-9]+`|—) \|$", tokens, re.MULTILINE
+    )
+    documented = {key: (d, l) for key, d, l in rows}
+    assert len(rows) == len(documented), "duplicate documented palette token"
+    expected = {key: (dark[key], light[key]) for key in dark}
+    assert documented == expected, "document both runtime palette values for every semantic token"
+    appearance = RUNTIME_TOKENS.with_name("desktop_appearance.py")
+    default = _literal_assignment(appearance, "DEFAULT_MODE")
+    assert f"Default mode: `{default}`." in tokens, "theme default drift"
+    assert "restrained blue" in design and "light-gray" in design, "design direction drift"
+    motion = _literal_assignment(RUNTIME_TOKENS, "MOTION")
+    for label, key in (("Fast", "fast_ms"), ("Normal", "normal_ms"), ("Slow", "slow_ms")):
+        duration = motion[key]
+        assert f"- {label}: {duration} ms" in motion_doc, f"{label} motion duration drift"
+        assert f"`motion.{label.lower()} = {duration}ms`" in tokens, f"{label} token duration drift"
+    controls = _literal_assignment(RUNTIME_TOKENS, "CONTROL")
+    for key in ("button_pad_y", "button_compact_pad_y", "target_min", "target_comfortable", "focus_ring_width"):
+        assert f"`{key} = {controls[key]}`" in tokens, f"control documentation drift: {key}"
+
+
 def assert_component_contract() -> None:
     text = (DESIGN / "COMPONENTS.md").read_text(encoding="utf-8")
     for component in REQUIRED_COMPONENTS:
@@ -124,6 +169,7 @@ def assert_screen_map() -> None:
 def run_test() -> None:
     assert_design_files()
     assert_runtime_token_mapping()
+    assert_current_theme_motion_contract()
     assert_component_contract()
     assert_accessibility_contract()
     assert_screen_map()

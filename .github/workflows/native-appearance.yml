@@ -17,6 +17,7 @@ on:
       - 'scripts/test-native-diagnostic-log-layout.py'
       - 'scripts/test-native-diagnostic-footer-focus.py'
       - 'scripts/test-native-current-actions.py'
+      - 'scripts/test-native-current-action-emphasis.py'
       - 'scripts/test-native-main-workbench-polish.py'
       - 'scripts/test-native-result-priority.py'
       - 'scripts/test-native-workspace-settings-layout.py'
@@ -43,6 +44,7 @@ on:
       - 'scripts/test-native-diagnostic-log-layout.py'
       - 'scripts/test-native-diagnostic-footer-focus.py'
       - 'scripts/test-native-current-actions.py'
+      - 'scripts/test-native-current-action-emphasis.py'
       - 'scripts/test-native-main-workbench-polish.py'
       - 'scripts/test-native-result-priority.py'
       - 'scripts/test-native-workspace-settings-layout.py'
@@ -152,6 +154,22 @@ jobs:
               xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-current-actions.py --geometry 920x560 --tk-scale "${{ matrix.scale }}" --theme "$theme" --screens "${{ runner.temp }}/appearance/current-actions-compact-$theme"
               port=$((port+1))
             fi
+          done
+      - name: Atomic current-file action presentation at terminal state changes
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          port=18257
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-current-action-emphasis.py --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --theme "$theme" --screens "${{ runner.temp }}/appearance/current-emphasis-$theme"
+            port=$((port+1))
           done
       - name: Actual workspace settings layout, persisted options and safe defaults
         env:

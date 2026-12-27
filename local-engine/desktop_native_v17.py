@@ -306,10 +306,10 @@ class _CurrentTaskActions:
         presentation = (complete, partial)
         if presentation == self._presentation:
             return
-        self._presentation = presentation
         self.file.set_kind("primary" if complete else "secondary")
         self.file.configure(text="打开已完成文件" if partial else "打开文件")
         self.fit()
+        self._presentation = presentation
 
 
 class _TransferPresentation:
@@ -370,7 +370,6 @@ class _TransferPresentation:
         self.visible = ()
         self._metric_layout = None
         self._metric_wrap = 0
-        self._last_file_state = None
         self._min_metric_width = max(
             tkfont.Font(master=window, font=font("caption")).measure(title)
             for title, _key in self._METRICS
@@ -470,14 +469,8 @@ class _TransferPresentation:
     def update(self, status):
         state = str(status.get("state") or "ready")
         self.sync_queue_status(status)
-        file_state = (state, status.get("verifiedOutputCount"), str(getattr(self.window, "last_path", "") or ""))
-        if file_state != self._last_file_state:
-            self._last_file_state = file_state
-            from desktop_extras import _sync_open_file_state
-            _sync_open_file_state(self.window)
-        actions = getattr(self.window, "_galaxy_current_actions", None)
-        if actions is not None:
-            actions.update(status)
+        from desktop_extras import _sync_open_file_state
+        _sync_open_file_state(self.window, force=False)
         components = getattr(self.window, "_galaxy_component_status", None)
         if components is not None:
             components.refresh()
