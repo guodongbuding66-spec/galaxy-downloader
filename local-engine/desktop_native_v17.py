@@ -377,6 +377,22 @@ def _status_fallback_candidate(cluster: str) -> bool:
                and unicodedata.category(char) == "So") for char in cluster)
 
 
+def _status_native_glyph_unreliable(cluster, text_font, line_height, padding, native_size, sentinel_width):
+    """Cross-check nominal and native geometry for a fallback glyph run."""
+    context = "M" + cluster + "M"
+    metrics = [(text_font.measure(cluster), native_size(cluster, 0),
+                text_font.measure(context), native_size(context, 0)) for _ in range(3)]
+    return (len(set(metrics)) != 1 or any(
+        nominal <= 0 or nominal > max(8, len(cluster)*line_height*3)
+        or native_width <= padding
+        or abs(native_width - padding - nominal) > 2
+        or native_height > line_height + 8
+        or abs(run_nominal - (2 * sentinel_width + nominal)) > 4
+        or abs(run_width - padding - run_nominal) > 2
+        or run_height > line_height + 8
+        for nominal, (native_width, native_height), run_nominal, (run_width, run_height) in metrics))
+
+
 def _project_transfer_detail(value: str, width: int, measure, *, unreliable=None,
                              force=False) -> tuple[str, bool]:
     """Bound only the on-screen status; never alter its authoritative value."""
@@ -515,22 +531,8 @@ class _TransferPresentation:
             # inconsistent and even negative font.measure() results for
             # an identical ZWJ emoji. Compare actual Label geometry to
             # repeated nominal widths, also rejecting nonsensical sizes.
-            context = "M" + cluster + "M"
-            metrics = [(self._detail_font.measure(cluster),
-                        self._native_detail_size(cluster, 0),
-                        self._detail_font.measure(context),
-                        self._native_detail_size(context, 0)) for _ in range(3)]
-            # A zero request is also corrupt for a visible pictogram;
-            # check surrounding ordinary letters, not just the glyph alone.
-            suspect = (len(set(metrics)) != 1 or any(
-                nominal <= 0 or nominal > max(8, len(cluster)*line_height*3)
-                or native_width <= padding
-                or abs(native_width - padding - nominal) > 2
-                or native_height > line_height + 8
-                or abs(run_nominal - (2 * sentinel_width + nominal)) > 4
-                or abs(run_width - padding - run_nominal) > 2
-                or run_height > line_height + 8
-                for nominal, (native_width, native_height), run_nominal, (run_width, run_height) in metrics))
+            suspect = _status_native_glyph_unreliable(cluster, self._detail_font, line_height, padding,
+                                                       self._native_detail_size, sentinel_width)
             if len(self._detail_glyphs) >= 128:
                 self._detail_glyphs.clear()
             self._detail_glyphs[key] = suspect

@@ -688,6 +688,152 @@ def _restore_queue_row_focus(window, panel, saved):
     window._galaxy_queue_focus_timer = window.after(16, restore)
 
 
+def _queue_display_projection(value, width, measure, lines, unreliable, *, force=False):
+    """Display-only head/tail cuts; the original queue label stays on its job."""
+    from desktop_native_v17 import (_status_clusters, _status_fallback_candidate,
+                                    _status_fit_count, _status_fits_two_lines)
+
+    clusters = _status_clusters(value)
+    unsafe = [i for i, cluster in enumerate(clusters)
+              if _status_fallback_candidate(cluster) and unreliable(cluster)]
+    if not force and not unsafe and (measure(value) <= width or
+            (lines == 2 and _status_fits_two_lines(value, width, measure))):
+        return value, False
+    marker = "… " if lines == 2 else "…"
+    if measure(marker) > width:
+        marker = "…" if measure("…") <= width else ""
+    head = clusters[:unsafe[0]] if unsafe else clusters
+    if lines == 2:
+        leading = min(_status_fit_count(head, width, measure), max(0, len(clusters)-1))
+        first = "".join(head[:leading]).rstrip()
+        rest = clusters[max(leading, unsafe[-1]+1):] if unsafe else clusters[min(len(clusters), leading+1):]
+        trailing = _status_fit_count(rest, max(0, width-measure(marker)), measure, suffix=True)
+        tail = rest[-trailing:] if trailing else []
+        while tail and measure(marker+"".join(tail)) > width:
+            tail = tail[1:]
+        second = (marker + "".join(tail).lstrip()).rstrip()
+        return (first + "\n" + second if first else second), True
+    # Secondary hostname uses a single quiet line and keeps its domain end.
+    budget = max(0, width-measure(marker))
+    rest = clusters[unsafe[-1]+1:] if unsafe else clusters
+    trailing = min(_status_fit_count(rest, budget//2, measure, suffix=True),
+                   max(0, len(clusters)-1))
+    tail = rest[-trailing:] if trailing else []
+    if not unsafe and trailing:
+        head = head[:-trailing]
+    leading = min(_status_fit_count(head, max(0, budget-measure("".join(tail))), measure),
+                  max(0, len(clusters)-trailing-1))
+    result = "".join(head[:leading]) + marker + "".join(tail)
+    while leading and measure(result) > width:
+        leading -= 1
+        result = "".join(head[:leading]) + marker + "".join(tail)
+    return result, True
+
+
+class _QueueLabelProjection:
+    """One reusable unmapped native measuring Label for each queue font."""
+    def __init__(self, window, example):
+        options = {name: example.cget(name) for name in
+                   ("font", "padx", "pady", "borderwidth", "highlightthickness", "justify")}
+        self.probe = tk.Label(window, **options)
+        self.font = tkfont.Font(master=window, font=options["font"])
+        self.padding = 2 * sum(example.winfo_pixels(options[key]) for key in
+                               ("padx", "borderwidth", "highlightthickness"))
+        self.glyphs = {}
+
+    def native_size(self, value, wrap):
+        self.probe.configure(text=value, wraplength=wrap)
+        return self.probe.winfo_reqwidth(), self.probe.winfo_reqheight()
+
+    def glyph_checker(self):
+        from desktop_native_v17 import _status_native_glyph_unreliable
+        line_height = self.font.metrics("linespace")
+        sentinel = self.font.measure("M")
+        remaining = 24
+
+        def check(cluster):
+            nonlocal remaining
+            key = (line_height, cluster)
+            if key in self.glyphs:
+                return self.glyphs[key]
+            if remaining <= 0:
+                return True
+            remaining -= 1
+            if len(self.glyphs) >= 128:
+                self.glyphs.clear()
+            self.glyphs[key] = _status_native_glyph_unreliable(
+                cluster, self.font, line_height, self.padding, self.native_size, sentinel)
+            return self.glyphs[key]
+        return check
+
+    def natural_width(self, raw):
+        # Only genuinely short, reliably measured text may share the action
+        # row. An invalid font measurement must never force inline controls.
+        from desktop_native_v17 import _status_clusters, _status_fallback_candidate
+        unreliable = self.glyph_checker()
+        try:
+            if any(_status_fallback_candidate(c) and unreliable(c) for c in _status_clusters(raw)):
+                return float("inf")
+            width, height = self.native_size(raw, 0)
+            nominal = self.font.measure(raw)
+            if (width <= self.padding or nominal <= 0 or abs(width-self.padding-nominal)>2
+                    or height > self.font.metrics("linespace")+8):
+                return float("inf")
+            return width
+        finally:
+            self.probe.configure(text="")
+
+    def fit(self, label, raw, width, lines):
+        from desktop_native_v17 import _status_clusters, _status_fallback_candidate
+        line_height = self.font.metrics("linespace")
+        key = (raw, width, lines, line_height)
+        if getattr(label, "_galaxy_queue_projection_key", None) == key:
+            return
+        budget = max(1, width-self.padding-2)
+        height_limit = lines*line_height+8
+
+        def display(value, clipped):
+            wrap = 0 if clipped else budget
+            native = self.native_size(value, wrap)
+            if native[0] > width or native[1]>height_limit or (value.strip() and native[0]<=self.padding):
+                return False
+            if any(_status_fallback_candidate(c) for c in _status_clusters(value)):
+                self.native_size("", 0)
+                if self.native_size(value, wrap) != native:
+                    return False
+            if str(label.cget("text")) != value or int(label.cget("wraplength")) != wrap:
+                label.configure(text=value, wraplength=wrap)
+            return (label.winfo_reqwidth(), label.winfo_reqheight()) == native
+
+        try:
+            value, clipped = _queue_display_projection(raw, budget, self.font.measure, lines, self.glyph_checker())
+            if display(value, clipped):
+                return
+            # Preserve whole fallback clusters in the authoritative raw
+            # label. A native run that's inconsistent is omitted visibly.
+            for allowance in (budget, max(1,budget*3//4)):
+                value, clipped = _queue_display_projection(raw, allowance, self.font.measure,
+                                                            lines, lambda _: True, force=True)
+                if display(value, clipped):
+                    return
+            if not display("…", True):
+                label.configure(text="", wraplength=0)
+        finally:
+            self.probe.configure(text="")
+            label._galaxy_queue_projection_key = key
+
+
+def _queue_label_projection(window, label):
+    key = tuple(str(label.cget(name)) for name in
+                ("font", "padx", "pady", "borderwidth", "highlightthickness", "justify"))
+    projectors = getattr(window, "_galaxy_queue_label_projectors", None)
+    if projectors is None:
+        projectors = window._galaxy_queue_label_projectors = {}
+    if key not in projectors:
+        projectors[key] = _QueueLabelProjection(window, label)
+    return projectors[key]
+
+
 def _arrange_queue_row(row, badge, text, labels, actions):
     """Measure the real title and controls, wrapping only when needed."""
     row.grid_columnconfigure(1, weight=1)
@@ -697,15 +843,13 @@ def _arrange_queue_row(row, badge, text, labels, actions):
     text.grid(row=0, column=1, sticky="ew")
     ordered = [row._galaxy_queue_action_buttons[key]
                for key in ("up", "down", "remove") if key in row._galaxy_queue_action_buttons]
-    natural_text = max((tkfont.Font(master=w, font=w.cget("font")).measure(w.cget("text")) + 4
-                        for w in labels), default=1)
+    natural_text = max((projector.natural_width(raw) for w, raw, lines, projector in labels), default=1)
     layout = None
 
     def fit_text(event):
         width = max(1, event.width-2)
-        for label in labels:
-            if int(label.cget("wraplength")) != width:
-                label.configure(wraplength=width)
+        for label, raw, lines, projector in labels:
+            projector.fit(label, raw, width, lines)
     text.bind("<Configure>", fit_text, add="+")
 
     def fit(event=None):
@@ -830,15 +974,15 @@ def _render_queue(window, pending: list[Any]) -> None:
         text = tk.Frame(row, bg=PANEL_2)
         label = str(getattr(queued, "label", "Queued download") or "Queued download")
         host = str(getattr(queued, "source_host", "") or "")
-        title = _label(text, label[:34], size=8, weight="bold", bg=PANEL_2,
+        title = _label(text, "…", size=8, weight="bold", bg=PANEL_2,
                        wraplength=220, justify="left", anchor="w")
         title.pack(fill="x")
-        labels = [title]
+        labels = [(title, label, 2, _queue_label_projection(window, title))]
         if host:
-            host_label = _label(text, host[:32], size=7, color=SUBTLE, bg=PANEL_2,
+            host_label = _label(text, "…", size=7, color=SUBTLE, bg=PANEL_2,
                                 wraplength=220, justify="left", anchor="w")
             host_label.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
-            labels.append(host_label)
+            labels.append((host_label, host, 1, _queue_label_projection(window, host_label)))
         job_id = str(getattr(queued, "job_id", "") or "")
         row._galaxy_queue_job_id = job_id
         row._galaxy_queue_action_buttons = {}

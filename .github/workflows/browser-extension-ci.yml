@@ -168,6 +168,16 @@ jobs:
           python -B browser-extension/tests/test_recovery_budget_browser.py \
             --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
             --chromium "$chromium_path" --timing-budget-ms 250 --out artifacts/extension-product/recovery-budget-browser
+      - name: Verify ordinary automatic responsive-image source discovery
+        env:
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: |
+          chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$chromium_path"
+          python -B browser-extension/tests/test_ordinary_srcset_browser.py \
+            --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
+            --chromium "$chromium_path" --out artifacts/extension-product/ordinary-srcset-browser
       - name: Upload real product-capture smoke evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

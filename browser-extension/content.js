@@ -55,22 +55,15 @@
     });
   }
 
-  function srcsetUrls(value) {
-    return String(value || "")
-      .split(",")
-      .map((part) => part.trim().split(/\s+/, 1)[0])
-      .filter(Boolean);
-  }
-
-  function* recoverySrcsetUrls(value, budget) {
+  function* srcsetUrls(value, budget = null) {
     const text = String(value || "");
     // Do not cut an attribute mid-token into an invented URL.
-    if (text.length > MAX_RECOVERY_SRCSET_ATTRIBUTE_CHARS ||
-        budget.srcsetChars + text.length > MAX_RECOVERY_SRCSET_TOTAL_CHARS) {
+    if (budget && (text.length > MAX_RECOVERY_SRCSET_ATTRIBUTE_CHARS ||
+        budget.srcsetChars + text.length > MAX_RECOVERY_SRCSET_TOTAL_CHARS)) {
       budget.limited = true;
       return;
     }
-    budget.srcsetChars += text.length;
+    if (budget) budget.srcsetChars += text.length;
     const white = ch => ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
     let i = 0;
     // Follow srcset's URL boundary: a URL is a non-ASCII-whitespace
@@ -81,11 +74,13 @@
     while (i < text.length) {
       while (i < text.length && (white(text[i]) || text[i] === ",")) i++;
       if (i >= text.length) return;
-      if (budget.srcsetTokens >= MAX_RECOVERY_SRCSET_TOKENS) {
-        budget.limited = true;
-        return;
+      if (budget) {
+        if (budget.srcsetTokens >= MAX_RECOVERY_SRCSET_TOKENS) {
+          budget.limited = true;
+          return;
+        }
+        budget.srcsetTokens++;
       }
-      budget.srcsetTokens++;
       const start = i;
       while (i < text.length && !white(text[i])) i++;
       let url = text.slice(start, i);
@@ -145,7 +140,9 @@
     // A mutation may itself be an image/video rather than a containing block.
     const nodes = (selector) => budget ? budget.elements.filter(node => node.matches(selector))
       : scope.matches?.(selector) ? [scope, ...scope.querySelectorAll(selector)] : scope.querySelectorAll(selector);
-    const srcset = value => budget ? recoverySrcsetUrls(value, budget) : srcsetUrls(value);
+    // Both automatic DOM discovery and explicit recovery use the same URL
+    // token boundaries; only recovery supplies the independent work budget.
+    const srcset = value => srcsetUrls(value, budget);
 
     for (const media of nodes("video, audio")) {
       const mediaKind = media.tagName.toLowerCase() === "audio" ? "audio" : "video";
