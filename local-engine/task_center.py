@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 from tkinter import messagebox, ttk
 from typing import Any
@@ -141,7 +143,7 @@ def _queued_rows(window) -> list[dict[str, Any]]:
     return rows
 
 
-def _resume_rows(window) -> list[dict[str, Any]]:
+def _resume_rows(window, engine_module=None) -> list[dict[str, Any]]:
     getter = getattr(window, "get_resume_jobs", None)
     if not callable(getter):
         return []
@@ -161,7 +163,9 @@ def _resume_rows(window) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             progress = 0.0
         resume_mode = str(record.get("resumeMode") or "continue").lower()
-        continue_mode = resume_mode == "continue"
+        # Old persisted records may predate the current guarded media
+        # backend. It starts a clean attempt even for a legacy "continue".
+        continue_mode = resume_mode == "continue" and not bool(getattr(engine_module, "_galaxy_native_media_output_guard", False))
         downloaded = str(record.get("downloaded") or "").strip()
         rows.append(
             {
@@ -176,11 +180,12 @@ def _resume_rows(window) -> list[dict[str, Any]]:
                 "label": str(record.get("label") or record.get("sourceHost") or "未完成任务")[:220],
                 "detail": f"已保留本机进度 {progress:.1f}%" + (f" · {downloaded}" if downloaded else ""),
                 "advice": (
-                    "继续时会复用 yt-dlp 的 .part/fragment，从源站允许的最近检查点续传。"
+                    "继续时尝试复用 yt-dlp 的 .part/fragment；取决于源站允许的检查点，不保证精确字节续传。"
                     if continue_mode
-                    else "该来源不能可靠字节续传；继续操作会重新开始该任务，不会伪装成精确断点。"
+                    else "当前来源或安全策略要求重新开始；不会自动拼接旧暂存，也不会伪装成精确断点。"
                 ),
-                "failureLabel": "断点续传" if continue_mode else "重新开始",
+                "failureLabel": "尝试续传" if continue_mode else "重新开始",
+                "recoveryLabel": "尝试续传" if continue_mode else "重新开始",
                 "resume": record,
             }
         )
@@ -216,7 +221,7 @@ def _task_rows(window, engine_module) -> list[dict[str, Any]]:
     if active is not None:
         rows.append(active)
     rows.extend(_queued_rows(window))
-    rows.extend(_resume_rows(window))
+    rows.extend(_resume_rows(window, engine_module))
     rows.extend(_history_rows(engine_module))
     return rows
 
@@ -233,8 +238,56 @@ def _row_search_text(row: dict[str, Any]) -> str:
             "detail",
             "advice",
             "failureLabel",
+            "recoveryLabel",
         )
     ).lower()
+
+
+SUMMARY_STATES = (
+    ("active", "当前"), ("queued", "等待"), ("paused", "暂停"),
+    ("interrupted", "中断"), ("completed", "完成"), ("failed", "失败"),
+    ("cancelled", "取消"),
+)
+
+
+def _summary_text(rows: list[dict[str, Any]]) -> str:
+    # These are disjoint lifecycle states, not a promise that a paused or
+    # interrupted task has a usable byte checkpoint.
+    counts = {state: 0 for state, _ in SUMMARY_STATES}
+    for row in rows:
+        state = str(row.get("state") or "")
+        if state in counts:
+            counts[state] += 1
+    return " · ".join(f"{label} {counts[state]}" for state, label in SUMMARY_STATES)
+
+
+def _row_identity(row: dict[str, Any]) -> tuple[str, ...]:
+    kind = str(row.get("kind") or "")
+    key = str(row.get("key") or "")
+    if kind == "active":
+        # The single active slot may be replaced by another job between ticks.
+        # The previous row holds its object alive, so its identity cannot be
+        # recycled while comparing the old and new selection.
+        return (kind, key, str(id(row.get("job"))))
+    if kind == "provider":
+        return (kind, key, str(row.get("providerName") or ""), str(row.get("providerTaskId") or ""))
+    if kind in {"queued", "resume"}:
+        return (kind, key, str(row.get("jobId") or ""))
+    if kind == "history":
+        return (kind, key, str((row.get("item") or {}).get("id") or ""))
+    return (kind, key)
+
+
+def _tree_values(row: dict[str, Any]) -> tuple[str, ...]:
+    state = str(row.get("state") or "—")
+    return (
+        STATE_LABELS.get(state, state),
+        str(row.get("sourceHost") or "—"),
+        str(row.get("videoQuality") or "—"),
+        str(row.get("when") or "—"),
+        str(row.get("label") or "—"),
+        str(row.get("recoveryLabel") or row.get("failureLabel") or "—"),
+    )
 
 
 def _matches_filter(row: dict[str, Any], filter_key: str, query: str) -> bool:
@@ -314,69 +367,66 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     dialog = tk.Toplevel(window)
     window._task_center_window = dialog
     dialog.title("任务中心 · Galaxy Local Engine")
-    dialog.geometry("1120x720")
-    dialog.minsize(900, 580)
+    dialog.geometry(f"{min(1120, dialog.winfo_screenwidth() - 30)}x{min(720, dialog.winfo_screenheight() - 80)}")
+    dialog.minsize(min(900, dialog.winfo_screenwidth() - 30), min(580, dialog.winfo_screenheight() - 80))
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
+    from desktop_design_tokens import LAYOUT, font
+    shell = tk.Frame(dialog, bg=ui.BG, padx=LAYOUT["section"], pady=LAYOUT["content"])
     shell.pack(fill="both", expand=True)
 
     heading = tk.Frame(shell, bg=ui.BG)
     heading.pack(fill="x")
-    heading_left = tk.Frame(heading, bg=ui.BG)
-    heading_left.pack(side="left", fill="x", expand=True)
-    ui._label(heading_left, "任务中心", size=17, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(
-        heading_left,
-        "当前下载、等待队列、可恢复任务、本机 Provider 和历史放在一个工作区；暂停/异常退出后不会自动偷偷重新下载。",
-        size=8,
-        color=ui.MUTED,
-        bg=ui.BG,
-    ).pack(anchor="w", pady=(4, 0))
-    summary_var = tk.StringVar(value="当前 0 · 等待 0 · 可恢复 0 · 完成 0 · 失败 0")
-    ui._label(heading, variable=summary_var, size=9, weight="bold", color=ui.CYAN, bg=ui.BG).pack(side="right", anchor="n", pady=(4, 0))
+    heading.grid_columnconfigure(1, weight=1)
+    title = ui._label(heading, "任务中心", size="title", weight="bold", bg=ui.BG)
+    title.grid(row=0, column=0, sticky="nw")
+    summary_var = tk.StringVar(value=_summary_text([]))
+    summary = ui._label(heading, variable=summary_var, size="body_sm", weight="bold",
+                        color=ui.CYAN, bg=ui.BG, anchor="e", justify="right")
+    summary.grid(row=0, column=1, sticky="ne", padx=(LAYOUT["content"], 0))
+    introduction = ui._label(heading, "统一管理下载、等待队列、暂停/中断与历史；继续前请核对恢复判断。",
+                             size="caption", color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
+    introduction.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(LAYOUT["micro"], 0))
+
+    def wrap_heading(event):
+        width = max(1, event.width - LAYOUT["micro"])
+        summary_width = max(1, width - title.winfo_reqwidth() - LAYOUT["content"])
+        if int(summary.cget("wraplength")) != summary_width:
+            summary.configure(wraplength=summary_width)
+        if int(introduction.cget("wraplength")) != width:
+            introduction.configure(wraplength=width)
+
+    heading.bind("<Configure>", wrap_heading, add="+")
 
     filters = tk.Frame(shell, bg=ui.BG)
-    filters.pack(fill="x", pady=(14, 10))
+    filters.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["inline"]))
+    filters.grid_columnconfigure(1, weight=1)
     query_var = tk.StringVar()
     filter_var = tk.StringVar(value=initial_filter if initial_filter in FILTERS else "全部")
     dialog._task_center_filter_var = filter_var
-    ui._label(filters, "搜索", size=8, color=ui.MUTED, bg=ui.BG).pack(side="left")
-    search = tk.Entry(
-        filters,
-        textvariable=query_var,
-        width=35,
-        font=("Segoe UI", 9),
-        bg=ui.PANEL,
-        fg=ui.TEXT,
-        insertbackground=ui.TEXT,
-        relief="flat",
-        bd=0,
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-        highlightcolor=ui.ACCENT,
-    )
-    search.pack(side="left", padx=(7, 12), ipady=5)
-    ui._label(filters, "范围", size=8, color=ui.MUTED, bg=ui.BG).pack(side="left")
-    ttk.Combobox(
-        filters,
-        textvariable=filter_var,
-        values=tuple(FILTERS),
-        width=8,
-        state="readonly",
-        style="Galaxy.TCombobox",
-    ).pack(side="left", padx=(7, 0))
+    ui._label(filters, "搜索", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=0)
+    search = ui._entry(filters, query_var, 1)
+    search.configure(selectbackground=ui.COLOR["button_primary"], selectforeground=ui.COLOR["button_primary_text"])
+    search.grid(row=0, column=1, sticky="ew", padx=(LAYOUT["inline"], LAYOUT["content"]), ipady=LAYOUT["inline"])
+    ui._label(filters, "范围", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=2)
+    ttk.Combobox(filters, textvariable=filter_var, values=tuple(FILTERS), width=8, state="readonly",
+                 style="Galaxy.TCombobox").grid(row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["content"]))
     count_var = tk.StringVar(value="0 项")
-    ui._label(filters, variable=count_var, size=8, color=ui.SUBTLE, bg=ui.BG).pack(side="right")
+    ui._label(filters, variable=count_var, size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(row=0, column=4)
 
     style = ttk.Style(dialog)
+    cell_font = font("body_sm")
+    header_font = font("body_sm", bold=True)
+    cell_metrics = tkfont.Font(master=dialog, font=cell_font)
+    header_metrics = tkfont.Font(master=dialog, font=header_font)
     style.configure(
         "Galaxy.TaskCenter.Treeview",
         background=ui.PANEL,
         fieldbackground=ui.PANEL,
         foreground=ui.TEXT,
-        rowheight=30,
+        font=cell_font,
+        rowheight=max(30, cell_metrics.metrics("linespace") + 8),
         borderwidth=0,
     )
     style.configure(
@@ -384,24 +434,28 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         background=ui.PANEL_2,
         foreground=ui.MUTED,
         relief="flat",
-        font=("Segoe UI", 8, "bold"),
+        font=header_font,
     )
     style.map(
         "Galaxy.TaskCenter.Treeview",
-        background=[("selected", ui.PANEL_3)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["selection_fill"])],
+        foreground=[("selected", ui.COLOR["selection_text"])],
     )
+    horizontal_style = "Galaxy.TaskCenter.Horizontal.TScrollbar"
+    style.configure(horizontal_style, troughcolor=ui.PANEL, background=ui.COLOR["scroll_thumb"],
+                    bordercolor=ui.PANEL, lightcolor=ui.COLOR["scroll_thumb"], darkcolor=ui.COLOR["scroll_thumb"],
+                    arrowcolor=ui.MUTED)
+    style.map(horizontal_style, background=[("pressed", ui.COLOR["scroll_thumb_hover"]),
+                                           ("active", ui.COLOR["scroll_thumb_hover"])])
 
-    card = tk.Frame(shell, bg=ui.PANEL, padx=10, pady=10, highlightthickness=1, highlightbackground=ui.BORDER)
+    card = tk.Frame(shell, bg=ui.PANEL, padx=LAYOUT["inline"], pady=LAYOUT["inline"],
+                    highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
     card.pack(fill="both", expand=True)
+    card.grid_rowconfigure(0, weight=1)
+    card.grid_columnconfigure(0, weight=1)
     columns = ("state", "source", "quality", "when", "task", "recovery")
-    tree = ttk.Treeview(
-        card,
-        columns=columns,
-        show="headings",
-        selectmode="extended",
-        style="Galaxy.TaskCenter.Treeview",
-    )
+    tree = ttk.Treeview(card, columns=columns, show="headings", selectmode="extended",
+                        style="Galaxy.TaskCenter.Treeview")
     headings = {
         "state": ("状态", 72),
         "source": ("来源", 135),
@@ -410,26 +464,229 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         "task": ("任务 / 文件", 414),
         "recovery": ("恢复判断", 150),
     }
-    for key, (title, width) in headings.items():
-        tree.heading(key, text=title)
-        tree.column(key, width=width, minwidth=60, stretch=key == "task")
-    scrollbar = ttk.Scrollbar(card, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y")
-    tree.pack(side="left", fill="both", expand=True)
+    preferred_widths = {}
+    for key, (column_title, width) in headings.items():
+        minimum = max(60, header_metrics.measure(column_title) + 16)
+        if key == "state":
+            minimum = max(minimum, max(cell_metrics.measure(value) for value in STATE_LABELS.values()) + 16)
+        elif key == "quality":
+            minimum = max(minimum, max(cell_metrics.measure(value) for value in ("HTTP", "HTTPS", "Magnet", "Torrent", "1080p")) + 16)
+        elif key == "recovery":
+            minimum = max(minimum, max(cell_metrics.measure(value) for value in (
+                "从头下载", "从头重试", "核验后续传", "核验后继续", "核验后重试",
+                "待核验发布", "从零开始", "继续任务", "重试任务", "不提供恢复", "重新开始", "尝试续传",
+            )) + 16)
+        tree.heading(key, text=column_title)
+        preferred_widths[key] = max(width, minimum)
+        tree.column(key, width=preferred_widths[key], minwidth=minimum, stretch=False)
+    vertical = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Galaxy.Vertical.TScrollbar")
+    horizontal = ttk.Scrollbar(card, orient="horizontal", command=tree.xview, style=horizontal_style)
 
-    detail_card = tk.Frame(shell, bg=ui.PANEL, padx=14, pady=10, highlightthickness=1, highlightbackground=ui.BORDER)
-    detail_card.pack(fill="x", pady=(10, 0))
+    def update_horizontal(first, last):
+        horizontal.set(first, last)
+        needed = float(first) > 0 or float(last) < 1
+        if needed and horizontal.winfo_manager() != "grid":
+            horizontal.grid()
+        elif not needed and horizontal.winfo_manager() == "grid":
+            horizontal.grid_remove()
+
+    tree.configure(yscrollcommand=vertical.set, xscrollcommand=update_horizontal)
+    tree.grid(row=0, column=0, sticky="nsew")
+    vertical.grid(row=0, column=1, sticky="ns")
+    horizontal.grid(row=1, column=0, sticky="ew")
+    last_tree_width = None
+    automatic_widths = {}
+    manual_widths = {}
+
+    def fit_tree_columns(event):
+        nonlocal last_tree_width
+        if event.width == last_tree_width:
+            return
+        last_tree_width = event.width
+        minimums = {key: int(tree.column(key, "minwidth")) for key in columns}
+        # The filename is the elastic column. Keep explicit user adjustments
+        # to the other columns, but let their *automatic* preferred widths
+        # give up spare pixels when a different DPI/font raises a heading's
+        # measured minimum. Never squeeze text below that minimum.
+        for key, prior in automatic_widths.items():
+            current = int(tree.column(key, "width"))
+            if key != "task" and current != prior:
+                manual_widths[key] = current
+
+        def allocate(available):
+            widths = {
+                key: max(minimums[key], manual_widths.get(key, preferred_widths[key]))
+                for key in columns if key != "task"
+            }
+            excess = max(0, sum(widths.values()) + minimums["task"] - available)
+            for key in ("source", "when", "recovery", "quality", "state"):
+                if key not in manual_widths:
+                    reduction = min(excess, widths[key] - minimums[key])
+                    widths[key] -= reduction
+                    excess -= reduction
+            widths["task"] = max(minimums["task"], available - sum(widths.values()))
+            for key, width in widths.items():
+                if int(tree.column(key, "width")) != width:
+                    tree.column(key, width=width)
+            automatic_widths.update(widths)
+
+        # The widget's outer width includes theme-dependent border/padding.
+        # A provisional layout yields the actual interior width through Tk's
+        # own xview fractions; unlike a fixed border allowance this holds for
+        # different Tk themes and native scaling. This runs only on resize,
+        # so manually widening a heading still gives real horizontal scroll.
+        available = max(0, event.width)
+        allocate(available)
+        first, last = tree.xview()
+        if last - first < 1.0:
+            total = sum(int(tree.column(key, "width")) for key in columns)
+            visible = max(0, round(total * (last - first)))
+            if visible < available:
+                allocate(visible)
+
+    tree.bind("<Configure>", fit_tree_columns, add="+")
+
+    # Preserve the full details and advice rather than an unbounded label
+    # eating the table/actions in high-DPI or long-source situations.
+    detail_card = tk.Frame(shell, bg=ui.PANEL, padx=LAYOUT["inline"], pady=LAYOUT["micro"],
+                           highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
+    detail_card.pack(before=card, side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
     detail_var = tk.StringVar(value="选择一个任务查看详情。")
     advice_var = tk.StringVar(value="")
-    ui._label(detail_card, variable=detail_var, size=8, color=ui.TEXT, wraplength=1040, justify="left").pack(anchor="w")
-    ui._label(detail_card, variable=advice_var, size=8, color=ui.CYAN, wraplength=1040, justify="left").pack(anchor="w", pady=(4, 0))
+    integrity_first = False
+    detail_text = tk.Text(detail_card, height=2, wrap="word", font=font("caption"), bg=ui.PANEL, fg=ui.TEXT,
+                          selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
+                          relief="flat", bd=0, highlightthickness=1, highlightbackground=ui.PANEL, highlightcolor=ui.FOCUS,
+                          takefocus=True, padx=LAYOUT["micro"], pady=LAYOUT["micro"], width=1, state="disabled")
+    detail_scroll = ttk.Scrollbar(detail_card, orient="vertical", command=detail_text.yview, style="Galaxy.Vertical.TScrollbar")
+    detail_text.configure(yscrollcommand=detail_scroll.set)
+    detail_scroll.pack(side="right", fill="y")
+    detail_text.pack(side="left", fill="both", expand=True)
+    detail_text.tag_configure("advice", foreground=ui.CYAN)
+    detail_signature = None
+    compact_layout = None
+
+    def fit_detail():
+        # Tk's word wrapping treats a long Chinese safety sentence as one
+        # word. Even with advice first, a compact one-line viewport could
+        # display only "未提供". Keep that sentence in the first two lines;
+        # the full original advice and metadata remain scrollable.
+        has_integrity_advice = integrity_first and bool(advice_var.get())
+        detail_text.configure(wrap="char" if has_integrity_advice else "word",
+                              height=2 if has_integrity_advice or not compact_layout else 1)
+
+    def render_details(*_args):
+        nonlocal detail_signature
+        signature = (detail_var.get(), advice_var.get(), integrity_first)
+        if signature == detail_signature:
+            return
+        detail_signature = signature
+        fit_detail()
+        detail_text.configure(state="normal")
+        detail_text.delete("1.0", "end")
+        if signature[2] and signature[1]:
+            # The transfer integrity warning must be visible before the source
+            # metadata, especially when only one line fits at high DPI.
+            detail_text.insert("end", signature[1] + "\n", "advice")
+            detail_text.insert("end", signature[0])
+        else:
+            detail_text.insert("end", signature[0])
+            if signature[1]:
+                detail_text.insert("end", "\n" + signature[1], "advice")
+        detail_text.configure(state="disabled")
+        detail_text.yview_moveto(0)
+
+    detail_var.trace_add("write", render_details)
+    advice_var.trace_add("write", render_details)
+    render_details()
+
+    def compact_vertical(event):
+        nonlocal compact_layout
+        if event.widget is not dialog:
+            return
+        # On the smallest supported window at high DPI preserve usable rows,
+        # not just the visible footer. All text is still scrollable.
+        compact = event.height < 650 and float(dialog.tk.call("tk", "scaling")) > 1.8
+        if compact == compact_layout:
+            return
+        compact_layout = compact
+        title.configure(font=font("title_sm" if compact else "title", bold=True))
+        fit_detail()
+
+    dialog.bind("<Configure>", compact_vertical, add="+")
 
     row_by_iid: dict[str, dict[str, Any]] = {}
-    last_signature: tuple[str, ...] = ()
+    last_signature: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+    last_total_count = -1
 
     footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(10, 0))
+    # Tk pack allocates this fixed operation area before the flexible table.
+    # Every actual label keeps its measured target width, even when wrapping.
+    footer.pack(before=detail_card, side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
+    action_widgets = []
+    action_signature = None
+
+    normal_action_font = tkfont.Font(master=dialog, font=font("body_sm", bold=True))
+    compact_action_font = tkfont.Font(master=dialog, font=font("caption", bold=True))
+
+    def layout_actions(_event=None):
+        nonlocal action_signature
+        width = footer.winfo_width()
+        if width < 10 or not action_widgets:
+            return
+        texts = tuple(str(button.cget("text")) for button in action_widgets)
+        signature = (width, texts)
+        if signature == action_signature:
+            return
+        action_signature = signature
+        gap = LAYOUT["micro"]
+        # Measure Tk's actual requested control sizes, not a text-width
+        # estimate. Border/padding and state-dependent labels can make an
+        # estimated two-row fit unexpectedly wrap to three.
+        def measure_actions(compact):
+            metrics = compact_action_font if compact else normal_action_font
+            type_token = "caption" if compact else "body_sm"
+            for button in action_widgets:
+                border = 2 * (int(button.cget("bd")) + int(button.cget("highlightthickness")))
+                padding = max(4, (44 - metrics.metrics("linespace") - border + 1) // 2)
+                button.configure(font=font(type_token, bold=True), padx=LAYOUT["micro"] + 1 if compact else 11, pady=padding)
+            sizes = tuple((button.winfo_reqwidth(), button.winfo_reqheight()) for button in action_widgets)
+            return list(zip(action_widgets, (value[0] for value in sizes))), max(value[1] for value in sizes)
+
+        def row_width(row):
+            return sum(required for _, required in row) + gap * max(0, len(row) - 1)
+
+        def wrap(entries):
+            rows = [[]]
+            for entry in entries:
+                if rows[-1] and row_width(rows[-1] + [entry]) > width:
+                    rows.append([])
+                rows[-1].append(entry)
+            return rows
+
+        entries, height = measure_actions(False)
+        rows = wrap(entries)
+        if len(rows) > 2:
+            entries, height = measure_actions(True)
+            rows = wrap(entries)
+        # Keep a readable visual rhythm when two rows are needed. A greedy
+        # 13+1 wrap leaves an isolated action; balance the same controls in
+        # their existing order, without making more rows or changing targets.
+        if len(rows) == 2:
+            splits = [(abs(row_width(entries[:i]) - row_width(entries[i:])), i)
+                      for i in range(1, len(entries))
+                      if row_width(entries[:i]) <= width and row_width(entries[i:]) <= width]
+            if splits:
+                _, split = min(splits)
+                rows = [entries[:split], entries[split:]]
+        for row_index, row in enumerate(rows):
+            x = 0
+            for button, required in row:
+                button.place(x=x, y=row_index * (height + gap), width=required, height=height)
+                x += required + gap
+        footer.configure(height=len(rows) * height + (len(rows) - 1) * gap)
+
+    footer.bind("<Configure>", layout_actions, add="+")
 
     active_pause_button: ui.ActionButton | None = None
     resume_button: ui.ActionButton | None = None
@@ -445,6 +702,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     reveal_button: ui.ActionButton | None = None
     retry_button: ui.ActionButton | None = None
     smart_button: ui.ActionButton | None = None
+    presented_open_path: Path | None = None
+    presented_reveal_path: Path | None = None
 
     def selected_rows() -> list[dict[str, Any]]:
         return [row_by_iid[iid] for iid in tree.selection() if iid in row_by_iid]
@@ -488,6 +747,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         return [str(row.get("jobId") or "") for row in rows if row.get("jobId")]
 
     def update_actions(_event=None) -> None:
+        nonlocal integrity_first, presented_open_path, presented_reveal_path
         rows = selected_rows()
         one = rows[0] if len(rows) == 1 else None
         item = selected_history()
@@ -522,7 +782,9 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if resume_button is not None:
             provider_can_resume = bool(provider and "resume" in provider_actions)
             can_resume = provider_can_resume or bool(resume and not bool(getattr(window, "running", False)))
-            resume_button.configure(text="从头下载" if selected_aria2_restart() else "继续任务")
+            resume_button.configure(text="从头下载" if selected_aria2_restart()
+                                    else "重新开始" if resume and resume.get("recoveryLabel") == "重新开始"
+                                    else "继续任务")
             resume_button.state(["!disabled"] if can_resume else ["disabled"])
         if discard_resume_button is not None:
             discard_resume_button.state(["!disabled"] if resume and not bool(getattr(window, "running", False)) else ["disabled"])
@@ -530,13 +792,17 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             details_button.state(["!disabled"] if one and one.get("kind") == "active" else ["disabled"])
         if copy_button is not None:
             copy_button.state(["!disabled"] if one and one.get("sourceUrl") else ["disabled"])
+        presented_open_path = None
+        presented_reveal_path = None
         if open_button is not None or reveal_button is not None:
             path = Path(str(item.get("filePath"))) if item and item.get("filePath") else None
             enabled = bool(path and path.exists())
             if open_button is not None:
+                presented_open_path = path if enabled else None
                 open_button.state(["!disabled"] if enabled else ["disabled"])
             if reveal_button is not None:
                 location = selected_aria2_location()
+                presented_reveal_path = path if enabled else location
                 if location and location.is_dir():
                     reveal_button.configure(text="任务目录" if provider and provider.get("state") == "completed" else "暂存目录")
                 else:
@@ -552,74 +818,99 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if smart_button is not None:
             smart_button.state(["!disabled"] if item and item.get("smartRetryable") else ["disabled"])
 
+        # Derived state is consistent with keyboard navigation. A disabled
+        # action must not retain a second blue focus ring while another row
+        # selection is active.
+        focused = dialog.focus_get()
+        for button in action_widgets:
+            enabled = str(button.cget("state")) != "disabled"
+            button.configure(takefocus=enabled, highlightcolor=ui.FOCUS if enabled else ui.COLOR["button_disabled"])
+            if not enabled:
+                button.configure(highlightbackground=ui.COLOR["button_disabled"])
+                if focused is button:
+                    tree.focus_set()
+        layout_actions()
+        integrity_first = bool(one and one.get("providerName") == "aria2")
         if one is None:
             detail_var.set(f"已选择 {len(rows)} 项。多选时只开放批量队列操作。" if rows else "选择一个任务查看详情。")
             advice_var.set("")
             return
         detail = str(one.get("detail") or "").strip()
         source = str(one.get("sourceUrl") or one.get("sourceHost") or "—")
-        detail_var.set(f"{STATE_LABELS.get(str(one.get('state')), str(one.get('state')))} · {source}" + (f" · {detail}" if detail else ""))
+        title_text = str(one.get("label") or "—")
+        state_label = STATE_LABELS.get(str(one.get("state")), str(one.get("state")))
+        metadata = [str(one.get("videoQuality") or "—"), str(one.get("when") or "—"), source]
+        detail_var.set(f"{state_label} · {title_text}\n" + " · ".join(metadata) + (f"\n{detail}" if detail else ""))
         advice = str(one.get("advice") or "").strip()
         failure = str(one.get("failureLabel") or "").strip()
+        if one.get("kind") == "resume":
+            failure = str(one.get("recoveryLabel") or failure).strip()
         advice_var.set((f"{failure}：" if failure else "") + advice if advice else "")
 
     def refresh(force: bool = False) -> None:
-        nonlocal last_signature
+        nonlocal last_signature, last_total_count
         rows = _task_rows(window, engine_module)
-        active_count = sum(1 for row in rows if row.get("state") == "active")
-        queued_count = sum(1 for row in rows if row.get("state") == "queued")
-        recoverable_count = sum(1 for row in rows if row.get("kind") == "resume")
-        completed_count = sum(1 for row in rows if row.get("state") == "completed")
-        failed_count = sum(1 for row in rows if row.get("state") == "failed")
-        summary_var.set(f"当前 {active_count} · 等待 {queued_count} · 可恢复 {recoverable_count} · 完成 {completed_count} · 失败 {failed_count}")
+        summary_var.set(_summary_text(rows))
         if pause_button is not None:
             pause_button.configure(text="继续队列" if bool(getattr(window, "queue_paused", False)) else "完成后暂停")
 
         query = query_var.get().strip().lower()
         filter_key = FILTERS.get(filter_var.get(), "")
         visible = [row for row in rows if _matches_filter(row, filter_key, query)]
-        signature = tuple(
-            f"{row.get('key')}:{row.get('state')}:{row.get('when')}:{row.get('label')}:{row.get('failureLabel')}:{row.get('providerActions')}"
-            for row in visible
-        )
-        if not force and signature == last_signature:
-            count_var.set(f"{len(visible)} / {len(rows)} 项")
-            update_actions()
-            return
-
-        selected_keys = {row_by_iid[iid].get("key") for iid in tree.selection() if iid in row_by_iid}
-        for iid in tree.get_children():
-            tree.delete(iid)
-        row_by_iid.clear()
-        for index, row in enumerate(visible):
-            iid = str(index)
-            row_by_iid[iid] = row
-            tree.insert(
-                "",
-                "end",
-                iid=iid,
-                values=(
-                    STATE_LABELS.get(str(row.get("state")), str(row.get("state") or "—")),
-                    row.get("sourceHost") or "—",
-                    row.get("videoQuality") or "—",
-                    row.get("when") or "—",
-                    row.get("label") or "—",
-                    row.get("failureLabel") or "—",
-                ),
-            )
-            if row.get("key") in selected_keys:
-                tree.selection_add(iid)
+        signature = tuple((_row_identity(row), _tree_values(row)) for row in visible)
+        changed = signature != last_signature or len(rows) != last_total_count
+        previous_keys = tuple(item[0] for item in last_signature)
+        current_keys = tuple(item[0] for item in signature)
+        if not force and previous_keys == current_keys:
+            # Details, retry eligibility, source URLs and provider actions
+            # can change without changing a single visible table cell. Keep
+            # the selected key's complete current snapshot; update changed
+            # table cells in place so progress does not reset scrolling.
+            for index, (row, entry) in enumerate(zip(visible, signature)):
+                iid = str(index)
+                row_by_iid[iid] = row
+                if entry != last_signature[index]:
+                    tree.item(iid, values=entry[1])
+        else:
+            selected_keys = {_row_identity(row_by_iid[iid]) for iid in tree.selection() if iid in row_by_iid}
+            for iid in tree.get_children():
+                tree.delete(iid)
+            row_by_iid.clear()
+            for index, (row, entry) in enumerate(zip(visible, signature)):
+                iid = str(index)
+                row_by_iid[iid] = row
+                tree.insert("", "end", iid=iid, values=entry[1])
+                if _row_identity(row) in selected_keys:
+                    tree.selection_add(iid)
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
+        last_total_count = len(rows)
         update_actions()
-        try:
-            extras._sync_history_button(window, engine_module, force=True)
-        except Exception:
-            pass
+        if changed or force:
+            try:
+                extras._sync_history_button(window, engine_module, force=True)
+            except Exception:
+                pass
+
+    def selection_identities() -> frozenset[tuple[str, ...]]:
+        return frozenset(_row_identity(row) for row in selected_rows())
+
+    def refresh_selection(expected: frozenset[tuple[str, ...]] | None = None) -> bool:
+        # A click can land between timer ticks. Refresh synchronously and
+        # require the original selected IDs, not whichever rows now occupy
+        # the old tree indices. Callbacks then check current eligibility.
+        wanted = selection_identities() if expected is None else expected
+        refresh()
+        return bool(wanted) and selection_identities() == wanted
+
+    def is_enabled(button: ui.ActionButton | None) -> bool:
+        return button is not None and str(button.cget("state")) != "disabled"
 
     def toggle_pause() -> None:
+        label = str(pause_button.cget("text")) if pause_button else ""
+        refresh()
         toggle = getattr(window, "toggle_queue_paused", None)
-        if callable(toggle):
+        if callable(toggle) and pause_button and label == str(pause_button.cget("text")):
             toggle()
             refresh(force=True)
 
@@ -627,6 +918,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         provider = selected_provider()
         if provider is not None and "pause" in tuple(provider.get("providerActions") or ()):
             run_provider_action("pause")
+            return
+        if provider is not None:
+            return
+        if not refresh_selection() or not is_enabled(active_pause_button):
             return
         rows = selected_rows()
         pause = getattr(window, "pause_active_job", None)
@@ -640,20 +935,30 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if provider is not None and "resume" in tuple(provider.get("providerActions") or ()):
             run_provider_action("resume")
             return
+        if provider is not None:
+            return
+        before = selected_resume()
+        before_record = copy.deepcopy(before.get("resume")) if before else None
+        if not before or not refresh_selection() or not is_enabled(resume_button):
+            return
         row = selected_resume()
         resume = getattr(window, "resume_job", None)
-        if row and callable(resume):
+        # A changed recovery policy/record requires review before continuing.
+        if row and row.get("resume") == before_record and row.get("recoveryLabel") == before.get("recoveryLabel") and callable(resume):
             job_id = str(row.get("jobId") or "")
             if job_id and resume(job_id):
                 refresh(force=True)
             elif job_id:
-                messagebox.showwarning(engine_module.APP_NAME, "当前无法继续这个任务；请确认没有其他下载正在运行。", parent=dialog)
+                messagebox.showwarning(engine_module.APP_NAME, "当前无法继续这个任务。请检查网络、来源地址或其他正在运行的下载；恢复记录会保留，可稍后重试。", parent=dialog)
 
     def discard_resume_selected() -> None:
+        if not refresh_selection() or not is_enabled(discard_resume_button):
+            return
         row = selected_resume()
         discard = getattr(window, "discard_resume_job", None)
         if not row or not callable(discard):
             return
+        wanted = selection_identities()
         job_id = str(row.get("jobId") or "")
         if not job_id:
             return
@@ -663,10 +968,17 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             parent=dialog,
         ):
             return
-        if discard(job_id):
+        # A modal confirmation can leave the timer running. Never discard
+        # a different selection or a currently unavailable record.
+        if not refresh_selection(wanted) or not is_enabled(discard_resume_button):
+            return
+        row = selected_resume()
+        if row and str(row.get("jobId") or "") == job_id and discard(job_id):
             refresh(force=True)
 
     def move_queue(edge: str) -> None:
+        if not refresh_selection():
+            return
         ids = selected_queue_ids()
         mover = getattr(window, "move_queued_jobs", None)
         if callable(mover) and ids:
@@ -674,6 +986,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             refresh(force=True)
 
     def nudge_queue(direction: int) -> None:
+        if not refresh_selection():
+            return
         ids = selected_queue_ids()
         mover = getattr(window, "move_queued_job", None)
         if callable(mover) and len(ids) == 1:
@@ -681,8 +995,22 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             refresh(force=True)
 
     def run_provider_action(action: str) -> None:
+        before = selected_provider()
+        if before is None or action not in tuple(before.get("providerActions") or ()):
+            return
+        before_mode = str(before.get("recoveryLabel") or "")
+        button = resume_button if action == "resume" else retry_button if action == "retry" else None
+        before_label = str(button.cget("text")) if button else ""
+        if not refresh_selection():
+            return
         row = selected_provider()
         if row is None or action not in tuple(row.get("providerActions") or ()):
+            return
+        if button is not None and (not is_enabled(button) or
+                before_label != str(button.cget("text")) or
+                before_mode != str(row.get("recoveryLabel") or "")):
+            # In particular, do not turn a stale Continue click into a
+            # restart-from-zero request after the recovery policy changes.
             return
         provider_name = str(row.get("providerName") or "")
         task_id = str(row.get("providerTaskId") or "")
@@ -699,8 +1027,11 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
     def remove_or_cancel() -> None:
         provider = selected_provider()
-        if provider is not None and "cancel" in tuple(provider.get("providerActions") or ()):
-            run_provider_action("cancel")
+        if provider is not None:
+            if "cancel" in tuple(provider.get("providerActions") or ()):
+                run_provider_action("cancel")
+            return
+        if not refresh_selection():
             return
         ids = selected_queue_ids()
         remover = getattr(window, "remove_queued_jobs", None)
@@ -711,6 +1042,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             refresh(force=True)
 
     def show_details() -> None:
+        if not refresh_selection() or not is_enabled(details_button):
+            return
         rows = selected_rows()
         if len(rows) == 1 and rows[0].get("kind") == "active":
             extras._show_job_details(window, engine_module)
@@ -720,20 +1053,22 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if len(rows) != 1:
             return
         value = str(rows[0].get("sourceUrl") or "")
-        if not value:
+        if not value or not refresh_selection() or not is_enabled(copy_button):
+            return
+        rows = selected_rows()
+        # Do not silently copy a different link than the one the user saw.
+        if len(rows) != 1 or str(rows[0].get("sourceUrl") or "") != value:
             return
         dialog.clipboard_clear()
         dialog.clipboard_append(value)
         dialog.update_idletasks()
 
     def open_file(select_file: bool = False) -> None:
-        item = selected_history()
-        path = Path(str(item.get("filePath"))) if item and item.get("filePath") else None
-        if path is None and select_file:
-            # For live aria2 files/directories only reveal their verified local
-            # location; never execute a downloaded file from this provider.
-            path = selected_aria2_location()
-        if path is None or not path.exists():
+        wanted = presented_reveal_path if select_file else presented_open_path
+        if wanted is None or not refresh_selection():
+            return
+        path = presented_reveal_path if select_file else presented_open_path
+        if path != wanted or not path.exists():
             return
         try:
             extras._open_path(path, select_file=select_file and path.is_file())
@@ -741,13 +1076,17 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             messagebox.showerror(engine_module.APP_NAME, f"无法打开文件：\n{exc}", parent=dialog)
 
     def retry_selected(smart: bool = False) -> None:
-        if not smart:
-            provider = selected_provider()
-            if provider is not None and "retry" in tuple(provider.get("providerActions") or ()):
+        provider = selected_provider()
+        if provider is not None:
+            if not smart and "retry" in tuple(provider.get("providerActions") or ()):
                 run_provider_action("retry")
-                return
+            return
+        before = copy.deepcopy(selected_history())
+        if not before or not refresh_selection():
+            return
         item = selected_history()
-        if not item:
+        allowed = "smartRetryable" if smart else "retryable"
+        if not item or not item.get(allowed) or item != before:
             return
         if smart:
             _smart_retry(window, engine_module, item, dialog)
@@ -755,70 +1094,126 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             _standard_retry(window, engine_module, item, dialog)
 
     active_pause_button = ui.ActionButton(footer, text="暂停当前", command=pause_active_selected, kind="secondary", compact=True)
-    active_pause_button.pack(side="left")
     pause_button = ui.ActionButton(footer, text="完成后暂停", command=toggle_pause, kind="ghost", compact=True)
-    pause_button.pack(side="left", padx=(6, 0))
     top_button = ui.ActionButton(footer, text="移到顶部", command=lambda: move_queue("top"), kind="ghost", compact=True)
-    top_button.pack(side="left", padx=(6, 0))
     up_button = ui.ActionButton(footer, text="上移", command=lambda: nudge_queue(-1), kind="ghost", compact=True)
-    up_button.pack(side="left", padx=(6, 0))
     down_button = ui.ActionButton(footer, text="下移", command=lambda: nudge_queue(1), kind="ghost", compact=True)
-    down_button.pack(side="left", padx=(6, 0))
     remove_button = ui.ActionButton(footer, text="移除等待", command=remove_or_cancel, kind="danger", compact=True)
-    remove_button.pack(side="left", padx=(6, 0))
-
     resume_button = ui.ActionButton(footer, text="继续任务", command=resume_selected, kind="primary", compact=True)
-    resume_button.pack(side="right")
     discard_resume_button = ui.ActionButton(footer, text="放弃恢复", command=discard_resume_selected, kind="danger", compact=True)
-    discard_resume_button.pack(side="right", padx=(0, 6))
-    smart_button = ui.ActionButton(footer, text="智能重试", command=lambda: retry_selected(True), kind="primary", compact=True)
-    smart_button.pack(side="right")
     retry_button = ui.ActionButton(footer, text="原参数重试", command=lambda: retry_selected(False), kind="secondary", compact=True)
-    retry_button.pack(side="right", padx=(0, 6))
-    open_button = ui.ActionButton(footer, text="打开文件", command=lambda: open_file(False), kind="ghost", compact=True)
-    open_button.pack(side="right", padx=(0, 6))
-    reveal_button = ui.ActionButton(footer, text="定位文件", command=lambda: open_file(True), kind="ghost", compact=True)
-    reveal_button.pack(side="right", padx=(0, 6))
-    copy_button = ui.ActionButton(footer, text="复制来源", command=copy_source, kind="ghost", compact=True)
-    copy_button.pack(side="right", padx=(0, 6))
+    smart_button = ui.ActionButton(footer, text="智能重试", command=lambda: retry_selected(True), kind="primary", compact=True)
     details_button = ui.ActionButton(footer, text="任务详情", command=show_details, kind="ghost", compact=True)
-    details_button.pack(side="right", padx=(0, 6))
+    copy_button = ui.ActionButton(footer, text="复制来源", command=copy_source, kind="ghost", compact=True)
+    open_button = ui.ActionButton(footer, text="打开文件", command=lambda: open_file(False), kind="ghost", compact=True)
+    reveal_button = ui.ActionButton(footer, text="定位文件", command=lambda: open_file(True), kind="ghost", compact=True)
+    action_widgets.extend((active_pause_button, pause_button, top_button, up_button, down_button, remove_button,
+                           resume_button, discard_resume_button, retry_button, smart_button, details_button,
+                           copy_button, open_button, reveal_button))
+    def disabled_outline(event):
+        if str(event.widget.cget("state")) == "disabled":
+            event.widget.configure(highlightbackground=ui.COLOR["button_disabled"])
+    for action in action_widgets:
+        action.bind("<FocusOut>", disabled_outline, add="+")
 
     for button in (active_pause_button, resume_button, discard_resume_button, top_button, up_button, down_button, remove_button, details_button, copy_button, open_button, reveal_button, retry_button, smart_button):
         button.state(["disabled"])
 
     tree.bind("<<TreeviewSelect>>", update_actions)
 
-    def activate_selected(_event=None) -> None:
-        rows = selected_rows()
-        if len(rows) != 1:
-            return
-        if rows[0].get("kind") == "provider" and "resume" in tuple(rows[0].get("providerActions") or ()):
-            resume_selected()
-        elif rows[0].get("kind") == "resume":
-            resume_selected()
-        elif rows[0].get("kind") == "history":
-            open_file(False)
-        elif rows[0].get("kind") == "active":
-            show_details()
+    first_press_identity: tuple | None = None
 
+    def row_under_pointer(event):
+        if tree.identify_region(event.x, event.y) not in {"cell", "tree"}:
+            return None
+        iid = tree.identify_row(event.y)
+        row = row_by_iid.get(iid)
+        return (iid, row) if row is not None else None
+
+    def activation_identity(row: dict[str, Any]) -> tuple:
+        item = row.get("item") or {}
+        return (
+            _row_identity(row), row.get("state"), row.get("recoveryLabel"),
+            tuple(row.get("providerActions") or ()), row.get("sourceUrl"), item.get("filePath"),
+        )
+
+    def remember_pointer_press(event) -> None:
+        nonlocal first_press_identity
+        hit = row_under_pointer(event)
+        first_press_identity = activation_identity(hit[1]) if hit else None
+
+    def activate_selected(event=None):
+        nonlocal first_press_identity
+        if event is None:
+            return "break"
+        hit = row_under_pointer(event)
+        first = first_press_identity
+        first_press_identity = None
+        if hit is None:
+            return "break"
+        iid, row = hit
+        # Tk recognises a double-click by screen coordinates/time, not by
+        # task ID. Scrolling/reordering between the two clicks can put a
+        # different row under the same pixel. Never operate on the prior
+        # selection; treat an unmatched second press as a row selection.
+        if first != activation_identity(row) or tree.selection() != (iid,):
+            if not (event.state & (0x0001 | 0x0004)):  # Shift / Control
+                tree.selection_set(iid)
+                tree.focus(iid)
+                update_actions()
+            return "break"
+        rows = selected_rows()
+        if len(rows) != 1 or _row_identity(rows[0]) != _row_identity(row):
+            return "break"
+        if rows[0].get("kind") == "provider" and "resume" in tuple(rows[0].get("providerActions") or ()):
+            # Starting from zero requires the explicitly labelled action.
+            if row.get("recoveryLabel") not in {"从头下载", "从零开始"} and not selected_aria2_restart():
+                resume_selected()
+        elif row.get("kind") == "resume":
+            if row.get("recoveryLabel") != "重新开始":
+                resume_selected()
+        elif row.get("kind") == "history":
+            open_file(False)
+        elif row.get("kind") == "active":
+            show_details()
+        return "break"
+
+    tree.bind("<Button-1>", remember_pointer_press, add="+")
     tree.bind("<Double-1>", activate_selected)
     query_var.trace_add("write", lambda *_args: refresh(force=True))
     filter_var.trace_add("write", lambda *_args: refresh(force=True))
 
+    pending_tick = None
+    disposed = False
+
     def tick() -> None:
-        if not _window_exists(dialog):
+        nonlocal pending_tick
+        pending_tick = None
+        if disposed or not _window_exists(dialog):
             return
         refresh()
-        dialog.after(750, tick)
+        if not disposed and _window_exists(dialog):
+            pending_tick = dialog.after(750, tick)
+
+    def dispose(event=None) -> None:
+        nonlocal pending_tick, disposed
+        if disposed or (event is not None and event.widget is not dialog):
+            return
+        disposed = True
+        callback, pending_tick = pending_tick, None
+        if callback is not None:
+            dialog.after_cancel(callback)
+        if getattr(window, "_task_center_window", None) is dialog:
+            window._task_center_window = None
 
     def close() -> None:
-        window._task_center_window = None
+        dispose()
         dialog.destroy()
 
+    dialog.bind("<Destroy>", dispose, add="+")
     dialog.protocol("WM_DELETE_WINDOW", close)
     refresh(force=True)
-    dialog.after(750, tick)
+    pending_tick = dialog.after(750, tick)
 
 
 def install_task_center(engine_module):

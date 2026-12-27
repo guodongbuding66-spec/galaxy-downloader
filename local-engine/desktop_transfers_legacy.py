@@ -95,7 +95,7 @@ def _show_transfer_center(window, engine_module) -> None:
         foreground=ui.MUTED,
         padding=(LAYOUT["content"], LAYOUT["inline"]),
     )
-    style.map("Galaxy.TNotebook.Tab", background=[("selected", ui.PANEL_3)], foreground=[("selected", ui.TEXT)])
+    style.map("Galaxy.TNotebook.Tab", background=[("selected", ui.COLOR["selection_fill"])], foreground=[("selected", ui.COLOR["selection_text"])])
     notebook = ttk.Notebook(shell, style="Galaxy.TNotebook")
     notebook.pack(fill="both", expand=True)
 

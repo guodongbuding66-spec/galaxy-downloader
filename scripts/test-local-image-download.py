@@ -16,7 +16,11 @@ import image_download  # noqa: E402
 
 class _BrokenImageResponse:
     def __init__(self) -> None:
-        self.headers = {"Content-Length": "0", "Content-Type": "image/png"}
+        self.headers = Message()
+        self.headers["Content-Length"] = "1000"
+        self.headers["Content-Type"] = "image/png"
+        self.status = 200
+        self.chunked = False
         self._reads = 0
 
     def __enter__(self):
@@ -122,11 +126,11 @@ class LocalImageDownloadPolicyTests(unittest.TestCase):
 
     def test_failed_stream_retries_and_removes_partial_files(self):
         original_validate = image_download.validated_public_http_url
-        original_opener = image_download._OPENER
+        original_opener = image_download._open_image_response
         original_wait = image_download._wait_for_retry
         fake_opener = _BrokenOpener()
         image_download.validated_public_http_url = lambda value: value
-        image_download._OPENER = fake_opener
+        image_download._open_image_response = lambda request: fake_opener.open(request, image_download.REQUEST_TIMEOUT_SECONDS)
         image_download._wait_for_retry = lambda _seconds: None
         image_download._IMAGE_JOB_CANCEL.clear()
         try:
@@ -142,9 +146,10 @@ class LocalImageDownloadPolicyTests(unittest.TestCase):
                 self.assertEqual(fake_opener.calls, image_download.MAX_DOWNLOAD_ATTEMPTS)
                 self.assertEqual(list(target.glob("*.part")), [])
                 self.assertEqual(list(target.glob("*.png")), [])
+                self.assertEqual(list(target.glob(".galaxy-image-*")), [])
         finally:
             image_download.validated_public_http_url = original_validate
-            image_download._OPENER = original_opener
+            image_download._open_image_response = original_opener
             image_download._wait_for_retry = original_wait
             image_download._IMAGE_JOB_CANCEL.clear()
 

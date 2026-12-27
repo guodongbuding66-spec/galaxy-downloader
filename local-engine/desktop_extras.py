@@ -7,7 +7,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Any, Callable
+from typing import Any
 
 import desktop_ui as ui
 from desktop_hooks import (
@@ -28,28 +28,6 @@ STATE_LABELS = {
     "cancelled": "取消",
 }
 
-
-def _tiny_button(master, text: str, command: Callable[[], None], *, disabled: bool = False) -> tk.Button:
-    button = tk.Button(
-        master,
-        text=text,
-        command=command,
-        font=("Segoe UI", 8, "bold"),
-        bg=ui.PANEL_2,
-        fg=ui.SUBTLE,
-        activebackground=ui.PANEL_3,
-        activeforeground=ui.TEXT,
-        disabledforeground=ui.BORDER,
-        relief="flat",
-        bd=0,
-        highlightthickness=0,
-        cursor="hand2" if not disabled else "arrow",
-        padx=3,
-        pady=2,
-    )
-    if disabled:
-        button.configure(state="disabled")
-    return button
 
 
 def _open_path(path: Path, *, select_file: bool = False) -> None:
@@ -159,7 +137,7 @@ def _show_history(window, engine_module) -> None:
         relief="flat",
         font=("Segoe UI", 8, "bold"),
     )
-    style.map("Galaxy.Treeview", background=[("selected", ui.PANEL_3)], foreground=[("selected", ui.TEXT)])
+    style.map("Galaxy.Treeview", background=[("selected", ui.COLOR["selection_fill"])], foreground=[("selected", ui.COLOR["selection_text"])])
 
     columns = ("time", "state", "source", "quality", "file")
     tree = ttk.Treeview(card, columns=columns, show="headings", style="Galaxy.Treeview", selectmode="browse")
@@ -354,6 +332,10 @@ def _toggle_queue_pause(window) -> None:
 
 
 def _sync_pause_state(window) -> None:
+    presentation = getattr(window, "_galaxy_transfer_presentation", None)
+    if presentation is not None:
+        presentation.sync_queue_status()
+        return
     paused = bool(getattr(window, "queue_paused", False))
     button = getattr(window, "_queue_pause_button", None)
     if button is not None:
@@ -401,19 +383,25 @@ def install_desktop_extras(engine_module):
         job_id = str(getattr(queued, "job_id", "") or "")
         if not job_id:
             return
-        down_disabled = index >= len(pending) - 1
-        _tiny_button(
-            row,
-            "↓",
-            lambda value=job_id: getattr(window, "move_queued_job")(value, 1),
-            disabled=down_disabled,
-        ).pack(side="right", padx=(1, 0))
-        _tiny_button(
-            row,
-            "↑",
-            lambda value=job_id: getattr(window, "move_queued_job")(value, -1),
+        actions = getattr(row, "_galaxy_queue_action_area", row)
+        up = ui._queue_row_action(
+            actions, text="↑ 上移",
+            command=lambda value=job_id: getattr(window, "move_queued_job")(value, -1),
             disabled=index == 0,
-        ).pack(side="right", padx=(5, 0))
+        )
+        down = ui._queue_row_action(
+            actions, text="↓ 下移",
+            command=lambda value=job_id: getattr(window, "move_queued_job")(value, 1),
+            disabled=index >= len(pending) - 1,
+        )
+        buttons = getattr(row, "_galaxy_queue_action_buttons", None)
+        if buttons is None:
+            # Preserve the older hook's fallback contract where the caller
+            # supplies a plain row instead of an adaptive action area.
+            down.pack(side="right", padx=(1, 0))
+            up.pack(side="right", padx=(5, 0))
+        else:
+            buttons.update(up=up, down=down)
 
     register_queue_row_hook(window_cls, "desktop-extras", queue_row_hook, order=110)
     register_desktop_presenter(

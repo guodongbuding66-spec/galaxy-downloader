@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import sys
 import time
+import threading
 from urllib.parse import urlparse
 
 import bridge
 import image_download
 import web_document
+from parse_cancellation import cancelled_result, invoke_parser, terminal_parse_result
 from archive_policy import install_archive_policy
 from batch_identity import install_batch_identity_policy, run_batch_identity_self_test
 from batch_input import run_batch_input_self_test
@@ -104,29 +106,23 @@ def _bad_source_url() -> dict[str, object]:
     }
 
 
-def _document_fallback(source_url: str, browser: str):
+def _document_fallback(source_url: str, browser: str, *, cancel_event: threading.Event | None = None):
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
     if not should_try_web_document(source_url):
         return None
 
-    document = parse_web_document(source_url, browser)
-    if document.get("success"):
+    document = invoke_parser(parse_web_document, source_url, browser, cancel_event)
+    if document.get("success") or terminal_parse_result(document):
         return document
 
-    static_auth_required = document.get("code") == "AUTH_REQUIRED"
-    dynamic = parse_dynamic_web_document(source_url, browser)
-    if dynamic.get("success"):
+    dynamic = invoke_parser(parse_dynamic_web_document, source_url, browser, cancel_event)
+    if dynamic.get("success") or terminal_parse_result(dynamic):
         return dynamic
-    if dynamic.get("code") == "BROWSER_COOKIE_UNAVAILABLE":
-        return dynamic
-
-    # Anonymous 401/403 must survive the dynamic attempt so the browser-side
-    # bridge knows to retry explicitly with a logged-in browser profile.
-    if static_auth_required and browser == "none":
-        return document
     return None
 
 
-def _hybrid_parse(source_url: str, browser: str = "none"):
+def _hybrid_parse(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None):
     """Use the correct parser order for media, documents and mixed social posts.
 
     Explicit document/photo routes use the document parser first. Ambiguous
@@ -135,22 +131,26 @@ def _hybrid_parse(source_url: str, browser: str = "none"):
     If yt-dlp finds no playable media, the document parser still gets a chance to
     return a genuine carousel/photo post.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
     if not is_public_http_url(source_url):
         return _bad_source_url()
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
 
     if prefer_media_first(source_url):
-        media = _original_media_parse(source_url, browser)
-        if media.get("success"):
+        media = invoke_parser(_original_media_parse, source_url, browser, cancel_event)
+        if media.get("success") or terminal_parse_result(media):
             return media
-        document = _document_fallback(source_url, browser)
+        document = invoke_parser(_document_fallback, source_url, browser, cancel_event)
         if document is not None:
             return document
         return media
 
-    document = _document_fallback(source_url, browser)
+    document = invoke_parser(_document_fallback, source_url, browser, cancel_event)
     if document is not None:
         return document
-    return _original_media_parse(source_url, browser)
+    return invoke_parser(_original_media_parse, source_url, browser, cancel_event)
 
 
 # LocalBridge resolves this function from the bridge module at request time, so
@@ -251,12 +251,24 @@ engine.post_job_to_running_engine = _single_instance_protocol_handoff
 # be writing at that moment, leaving an orphan process or partial file. Keep the
 # window alive in a cancelling state until both internal job locks are idle.
 _original_close_app = engine.EngineWindow.close_app
+ORIGINAL_IMAGE_PARSE_CLOSE_GRACE_SECONDS = 5.0
+
+
+def _original_image_parser_active(window: engine.EngineWindow) -> bool:
+    return any(worker.is_alive() for worker in getattr(window, "_quick_original_images_workers", ()))
 
 
 def _graceful_close_app(window: engine.EngineWindow) -> None:
     if getattr(window, "_galaxy_close_pending", False):
         return
 
+    setattr(window, "_galaxy_close_pending", True)
+    parse_token = getattr(window, "_quick_parse_token", None)
+    if parse_token is not None:
+        parse_token.set()
+    original_token = getattr(window, "_quick_original_images_token", None)
+    if original_token is not None:
+        original_token.set()
     clear_queue = getattr(window, "clear_queued_jobs", None)
     if callable(clear_queue):
         clear_queue()
@@ -264,11 +276,12 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
     media_active = media_worker_slot_busy(window)
     image_active = _IMAGE_JOB_LOCK.locked()
     cleanup_active = media_cleanup_active(window)
-    if not media_active and not image_active and not cleanup_active:
+    original_parser_active = _original_image_parser_active(window)
+    if not media_active and not image_active and not cleanup_active and not original_parser_active:
         _original_close_app(window)
         return
 
-    setattr(window, "_galaxy_close_pending", True)
+    original_parser_deadline = time.monotonic() + ORIGINAL_IMAGE_PARSE_CLOSE_GRACE_SECONDS
     pausing_for_exit = False
     if window.running:
         pause_for_exit = getattr(window, "pause_for_exit", None)
@@ -284,15 +297,20 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
         window.set_status("Pausing", "Saving resumable download state before exit")
     elif window.running or image_active or cleanup_active:
         window.set_status("Cancelling", "Waiting for local downloads to stop safely before exit")
+    elif original_parser_active:
+        window.set_status("Cancelling", "正在停止网页原图解析…")
     try:
         window.cancel_button.state(["disabled"])
     except Exception:
         pass
 
     def finish_when_idle() -> None:
-        if media_worker_slot_busy(window) or _IMAGE_JOB_LOCK.locked() or media_cleanup_active(window):
+        if (media_worker_slot_busy(window) or _IMAGE_JOB_LOCK.locked() or media_cleanup_active(window)
+                or (_original_image_parser_active(window) and time.monotonic() < original_parser_deadline)):
             window.after(100, finish_when_idle)
             return
+        # A noncooperative system DNS call may outlive the bounded grace.
+        # Its token is already cancelled and Tk will never admit its result.
         _original_close_app(window)
 
     window.after(100, finish_when_idle)

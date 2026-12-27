@@ -2,10 +2,12 @@ from __future__ import annotations
 
 from types import MappingProxyType
 
+from desktop_appearance import read_mode
+
 # Galaxy Native Workbench v1.7.0
 # High-contrast graphite surfaces + one blue operation accent. Semantic colors
 # are reserved for status so the application remains calm and scannable.
-COLOR = MappingProxyType(
+DARK_PALETTE = MappingProxyType(
     {
         "bg": "#0E1116",
         "surface": "#141922",
@@ -37,8 +39,34 @@ COLOR = MappingProxyType(
         "button_disabled": "#1A2130",
         "scroll_thumb": "#64758A",
         "scroll_thumb_hover": "#8699AF",
+        "button_primary_text": "#F7F9FC",
+        "checkmark": "#F7F9FC",
+        "media_preview": "#111827",
+        "media_preview_text": "#8F9AAA",
+        "selection_fill": "#202A3A",
+        "selection_text": "#F7F9FC",
     }
 )
+
+LIGHT_PALETTE = MappingProxyType({
+    "bg": "#E8ECF1", "surface": "#F8FAFC", "surface_raised": "#F0F3F7",
+    "surface_elevated": "#FFFFFF", "border": "#778598", "border_subtle": "#D1D9E4",
+    "text_primary": "#172233", "text_secondary": "#38475A", "text_subtle": "#58687A",
+    "accent": "#285BC1", "accent_hover": "#214DA8", "info": "#245D91",
+    "success": "#1D7751", "warning": "#805710", "danger": "#AD3C46",
+    "danger_hover": "#963039", "focus": "#2557C5", "danger_contrast": "#FFFFFF",
+    "secondary_hover": "#E3EAF4", "on_accent": "#FFFFFF",
+    "button_primary": "#285BC1", "button_primary_hover": "#214DA8",
+    "button_danger": "#FDE9EC", "button_danger_hover": "#F7DDE1", "button_danger_text": "#992D3B",
+    "button_disabled": "#E6EBF1", "scroll_thumb": "#708198", "scroll_thumb_hover": "#596A83",
+    "button_primary_text": "#FFFFFF", "checkmark": "#FFFFFF",
+    "selection_fill": "#285BC1", "selection_text": "#FFFFFF",
+    # A neutral dark preview is content, not application chrome.
+    "media_preview": "#111827", "media_preview_text": "#AFC1D6",
+})
+PALETTES = MappingProxyType({"dark": DARK_PALETTE, "light": LIGHT_PALETTE})
+THEME_MODE = read_mode()
+COLOR = PALETTES[THEME_MODE]
 
 SPACE = MappingProxyType(
     {
@@ -153,7 +181,9 @@ def run_self_test() -> None:
     assert MOTION["fast_ms"] < MOTION["normal_ms"] < MOTION["slow_ms"]
     assert CONTROL["target_min"] >= 44
     assert CONTROL["focus_ring_width"] >= 2
-    assert BG == "#0E1116" and ACCENT == "#4F7DFF" and DANGER == "#E27676"
+    assert DARK_PALETTE["bg"] == "#0E1116" and DARK_PALETTE["accent"] == "#4F7DFF" and DARK_PALETTE["danger"] == "#E27676"
+    assert set(DARK_PALETTE) == set(LIGHT_PALETTE)
+    assert COLOR is PALETTES[THEME_MODE]
     assert font("body") == ("Segoe UI", 11)
     assert font("body_sm", bold=True) == ("Segoe UI", 10, "bold")
     assert target_padding(16) >= CONTROL["button_pad_y"]

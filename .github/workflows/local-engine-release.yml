@@ -34,6 +34,7 @@ jobs:
 
           $tag = "local-engine-v$version"
           $releaseTags = @(gh release list --limit 100 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to verify existing releases' }
           $exists = $releaseTags -contains $tag
 
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -309,13 +310,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          $remoteTag = git ls-remote --tags origin "refs/tags/$env:RELEASE_TAG"
-          if (-not $remoteTag) {
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tagRef = "refs/tags/$env:RELEASE_TAG"
+          $tagState = (python scripts/verify-release-tag.py $env:RELEASE_TAG $env:GITHUB_SHA --allow-missing)
+          if ($LASTEXITCODE -ne 0) { throw 'Release tag or source verification failed' }
+          if ($tagState -eq 'missing') {
             git tag $env:RELEASE_TAG $env:GITHUB_SHA
-            git push origin $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to create release tag' }
+            git push origin ("${tagRef}:${tagRef}")
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to publish release tag' }
+          } elseif ($tagState -ne 'verified') {
+            throw 'Unexpected release tag verification result'
           }
+          python scripts/verify-release-tag.py $env:RELEASE_TAG $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Remote tag does not identify verified build SHA' }
 
           python scripts/test-local-release-notes.py
           if ($LASTEXITCODE -ne 0) { throw "Release notes contract failed" }
 
           gh release create $env:RELEASE_TAG dist/GalaxyLocalEngine-Windows.zip dist/SHA256SUMS.txt --title "Galaxy Local Engine $env:RELEASE_TAG" --notes-file local-engine/RELEASE_NOTES.md --verify-tag
+          if ($LASTEXITCODE -ne 0) { throw "GitHub release was not published successfully" }

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
+import time
 import webbrowser
 from tkinter import ttk
 
-from desktop_design_tokens import COLOR, LAYOUT, TYPE, font, target_padding
+from desktop_design_tokens import COLOR, LAYOUT, THEME_MODE, TYPE, font, target_padding
 from desktop_hooks import run_after_build_ui_hooks
 from media_policy import aria2c_available
 
@@ -30,42 +31,17 @@ def _hairline(master, *, bg=None):
     return tk.Frame(master, height=1, bg=bg or ui.BORDER_SOFT)
 
 
-def _brand_mark(canvas: tk.Canvas) -> None:
+def _brand_mark(canvas: tk.Canvas, side: int) -> None:
+    from desktop_icon_raster import brand_png
     canvas.delete("all")
-    canvas.create_arc(6, 6, 42, 42, start=42, extent=278, style="arc", outline=ui.TEXT, width=4)
-    canvas.create_line(28, 24, 42, 24, fill=ui.TEXT, width=4, capstyle="round")
-    canvas.create_line(33, 12, 33, 31, fill=ui.ACCENT, width=4, capstyle="round")
-    canvas.create_line(27, 25, 33, 31, 39, 25, fill=ui.ACCENT, width=4, joinstyle="round", capstyle="round")
-    canvas.create_line(26, 37, 41, 37, fill=ui.ACCENT, width=3, capstyle="round")
+    logo = tk.PhotoImage(master=canvas, data=brand_png(side, ui.TEXT, ui.ACCENT), format="png")
+    canvas._galaxy_brand_image = logo
+    canvas.create_image(side / 2, side / 2, image=logo)
 
 
 def _make_titlebar_icon(master: tk.Misc, size: int = 32) -> tk.PhotoImage:
-    image = tk.PhotoImage(master=master, width=size, height=size)
-    image.put(ui.BG, to=(0, 0, size, size))
-    white = ui.TEXT
-    blue = ui.ACCENT
-    import math
-
-    cx = cy = size / 2
-    outer = size * 0.39
-    inner = size * 0.29
-    for y in range(size):
-        for x in range(size):
-            dx, dy = x + 0.5 - cx, y + 0.5 - cy
-            distance = (dx * dx + dy * dy) ** 0.5
-            angle = math.degrees(math.atan2(dy, dx)) % 360
-            if inner <= distance <= outer and not (315 <= angle or angle <= 38):
-                image.put(white, (x, y))
-    bar_y = int(size * 0.50)
-    image.put(white, to=(int(size * 0.53), bar_y, int(size * 0.84), bar_y + max(2, size // 11)))
-    shaft_x0, shaft_x1 = int(size * 0.64), int(size * 0.75)
-    image.put(blue, to=(shaft_x0, int(size * 0.24), shaft_x1, int(size * 0.65)))
-    mid = int(size * 0.695)
-    for offset in range(max(2, int(size * 0.15))):
-        y = int(size * 0.55) + offset
-        image.put(blue, to=(mid - offset, y, mid + offset + 1, y + 1))
-    image.put(blue, to=(int(size * 0.54), int(size * 0.78), int(size * 0.85), int(size * 0.86)))
-    return image
+    from desktop_icon_raster import brand_png
+    return tk.PhotoImage(master=master, data=brand_png(size, ui.TEXT, ui.ACCENT), format="png")
 
 
 def _configure_styles(window) -> None:
@@ -74,6 +50,49 @@ def _configure_styles(window) -> None:
         style.theme_use("clam")
     except tk.TclError:
         pass
+    if THEME_MODE == "light":
+        # Third-party and legacy dialogs also use plain Tk/ttk controls.
+        # Theme them when they do not explicitly select a Galaxy style.
+        for resource, value in (
+            ("*background", ui.PANEL), ("*foreground", ui.TEXT),
+            ("*activeBackground", ui.PANEL_2), ("*activeForeground", ui.TEXT),
+            ("*selectBackground", ui.ACCENT), ("*selectForeground", COLOR["on_accent"]),
+            ("*highlightColor", ui.FOCUS),
+        ):
+            window.option_add(resource, value, "interactive")
+        style.configure(".", background=ui.PANEL, foreground=ui.TEXT,
+                        bordercolor=ui.BORDER, fieldbackground=ui.PANEL_3,
+                        lightcolor=ui.PANEL, darkcolor=ui.PANEL,
+                        troughcolor=ui.PANEL_2, selectbackground=ui.ACCENT,
+                        selectforeground=COLOR["on_accent"], focuscolor=ui.FOCUS)
+        style.configure("TFrame", background=ui.PANEL)
+        style.configure("TLabel", background=ui.PANEL, foreground=ui.TEXT)
+        style.configure("TEntry", fieldbackground=ui.PANEL_3, foreground=ui.TEXT,
+                        insertcolor=ui.TEXT)
+        style.configure("TCombobox", fieldbackground=ui.PANEL_3, foreground=ui.TEXT,
+                        background=ui.PANEL_2, arrowcolor=ui.MUTED)
+        for control in ("TEntry", "TCombobox"):
+            style.map(control, fieldbackground=[("disabled", ui.PANEL_2), ("readonly", ui.PANEL_3)],
+                      foreground=[("disabled", ui.SUBTLE), ("readonly", ui.TEXT)],
+                      bordercolor=[("focus", ui.FOCUS)])
+        for control in ("TButton", "TCheckbutton", "TRadiobutton", "TNotebook.Tab"):
+            style.configure(control, background=ui.PANEL, foreground=ui.TEXT)
+            style.map(control, background=[("pressed", ui.PANEL_2), ("active", ui.PANEL_2)],
+                      foreground=[("disabled", ui.SUBTLE)],
+                      bordercolor=[("focus", ui.FOCUS)])
+        style.map("TNotebook.Tab", background=[("selected", COLOR["selection_fill"]), ("active", ui.PANEL_2)],
+                  foreground=[("selected", COLOR["selection_text"]), ("disabled", ui.SUBTLE)])
+        style.configure("TCheckbutton", indicatorcolor=ui.PANEL_3)
+        style.configure("TRadiobutton", indicatorcolor=ui.PANEL_3)
+        style.configure("Treeview", background=ui.PANEL_3, fieldbackground=ui.PANEL_3, foreground=ui.TEXT)
+        style.map("Treeview", background=[("selected", ui.ACCENT)], foreground=[("selected", COLOR["on_accent"])])
+        style.configure("Treeview.Heading", background=ui.PANEL_2, foreground=ui.TEXT)
+        style.map("Treeview.Heading", background=[("active", ui.PANEL)], foreground=[("active", ui.TEXT)])
+        for control in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+            style.configure(control, troughcolor=ui.PANEL, background=COLOR["scroll_thumb"],
+                            bordercolor=ui.PANEL, arrowcolor=ui.TEXT,
+                            lightcolor=COLOR["scroll_thumb"], darkcolor=COLOR["scroll_thumb"])
+            style.map(control, background=[("pressed", COLOR["scroll_thumb_hover"]), ("active", COLOR["scroll_thumb_hover"])])
     # Keep the native clam geometry, arrows, thumb behavior and focus
     # semantics; replace the default light desktop theme colors only.
     scroll = "Galaxy.Vertical.TScrollbar"
@@ -116,21 +135,376 @@ def _configure_styles(window) -> None:
     )
 
 
-def _status_item(master, label: str, ready: bool, *, optional: bool = False) -> tk.Frame:
-    row = tk.Frame(master, bg=ui.PANEL, pady=3)
-    dot = tk.Canvas(row, width=12, height=12, bg=ui.PANEL, bd=0, highlightthickness=0)
-    color = ui.SUCCESS if ready else (ui.SUBTLE if optional else ui.DANGER)
-    dot.create_oval(2, 2, 10, 10, fill=color, outline="")
-    dot.pack(side="left")
-    _label(row, label, size="body_sm", color=ui.MUTED).pack(side="left", padx=(8, 0))
-    return row
+class _ComponentStatusRow:
+    """A named component plus a literal status; never rely only on color."""
+
+    def __init__(self, master, label: str, *, capability=False, optional=False):
+        self.capability = capability
+        self.optional = optional
+        self.row = tk.Frame(master, bg=ui.PANEL, pady=3)
+        self.row.grid_columnconfigure(1, weight=1)
+        ratio = max(1.0, float(master.tk.call("tk", "scaling")) / (96.0 / 72.0))
+        self.side = max(14, round(15 * ratio))
+        self.icon = tk.Canvas(self.row, width=self.side, height=self.side, bg=ui.PANEL, bd=0, highlightthickness=0)
+        self.icon.grid(row=0, column=0, sticky="w")
+        self.name = _label(self.row, label, size="body_sm", color=ui.MUTED, anchor="w")
+        self.name.grid(row=0, column=1, sticky="ew", padx=(7, 5))
+        self.status = _label(self.row, "", size="body_sm", color=ui.SUBTLE, anchor="e")
+        self.status.grid(row=0, column=2, sticky="e")
+        self._last = object()
+
+    def update(self, detected, *, optional=None):
+        if optional is not None:
+            self.optional = optional
+        key = (detected, self.optional)
+        if key == self._last:
+            return
+        self._last = key
+        if detected is None:
+            label, color = "未确认", ui.SUBTLE
+        elif detected:
+            label, color = ("可用" if self.capability else "已检测到"), ui.SUCCESS
+        else:
+            label = "不可用" if self.capability else "未检测到"
+            color = ui.SUBTLE if self.optional else ui.DANGER
+        self.status.configure(text=label, fg=color)
+        size = self.side
+        stroke = max(1, round(size / 12))
+        self.icon.delete("all")
+        self.icon.create_oval(2, 2, size-2, size-2, outline=color, width=stroke)
+        if detected:
+            self.icon.create_line(size*.27, size*.52, size*.43, size*.68, size*.73, size*.35,
+                                  fill=color, width=stroke, capstyle="round", joinstyle="round")
+        elif detected is None or self.optional:
+            self.icon.create_line(size*.32, size*.5, size*.68, size*.5, fill=color, width=stroke)
+        else:
+            self.icon.create_line(size*.5, size*.28, size*.5, size*.56, fill=color, width=stroke, capstyle="round")
+            self.icon.create_oval(size*.44, size*.65, size*.56, size*.77, outline="", fill=color)
 
 
-def _metric(master, title: str, variable: tk.Variable) -> tk.Frame:
-    cell = tk.Frame(master, bg=ui.PANEL_2, padx=14, pady=10, highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
-    _label(cell, title, size="caption", color=ui.SUBTLE, bg=ui.PANEL_2).pack(anchor="w")
-    _label(cell, variable=variable, size="title_sm", weight="bold", bg=ui.PANEL_2).pack(anchor="w", pady=(3, 0))
-    return cell
+class _ComponentStatusPresentation:
+    """Local discovery only; external yt-dlp is not the embedded engine."""
+
+    def __init__(self, parent, engine_module):
+        self.engine = engine_module
+        self.rows = {
+            "ffmpeg": _ComponentStatusRow(parent, "FFmpeg"),
+            "externalYtdlp": _ComponentStatusRow(parent, "yt-dlp（外部）", optional=True),
+            "embeddedYtdlp": _ComponentStatusRow(parent, "内置引擎", capability=True),
+            "aria2": _ComponentStatusRow(parent, "aria2（可选）", optional=True),
+        }
+        for row in self.rows.values():
+            row.row.pack(fill="x")
+        self.next_check = 0.0
+        self.refresh(force=True)
+
+    @staticmethod
+    def _local_check(check):
+        try:
+            return bool(check())
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def refresh(self, *, force=False):
+        now = time.monotonic()
+        if not force and now < self.next_check:
+            return
+        self.next_check = now + 5.0
+        engine = self.engine
+        embedded = callable(getattr(engine, "YoutubeDL", None))
+        self.rows["ffmpeg"].update(self._local_check(lambda: engine.ffmpeg_dir() is not None))
+        self.rows["externalYtdlp"].update(
+            self._local_check(lambda: engine.external_ytdlp_path(engine.app_dir()) is not None), optional=embedded)
+        self.rows["embeddedYtdlp"].update(embedded)
+        self.rows["aria2"].update(self._local_check(lambda: aria2c_available(engine)))
+
+
+class _CurrentTaskActions:
+    """Same commands/controls, a compact state-sensitive action hierarchy."""
+
+    def __init__(self, window, parent):
+        self.window = window
+        self.parent = parent
+        self.cancel = window.cancel_button
+        self.details = window._job_detail_button
+        self.folder = window.folder_button
+        self.file = window._open_file_button
+        self.widgets = (self.cancel, self.details, self.folder, self.file)
+        self._layout = None
+        self._presentation = None
+        for button in self.widgets:
+            button.pack_forget()
+            # Uniform labels and targets without the oversized 2x2 desktop
+            # grid. Existing native focus/hover/pressed behavior is retained.
+            button._normal_padx = 11
+            button.configure(font=font("body_sm", bold=True), padx=11)
+            _compact_shell_action(button)
+        parent.bind("<Configure>", lambda event: self.fit(int(event.width)), add="+")
+        self.fit()
+
+    def fit(self, width=None):
+        width = self.parent.winfo_width() if width is None else width
+        needed = sum(w.winfo_reqwidth() for w in self.widgets) + 3 * 7
+        columns = 4 if width >= needed else 2
+        if columns == self._layout:
+            return
+        self._layout = columns
+        for button in self.widgets:
+            button.grid_forget()
+        for index in range(5):
+            self.parent.grid_columnconfigure(index, weight=0, uniform="", minsize=0)
+        if columns == 4:
+            self.parent.grid_columnconfigure(2, weight=1, minsize=7)
+            self.cancel.grid(row=0, column=0, sticky="w")
+            self.details.grid(row=0, column=1, padx=(7, 0), sticky="w")
+            self.folder.grid(row=0, column=3, padx=(0, 7), sticky="e")
+            self.file.grid(row=0, column=4, sticky="e")
+        else:
+            for index in range(2):
+                self.parent.grid_columnconfigure(index, weight=1, uniform="current-actions")
+            for index, button in enumerate(self.widgets):
+                button.grid(row=index // 2, column=index % 2, sticky="ew",
+                            padx=(0, 7) if index % 2 == 0 else 0,
+                            pady=(0, 5) if index < 2 else 0)
+
+    def update(self, status):
+        # Existing verified-file admission remains authoritative. A partial
+        # result may open its completed item, but never gets full-success
+        # primary emphasis. Legacy completion without a receipt stays neutral.
+        enabled = str(self.file.cget("state")) != "disabled"
+        outcome = status.get("outputOutcome")
+        count = status.get("verifiedOutputCount")
+        complete = (enabled and status.get("state") == "completed" and outcome == "complete"
+                    and type(count) is int and count > 0)
+        partial = enabled and status.get("state") == "failed" and outcome == "partial"
+        presentation = (complete, partial)
+        if presentation == self._presentation:
+            return
+        self._presentation = presentation
+        self.file.set_kind("primary" if complete else "secondary")
+        self.file.configure(text="打开已完成文件" if partial else "打开文件")
+        self.fit()
+
+
+class _TransferPresentation:
+    """Compact status; transfer geometry and metrics exist only when useful.
+
+    Keep the actual bridge status as the source of truth. Showing a progress
+    control is not a substitute for a known total or a verified final file.
+    """
+
+    _ACTIVE = frozenset({"starting", "resuming", "downloading", "processing"})
+    _METRICS = (("速度", "speed"), ("剩余时间", "eta"), ("当前文件已下载", "downloaded"))
+    _UNAVAILABLE = frozenset({"", "—", "-", "n/a", "na", "unknown", "none"})
+
+    def __init__(self, window, current):
+        self.window = window
+        self.current = current
+        self.state_line = tk.Frame(current, bg=ui.PANEL)
+        self.state_line.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
+        self.state_line.grid_columnconfigure(1, weight=1)
+        self.state = _label(self.state_line, variable=window._galaxy_status_display_var,
+                            size="body", weight="bold", color=ui.MUTED, anchor="w")
+        self.detail = _label(self.state_line, variable=window._galaxy_detail_display_var,
+                             size="body_sm", color=ui.MUTED, justify="left",
+                             anchor="nw", wraplength=400)
+        self._state_layout = None
+        self._status_font = tkfont.Font(master=window, font=self.state.cget("font"))
+        self._state_wrap = 0
+        self._detail_wrap = 0
+        self._message_min = tkfont.Font(master=window, font=font("body_sm")).measure("等待下载任务")
+        self._progress_wrap = 0
+
+        self.progress = tk.Frame(current, bg=ui.PANEL)
+        window._percent_text_var = tk.StringVar(value="")
+        self.progress_label = _label(self.progress, variable=window._percent_text_var,
+                                     size="body_sm", weight="bold", color=ui.MUTED,
+                                     anchor="w", justify="left")
+        self.progress_label.pack(fill="x")
+        # Both the number and the bar use the same UI snapshot. The raw
+        # engine variable can advance between these display ticks.
+        self.progress_value = tk.DoubleVar(value=0.0)
+        window._galaxy_progress_indeterminate = False
+        window._galaxy_progress_bar = ttk.Progressbar(
+            self.progress, variable=self.progress_value, maximum=100,
+            style="Galaxy.Horizontal.TProgressbar",
+        )
+        window._galaxy_progress_bar.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+
+        self.metrics = tk.Frame(current, bg=ui.PANEL)
+        self.cells = []
+        for title, key in self._METRICS:
+            cell = tk.Frame(self.metrics, bg=ui.PANEL)
+            _label(cell, title, size="caption", color=ui.SUBTLE, anchor="w", justify="left").pack(anchor="w", fill="x")
+            value = tk.StringVar(value="")
+            label = _label(cell, variable=value, size="body", weight="bold",
+                           justify="left", anchor="w")
+            label.pack(anchor="w", fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+            self.cells.append((key, cell, value, label))
+        self.visible = ()
+        self._metric_layout = None
+        self._metric_wrap = 0
+        self._last_file_state = None
+        self._min_metric_width = max(
+            tkfont.Font(master=window, font=font("caption")).measure(title)
+            for title, _key in self._METRICS
+        ) + 2 * LAYOUT["section"]
+        self.state_line.bind("<Configure>", self._fit, add="+")
+        self.current.bind("<Configure>", self._fit, add="+")
+        self._fit()
+
+    def _fit(self, _event=None):
+        width = self.current.winfo_width()
+        if width <= 1:
+            width = max(160, self.current.winfo_reqwidth())
+        # Actual DPI-scaled labels determine fit. Keep a long translated
+        # status readable rather than squeezing it against the message.
+        state_width = self._status_font.measure(self.window._galaxy_status_display_var.get()) + 2
+        stacked = width < state_width + LAYOUT["content"] + self._message_min
+        if stacked != self._state_layout:
+            self._state_layout = stacked
+            if stacked:
+                self.state.grid(row=0, column=0, columnspan=2, sticky="w")
+                self.detail.grid(row=1, column=0, columnspan=2, sticky="ew",
+                                 padx=LAYOUT["none"], pady=(LAYOUT["micro"], LAYOUT["none"]))
+            else:
+                self.state.grid(row=0, column=0, columnspan=1, sticky="nw")
+                self.detail.grid(row=0, column=1, columnspan=1, sticky="ew",
+                                 padx=(LAYOUT["content"], LAYOUT["none"]), pady=LAYOUT["none"])
+        if width != self._state_wrap:
+            self._state_wrap = width
+            self.state.configure(wraplength=max(1, width))
+        detail_width = max(1, width if stacked else width - state_width - LAYOUT["content"])
+        if detail_width != self._detail_wrap:
+            self._detail_wrap = detail_width
+            self.detail.configure(wraplength=detail_width)
+        if width != self._progress_wrap:
+            self._progress_wrap = width
+            self.progress_label.configure(wraplength=max(1, width))
+
+        if not self.visible:
+            return
+        columns = max(1, min(len(self.visible), (width + LAYOUT["section"]) // self._min_metric_width))
+        layout = (self.visible, columns)
+        if layout != self._metric_layout:
+            self._metric_layout = layout
+            for _, cell, _, _ in self.cells:
+                cell.grid_forget()
+            for column in range(len(self.cells)):
+                self.metrics.grid_columnconfigure(column, weight=0, uniform="")
+            for column in range(columns):
+                self.metrics.grid_columnconfigure(column, weight=1, uniform="transfer")
+            for index, cell_index in enumerate(self.visible):
+                cell = self.cells[cell_index][1]
+                row, column = divmod(index, columns)
+                cell.grid(row=row, column=column, sticky="nsew",
+                          padx=(LAYOUT["none"], LAYOUT["section"] if column < columns - 1 else LAYOUT["none"]),
+                          pady=(LAYOUT["inline"] if row else LAYOUT["none"], LAYOUT["none"]))
+        cell_width = max(1, (width - (columns - 1) * LAYOUT["section"]) // columns)
+        if cell_width != self._metric_wrap:
+            self._metric_wrap = cell_width
+            for _, _, _, label in self.cells:
+                label.configure(wraplength=cell_width)
+
+    def sync_queue_status(self, status=None):
+        if status is None:
+            with self.window._state_lock:
+                status = dict(self.window._bridge_snapshot)
+        state = str(status.get("state") or "ready")
+        active = bool(status.get("busy")) and state not in {"ready", "completed", "failed", "cancelled", "paused"}
+        lock = getattr(self.window, "_queue_lock", None)
+        if lock is None:
+            pending = list(getattr(self.window, "pending_jobs", ()))
+            paused = bool(getattr(self.window, "queue_paused", False))
+        else:
+            with lock:
+                pending = list(getattr(self.window, "pending_jobs", ()))
+                paused = bool(getattr(self.window, "queue_paused", False))
+        waiting = len(pending)
+        summary = f"等待 {waiting} 项" + (" · 暂停" if paused else "")
+        count = f"当前 {int(active)} · 等待 {waiting}" + (" · 已暂停" if paused else "")
+        for name, value in (("_queue_summary_var", summary), ("_queue_count_var", count)):
+            variable = getattr(self.window, name, None)
+            if variable is not None and variable.get() != value:
+                variable.set(value)
+        # Summary, list and clear action must describe the same captured
+        # queue state. The 180 ms transfer/status tick used to publish a
+        # new count while the 650 ms queue tick still showed old actions.
+        clear = getattr(self.window, "_queue_clear_button", None)
+        if clear is not None:
+            clear.state(["!disabled"] if pending else ["disabled"])
+        if getattr(self.window, "_queue_panel", None) is not None:
+            ui._render_queue(self.window, pending)
+        button = getattr(self.window, "_queue_pause_button", None)
+        if button is not None:
+            text = "继续队列" if paused else "完成后暂停" if active else "暂停队列"
+            if str(button.cget("text")) != text:
+                button.configure(text=text)
+
+    def update(self, status):
+        state = str(status.get("state") or "ready")
+        self.sync_queue_status(status)
+        file_state = (state, status.get("verifiedOutputCount"), str(getattr(self.window, "last_path", "") or ""))
+        if file_state != self._last_file_state:
+            self._last_file_state = file_state
+            from desktop_extras import _sync_open_file_state
+            _sync_open_file_state(self.window)
+        actions = getattr(self.window, "_galaxy_current_actions", None)
+        if actions is not None:
+            actions.update(status)
+        components = getattr(self.window, "_galaxy_component_status", None)
+        if components is not None:
+            components.refresh()
+        partial = status.get("outputOutcome") == "partial"
+        color = {
+            "ready": ui.MUTED, "starting": ui.CYAN, "resuming": ui.CYAN,
+            "downloading": ui.CYAN, "processing": ui.CYAN,
+            "completed": ui.SUCCESS, "pausing": COLOR["warning"], "paused": COLOR["warning"],
+            "cancelling": COLOR["warning"], "cancelled": ui.MUTED,
+            "failed": COLOR["warning"] if partial else ui.DANGER,
+        }.get(state, ui.MUTED)
+        if str(self.state.cget("fg")) != color:
+            self.state.configure(fg=color)
+        active = state in self._ACTIVE and bool(status.get("busy"))
+        if active and not self.progress.winfo_manager():
+            self.progress.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
+        elif not active and self.progress.winfo_manager():
+            self.progress.pack_forget()
+
+        visible = []
+        if state == "downloading" and active:
+            for index, (key, _cell, variable, _label_widget) in enumerate(self.cells):
+                value = str(status.get(key) or "").strip()
+                if value.casefold() in self._UNAVAILABLE:
+                    continue
+                if variable.get() != value:
+                    variable.set(value)
+                visible.append(index)
+        self.visible = tuple(visible)
+        if self.visible:
+            if not self.metrics.winfo_manager():
+                self.metrics.pack(fill="x", pady=(LAYOUT["content"], LAYOUT["none"]))
+        else:
+            if self.metrics.winfo_manager():
+                self.metrics.pack_forget()
+            self._metric_layout = None
+        self._fit()
+        determinate_file = (state == "downloading" and status.get("progressDeterminate")
+                            and status.get("progressScope") == "file")
+        reduced_motion = bool(getattr(self.window, "_galaxy_reduced_motion", False))
+        bar = self.window._galaxy_progress_bar
+        show_bar = active and (determinate_file or not reduced_motion)
+        if show_bar and not bar.winfo_manager():
+            bar.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        elif not show_bar and bar.winfo_manager():
+            bar.pack_forget()
+        if determinate_file and active:
+            progress = max(0.0, min(99.0, float(status.get("progress") or 0.0)))
+            if self.progress_value.get() != progress:
+                self.progress_value.set(progress)
+        # Only genuine preparation/download/processing can animate. A
+        # paused, cancelled, failed or finished receipt never keeps spinning.
+        return bool(active and not determinate_file and not reduced_motion)
 
 
 def _scroll_surface(parent, *, bg, padding=12):
@@ -286,37 +660,11 @@ def _compact_shell_action(button):
 
 
 def _nav_icon(window, key: str):
-    # Small consistent linear icons rendered at the current native DPI.
+    from desktop_icon_raster import nav_png
     ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
-    side = max(16, round(16 * ratio))
-    gap = max(6, round(6 * ratio))
-    stroke = max(1, round(1.35 * ratio))
-    image = tk.PhotoImage(master=window, width=side + gap, height=side)
-
-    def path(points):
-        for (x0, y0), (x1, y1) in zip(points, points[1:]):
-            for step in range(side + 1):
-                t = step / side
-                x = round((x0 + (x1 - x0) * t) * (side - stroke) / 16)
-                y = round((y0 + (y1 - y0) * t) * (side - stroke) / 16)
-                image.put(ui.MUTED, to=(x, y, min(side, x+stroke), min(side, y+stroke)))
-
-    glyphs = {
-        "在线": (((2, 5), (5, 2), (11, 2), (14, 5), (14, 11), (11, 14), (5, 14), (2, 11), (2, 5)),
-                   ((2, 8), (14, 8)), ((8, 2), (5, 5), (5, 11), (8, 14), (11, 11), (11, 5), (8, 2))),
-        "复制": (((6, 1), (14, 1), (14, 10)), ((2, 5), (10, 5), (10, 15), (2, 15), (2, 5))),
-        "设置": (((2, 4), (14, 4)), ((2, 8), (14, 8)), ((2, 12), (14, 12)),
-                   ((5, 2), (5, 6)), ((10, 6), (10, 10)), ((6, 10), (6, 14))),
-        "日志": (((3, 1), (12, 1), (14, 3), (14, 15), (3, 15), (3, 1)),
-                   ((6, 5), (11, 5)), ((6, 8), (11, 8)), ((6, 11), (11, 11))),
-        "磁盘": (((2, 3), (14, 3), (14, 13), (2, 13), (2, 3)), ((2, 9), (14, 9)), ((5, 11), (6, 11))),
-        "工具": (((2, 2), (6, 2), (6, 6), (2, 6), (2, 2)), ((10, 2), (14, 2), (14, 6), (10, 6), (10, 2)),
-                   ((2, 10), (6, 10), (6, 14), (2, 14), (2, 10)), ((10, 10), (14, 10), (14, 14), (10, 14), (10, 10))),
-        "去水印": (((2, 10), (8, 3), (14, 8), (8, 14), (5, 14), (2, 10)), ((6, 6), (11, 11)), ((8, 14), (15, 14))),
-    }
-    for line in glyphs.get(key, glyphs["工具"]):
-        path(line)
-    return image
+    side = max(16, min(64, round(16 * ratio)))
+    gap = max(6, min(24, round(6 * ratio)))
+    return tk.PhotoImage(master=window, data=nav_png(key, side, gap, ui.MUTED), format="png")
 
 
 def _flatten_navigation(window, parent):
@@ -332,6 +680,7 @@ def _flatten_navigation(window, parent):
         button._hover = ui.PANEL_3
         button._outline = ui.BG
         button.configure(image=icon, compound="left", anchor="w", padx=7,
+                         font=font("body_sm"),
                          bg=ui.BG, fg=ui.MUTED, activebackground=ui.PANEL_3,
                          activeforeground=ui.TEXT, highlightbackground=ui.BG)
         _compact_shell_action(button)
@@ -369,7 +718,7 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         padx=14,
         pady=12,
         highlightthickness=1,
-        highlightbackground=ui.BORDER,
+        highlightbackground=ui.BORDER_SOFT,
     )
     if header is not None and header.winfo_exists():
         panel.pack(fill="x", after=header, pady=(12, 0))
@@ -384,13 +733,6 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     title_block = tk.Frame(head, bg=ui.PANEL_2)
     title_block.pack(side="left", fill="x", expand=True)
     _label(title_block, "快速下载", size="title_sm", weight="bold", bg=ui.PANEL_2).pack(anchor="w")
-    _label(
-        title_block,
-        "粘贴网页链接，本机解析真实图片、视频和音频资源",
-        size="body_sm",
-        color=ui.MUTED,
-        bg=ui.PANEL_2,
-    ).pack(anchor="w", pady=(3, 0))
     badge = tk.Label(
         head,
         text="LOCAL",
@@ -403,10 +745,15 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     badge.pack(side="right", anchor="n")
 
     url_row = tk.Frame(panel, bg=ui.PANEL_2)
-    url_row.pack(fill="x", pady=(8, 0))
+    url_row.pack(fill="x", pady=(LAYOUT["inline"], 0))
+    window._quick_url_row = url_row
     url_row.grid_columnconfigure(1, weight=1)
-    _label(url_row, "链接", size="caption", color=ui.MUTED, bg=ui.PANEL_2).grid(row=0, column=0, sticky="w", padx=(0, 8))
+    _label(url_row, "链接", size="body_sm", color=ui.MUTED, bg=ui.PANEL_2).grid(row=0, column=0, sticky="w", padx=(0, 8))
     window._quick_url_var = tk.StringVar()
+    # Decorative card boundaries remain quiet. The dark palette's normal
+    # border is only 1.37:1 against the elevated input fill; reuse its
+    # already approved scroll-thumb tone solely for interactive inputs.
+    control_edge = COLOR["scroll_thumb"] if THEME_MODE == "dark" else ui.BORDER
     entry = tk.Entry(
         url_row,
         textvariable=window._quick_url_var,
@@ -414,12 +761,12 @@ def _build_quick_panel_v17(window, engine_module) -> None:
         bg=ui.PANEL_3,
         fg=ui.TEXT,
         insertbackground=ui.TEXT,
-        selectbackground=ui.ACCENT,
-        selectforeground="#FFFFFF",
+        selectbackground=COLOR["button_primary"],
+        selectforeground=COLOR["button_primary_text"],
         relief="flat",
         bd=0,
         highlightthickness=2,
-        highlightbackground=ui.BORDER,
+        highlightbackground=control_edge,
         highlightcolor=ui.FOCUS,
     )
     entry.grid(row=0, column=1, sticky="ew", ipady=9)
@@ -437,22 +784,74 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     window._quick_parse_button.grid(row=0, column=3, padx=(8, 0))
     entry.bind("<Return>", lambda _event: quick._parse_quick_url(window, engine_module))
 
+    # Pending parses retain the primary target in place and expose a
+    # separate cancellation action beside their truthful status. Reserving
+    # its natural slot avoids shifting the workbench as it appears/disappears.
+    window._quick_state_var = tk.StringVar(value="等待链接 · 不会在后台读取剪贴板或自动联网")
+    status_row = tk.Frame(panel, bg=ui.PANEL_2)
+    status_row.pack(fill="x", pady=(LAYOUT["inline"], 0))
+    window._quick_status_row = status_row
+    status_row.grid_columnconfigure(0, weight=1)
+    status_label = _label(status_row, variable=window._quick_state_var, size="body", color=ui.CYAN,
+                          bg=ui.PANEL_2, wraplength=620, justify="left", anchor="w")
+    status_label.grid(row=0, column=0, sticky="ew")
+    window._galaxy_quick_status_label = status_label
+    cancel_parse = ui.ActionButton(status_row, text="取消解析", kind="ghost",
+                                   command=lambda: quick._cancel_quick_parse(window), compact=True)
+    _compact_shell_action(cancel_parse)
+    cancel_parse.grid(row=0, column=1, sticky="e", padx=(8, 0))
+    reserved = cancel_parse.winfo_reqwidth() + 8
+    status_row.grid_columnconfigure(1, minsize=reserved)
+    # At high DPI an ordinary idle/paste explanation occupies two lines
+    # while the pending status occupies one. Keep both in the same natural
+    # two-line slot; longer genuine errors still grow and wrap normally.
+    status_font = tkfont.Font(master=window, font=status_label.cget("font"))
+    label_edge = 2 * (int(status_label.cget("pady")) + int(status_label.cget("bd")) + int(status_label.cget("highlightthickness")))
+    status_row.grid_rowconfigure(0, minsize=max(cancel_parse.winfo_reqheight(),
+                                                 2 * int(status_font.metrics("linespace")) + label_edge))
+    window._quick_parse_cancel_button = cancel_parse
+    cancel_parse.grid_remove()
+
+    # The work begins with a real input, not a stack of introductory copy.
+    # Keep the complete explanation just after the action/phase row.
+    description = _label(panel, "粘贴网页链接，本机解析真实图片、视频和音频资源",
+                         size="body", color=ui.MUTED, bg=ui.PANEL_2,
+                         anchor="w", justify="left", wraplength=620)
+    description.pack(fill="x", pady=(LAYOUT["inline"], 0))
+    window._quick_description_label = description
+
+    def wrap_quick(event):
+        width = max(100, event.width - 2 * int(panel.cget("padx")) - 4)
+        if int(description.cget("wraplength")) != width:
+            description.configure(wraplength=width)
+    def wrap_status(event):
+        width = max(60, event.width - reserved - 2)
+        if int(status_label.cget("wraplength")) != width:
+            status_label.configure(wraplength=width)
+    panel.bind("<Configure>", wrap_quick, add="+")
+    status_row.bind("<Configure>", wrap_status, add="+")
+
+    combo_style = "Workbench.Galaxy.TCombobox"
+    input_style = ttk.Style(window)
+    input_style.configure(combo_style, padding=(10, 10), bordercolor=control_edge,
+                          lightcolor=control_edge, darkcolor=control_edge)
+    input_style.map(combo_style, bordercolor=[("focus", ui.FOCUS)])
     controls = tk.Frame(panel, bg=ui.PANEL_2)
     controls.pack(fill="x", pady=(8, 0))
     settings = tk.Frame(controls, bg=ui.PANEL_2)
     settings.pack(fill="x")
-    login_label = _label(settings, "登录环境", size="caption", color=ui.MUTED, bg=ui.PANEL_2)
+    login_label = _label(settings, "登录环境", size="body_sm", color=ui.MUTED, bg=ui.PANEL_2)
     window._quick_browser_var = tk.StringVar(value=quick._BROWSER_BY_KEY["none"])
     login_combo = ttk.Combobox(
         settings, textvariable=window._quick_browser_var, values=tuple(quick._BROWSER_LABELS),
-        state="readonly", width=18, style="Galaxy.TCombobox",
+        state="readonly", width=18, style=combo_style,
     )
-    profile_label = _label(settings, "下载方案", size="caption", color=ui.MUTED, bg=ui.PANEL_2)
+    profile_label = _label(settings, "下载方案", size="body_sm", color=ui.MUTED, bg=ui.PANEL_2)
     window._quick_profile_var = tk.StringVar(value=quick._AUTO_PROFILE_LABEL)
     window._quick_profile_ids = {quick._AUTO_PROFILE_LABEL: ""}
     window._quick_profile_combo = ttk.Combobox(
         settings, textvariable=window._quick_profile_var, values=(quick._AUTO_PROFILE_LABEL,),
-        state="readonly", width=19, style="Galaxy.TCombobox",
+        state="readonly", width=19, style=combo_style,
     )
     refresh = ui.ActionButton(settings, text="刷新",
                               command=lambda: quick._refresh_quick_profiles(window, engine_module),
@@ -489,46 +888,162 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     window._galaxy_quick_settings = settings
     window._galaxy_login_combo = login_combo
 
-    window._quick_state_var = tk.StringVar(value="等待链接 · 不会在后台读取剪贴板或自动联网")
-    _label(
-        panel,
-        variable=window._quick_state_var,
-        size="body_sm",
-        color=ui.CYAN,
-        bg=ui.PANEL_2,
-        wraplength=400,
-        justify="left",
-    ).pack(anchor="w", pady=(8, 0))
 
     preview_panel = tk.Frame(panel, bg=ui.PANEL_3, padx=15, pady=13, highlightthickness=1, highlightbackground=ui.BORDER)
     window._quick_preview_panel = preview_panel
     window._quick_title_var = tk.StringVar()
     window._quick_meta_var = tk.StringVar()
-    _label(preview_panel, variable=window._quick_title_var, size="title_sm", weight="bold", bg=ui.PANEL_3, wraplength=400, justify="left").pack(anchor="w")
-    _label(preview_panel, variable=window._quick_meta_var, size="body_sm", color=ui.MUTED, bg=ui.PANEL_3).pack(anchor="w", pady=(4, 10))
+    title_region = tk.Frame(preview_panel, bg=ui.PANEL_3)
+    title_region.pack(fill="x")
+    window._quick_title_display_var = tk.StringVar()
+    title = _label(title_region, variable=window._quick_title_display_var, size="title_sm", weight="bold",
+                   bg=ui.PANEL_3, wraplength=620, justify="left", anchor="w")
+    title.pack(fill="x")
+    window._quick_title_label = title
+    title_font = tkfont.Font(master=window, font=title.cget("font"))
+    expanded_title = False
+    title_width = 620
+
+    def title_lines(value, width):
+        # Use actual native font measurements, including CJK glyphs. Keep
+        # breaks at word boundaries where possible; a long unbroken title
+        # can still wrap by character, as the native Label does.
+        lines = []
+        line = ""
+        for word in value.split(" "):
+            token = word if not line else " " + word
+            if title_font.measure(line + token) <= width:
+                line += token
+                continue
+            if line:
+                lines.append(line)
+                if len(lines) >= 4:
+                    return lines
+                line = ""
+            if title_font.measure(word) <= width:
+                line = word
+                continue
+            for ch in word:
+                if line and title_font.measure(line + ch) > width:
+                    lines.append(line)
+                    if len(lines) >= 4:
+                        return lines
+                    line = ""
+                line += ch
+        if line or not lines:
+            lines.append(line)
+        return lines
+
+    def update_title():
+        try:
+            if not title.winfo_exists():
+                return
+            full = window._quick_title_var.get()
+            raw = getattr(getattr(window, "_quick_preview", None), "title", full)
+            capped = isinstance(raw, str) and len(raw) > len(full) and raw.startswith(full)
+            width = max(100, title_width-8)
+            lines = title_lines(full, width)
+            long = capped or len(lines) > 3
+            if long and not expanded_title:
+                # Two measured lines leave room for format controls in the
+                # constrained native viewport. The original title variable
+                # is never altered, and explicit disclosure shows it whole.
+                first = lines[0]
+                second = lines[1]
+                while second and title_font.measure(second + "…") > width:
+                    second = second[:-1]
+                display = first + "\n" + second.rstrip() + "…"
+            else:
+                display = full + ("\n…（标题过长，此处仅展示前 2000 字符）" if capped else "")
+            if window._quick_title_display_var.get() != display:
+                window._quick_title_display_var.set(display)
+            if long:
+                if capped:
+                    title_toggle.configure(text="收起标题（前2000字）" if expanded_title else "展开标题（前2000字）")
+                else:
+                    title_toggle.configure(text="收起完整标题" if expanded_title else "展开完整标题")
+                if not title_toggle.winfo_manager():
+                    title_toggle.pack(before=title, anchor="e", pady=(0, 2))
+            elif title_toggle.winfo_manager():
+                if window.focus_get() is title_toggle:
+                    candidate = getattr(window, "_quick_video_combo", entry)
+                    if str(candidate.cget("state")) == "disabled":
+                        candidate = entry
+                    candidate.focus_set()
+                title_toggle.pack_forget()
+        except tk.TclError:
+            return
+
+    def toggle_title():
+        nonlocal expanded_title
+        expanded_title = not expanded_title
+        update_title()
+
+    title_toggle = ui.ActionButton(title_region, text="展开完整标题", command=toggle_title,
+                                   kind="ghost", compact=True)
+    _compact_shell_action(title_toggle)
+    window._quick_title_toggle = title_toggle
+
+    def changed_title(*_args):
+        nonlocal expanded_title
+        expanded_title = False
+        update_title()
+    window._quick_title_var.trace_add("write", changed_title)
+    meta = _label(preview_panel, variable=window._quick_meta_var, size="body_sm", color=ui.MUTED,
+                  bg=ui.PANEL_3, wraplength=620, justify="left", anchor="w")
+    meta.pack(fill="x", pady=(4, 10))
 
     format_row = tk.Frame(preview_panel, bg=ui.PANEL_3)
     format_row.pack(fill="x")
-    format_row.grid_columnconfigure(1, weight=1)
-    format_row.grid_columnconfigure(3, weight=1)
-    _label(format_row, "视频", size="caption", color=ui.SUBTLE, bg=ui.PANEL_3).grid(row=0, column=0, sticky="w")
+    video_label = _label(format_row, "视频", size="body_sm", color=ui.MUTED, bg=ui.PANEL_3)
     window._quick_video_var = tk.StringVar()
-    window._quick_video_combo = ttk.Combobox(format_row, textvariable=window._quick_video_var, state="disabled", style="Galaxy.TCombobox")
-    window._quick_video_combo.grid(row=0, column=1, sticky="ew", padx=(8, 16))
-    _label(format_row, "音频", size="caption", color=ui.SUBTLE, bg=ui.PANEL_3).grid(row=0, column=2, sticky="w")
+    window._quick_video_combo = ttk.Combobox(format_row, textvariable=window._quick_video_var,
+                                              width=16, state="disabled", style=combo_style)
+    audio_label = _label(format_row, "音频", size="body_sm", color=ui.MUTED, bg=ui.PANEL_3)
     window._quick_audio_var = tk.StringVar()
-    window._quick_audio_combo = ttk.Combobox(format_row, textvariable=window._quick_audio_var, state="disabled", style="Galaxy.TCombobox")
-    window._quick_audio_combo.grid(row=0, column=3, sticky="ew", padx=(8, 0))
+    window._quick_audio_combo = ttk.Combobox(format_row, textvariable=window._quick_audio_var,
+                                              width=16, state="disabled", style=combo_style)
+    format_layout = None
+    def fit_formats(event=None):
+        nonlocal format_layout
+        width = event.width if event is not None else format_row.winfo_width()
+        required = sum(w.winfo_reqwidth() for w in (video_label, audio_label, window._quick_video_combo, window._quick_audio_combo)) + 32
+        wide = width >= required
+        if wide == format_layout:
+            return
+        format_layout = wide
+        for col in range(4):
+            format_row.grid_columnconfigure(col, weight=0)
+        format_row.grid_columnconfigure(1, weight=1)
+        video_label.grid(row=0, column=0, sticky="w", pady=2)
+        if wide:
+            format_row.grid_columnconfigure(3, weight=1)
+            window._quick_video_combo.grid(row=0, column=1, sticky="ew", padx=(8, 16), pady=2)
+            audio_label.grid(row=0, column=2, sticky="w", pady=2)
+            window._quick_audio_combo.grid(row=0, column=3, sticky="ew", padx=(8, 0), pady=2)
+        else:
+            window._quick_video_combo.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=2)
+            audio_label.grid(row=1, column=0, sticky="w", pady=2)
+            window._quick_audio_combo.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=2)
+    format_row.bind("<Configure>", fit_formats, add="+")
+    fit_formats()
 
     footer = tk.Frame(preview_panel, bg=ui.PANEL_3)
     footer.pack(fill="x", pady=(12, 0))
-    _label(
-        footer,
-        "优先真实 format_id；商品图会尝试原尺寸 CDN 变体并自动回退。",
-        size="caption",
-        color=ui.SUBTLE,
-        bg=ui.PANEL_3,
-    ).pack(anchor="w", fill="x", pady=(0, 6))
+    footer_note = _label(footer, "优先真实 format_id；商品图会尝试原尺寸 CDN 变体并自动回退。",
+                         size="body_sm", color=ui.SUBTLE, bg=ui.PANEL_3,
+                         wraplength=620, anchor="w", justify="left")
+    footer_note.pack(fill="x", pady=(0, 6))
+    def wrap_preview(event):
+        nonlocal title_width
+        width = max(100, event.width - 2 * int(preview_panel.cget("padx")) - 4)
+        for label in (title, meta, footer_note):
+            if int(label.cget("wraplength")) != width:
+                label.configure(wraplength=width)
+        if width != title_width:
+            title_width = width
+            update_title()
+    preview_panel.bind("<Configure>", wrap_preview, add="+")
     window._quick_download_button = ui.ActionButton(
         footer,
         text="下载所选内容",
@@ -584,12 +1099,16 @@ def install_native_desktop_v17(engine_module, ui_module):
         header.pack(fill="x")
         identity = tk.Frame(header, bg=ui.BG)
         identity.pack(side="left", fill="x", expand=True)
-        mark = tk.Canvas(identity, width=48, height=48, bg=ui.BG, bd=0, highlightthickness=0)
-        mark.pack(side="left", padx=(0, 14))
-        _brand_mark(mark)
+        ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
+        mark_size = max(38, min(64, round(38 * ratio)))
+        mark = tk.Canvas(identity, width=mark_size, height=mark_size, bg=ui.BG, bd=0, highlightthickness=0)
+        mark.pack(side="left", padx=(0, 12))
+        _brand_mark(mark, mark_size)
+        window._galaxy_brand_canvas = mark
         copy = tk.Frame(identity, bg=ui.BG)
         copy.pack(side="left", anchor="w")
-        _label(copy, "Galaxy Local Engine", size="title", weight="bold", bg=ui.BG).pack(anchor="w")
+        window._galaxy_brand_title = _label(copy, "Galaxy Local Engine", size="title_sm", weight="bold", bg=ui.BG)
+        window._galaxy_brand_title.pack(anchor="w")
         _label(
             copy,
             f"本机媒体工作台  ·  Engine {engine_module.VERSION}  ·  UI {NATIVE_UI_REVISION}",
@@ -636,30 +1155,6 @@ def install_native_desktop_v17(engine_module, ui_module):
         main_outer.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
         rail_outer, rail = _scroll_surface(body, bg=ui.PANEL, padding=12)
         rail_outer.grid(row=0, column=2, sticky="nsew")
-        current_layout = None
-
-        def reflow(event=None):
-            nonlocal current_layout
-            width = body.winfo_width()
-            if width <= 1:
-                return
-            # A physical 1366px display at 200% DPI has far less room for
-            # three columns than a 1366px display at 100%; keep the rail
-            # inline only when the scaled layout has enough actual pixels.
-            ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
-            compact = width < round(1140 * ratio)
-            rail_width = 0 if compact else round(280 * ratio)
-            layout_key = (compact, rail_width)
-            if layout_key == current_layout:
-                return
-            current_layout = layout_key
-            body.grid_columnconfigure(2, minsize=rail_width)
-            body.grid_rowconfigure(0, weight=3 if compact else 1)
-            body.grid_rowconfigure(1, weight=1 if compact else 0, minsize=145 if compact else 0)
-            nav_outer.grid_configure(rowspan=2 if compact else 1)
-            rail_outer.grid_configure(row=1 if compact else 0, column=1 if compact else 2, pady=(8, 0) if compact else 0, padx=(0, 10) if compact else 0)
-
-        body.bind("<Configure>", reflow, add="+")
 
         section_head = tk.Frame(main, bg=ui.PANEL)
         section_head.pack(fill="x")
@@ -676,31 +1171,9 @@ def install_native_desktop_v17(engine_module, ui_module):
         _label(current_head, variable=window._queue_summary_var, size="body_sm", color=ui.MUTED).pack(side="right")
         window._galaxy_status_display_var = tk.StringVar(value="就绪")
         window._galaxy_detail_display_var = tk.StringVar(value="等待下载任务")
-        _label(current, variable=window._galaxy_status_display_var, size="title", weight="bold").pack(anchor="w", pady=(12, 0))
-        _label(
-            current,
-            variable=window._galaxy_detail_display_var,
-            size="body",
-            color=ui.MUTED,
-            justify="left",
-            anchor="w",
-            wraplength=820,
-        ).pack(fill="x", pady=(4, 12))
+        window._galaxy_transfer_presentation = _TransferPresentation(window, current)
 
-        progress = tk.Frame(current, bg=ui.PANEL)
-        progress.pack(fill="x")
-        window._galaxy_progress_bar = ttk.Progressbar(progress, variable=window.percent_var, maximum=100, style="Galaxy.Horizontal.TProgressbar")
-        window._galaxy_progress_bar.pack(fill="x")
-        window._percent_text_var = tk.StringVar(value="0%")
-        _label(progress, variable=window._percent_text_var, size="body_sm", weight="bold", color=ui.MUTED).pack(anchor="e", pady=(5, 0))
-
-        metrics = tk.Frame(current, bg=ui.PANEL)
-        metrics.pack(fill="x", pady=(12, 0))
-        for index, (title, variable) in enumerate((("速度", window.speed_var), ("剩余时间", window.eta_var), ("当前文件已下载", window.size_var))):
-            metrics.grid_columnconfigure(index, weight=1)
-            _metric(metrics, title, variable).grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 8, 0))
-
-        _hairline(main).pack(fill="x", pady=(18, 14))
+        _hairline(main).pack(fill="x", pady=(LAYOUT["content"], LAYOUT["inline"]))
         advanced = tk.Frame(main, bg=ui.PANEL)
         advanced.pack(fill="x")
         window._advanced_open = False
@@ -730,12 +1203,22 @@ def install_native_desktop_v17(engine_module, ui_module):
         )
         toggle.pack(side="left")
         window._advanced_summary_var = tk.StringVar(value="片段 · 章节 · 字幕/音轨 · SponsorBlock · aria2c")
-        _label(advanced, variable=window._advanced_summary_var, size="caption", color=ui.SUBTLE, wraplength=400, justify="left").pack(anchor="w", pady=(0, 4))
+        advanced_summary = _label(advanced, variable=window._advanced_summary_var, size="body_sm",
+                                  color=ui.SUBTLE, wraplength=620, justify="left", anchor="w")
+        advanced_summary.pack(fill="x", pady=(0, 4))
+        def wrap_advanced_summary(event):
+            width = max(100, event.width - 4)
+            if int(advanced_summary.cget("wraplength")) != width:
+                advanced_summary.configure(wraplength=width)
+        advanced.bind("<Configure>", wrap_advanced_summary, add="+")
         window._advanced_panel = tk.Frame(advanced, bg=ui.PANEL_2, padx=16, pady=16, highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
         ui._build_advanced_panel(window, engine_module)
 
         actions = tk.Frame(main, bg=ui.PANEL)
-        actions.pack(fill="x", side="bottom", pady=(18, 0))
+        # Keep the original main parent: quick-download hooks locate it
+        # via cancel_button.master.master. In visual order these controls
+        # immediately follow the current task, before secondary settings.
+        actions.pack(fill="x", after=current, pady=(LAYOUT["inline"], LAYOUT["none"]))
         window.cancel_button = ui.ActionButton(actions, text="取消任务", command=window.cancel, kind="danger")
         window.cancel_button.pack(side="left")
         window.cancel_button.state(["disabled"])
@@ -761,13 +1244,144 @@ def install_native_desktop_v17(engine_module, ui_module):
         _label(runtime_box, "本机组件", size="title_sm", weight="bold").pack(anchor="w")
         component_rows = tk.Frame(runtime_box, bg=ui.PANEL)
         component_rows.pack(fill="x", pady=(8, 12))
-        _status_item(component_rows, "FFmpeg", engine_module.ffmpeg_dir() is not None).pack(anchor="w")
-        _status_item(component_rows, "yt-dlp", engine_module.external_ytdlp_path(engine_module.app_dir()) is not None).pack(anchor="w")
-        _status_item(component_rows, "aria2（可选）", aria2c_available(engine_module), optional=True).pack(anchor="w")
+        window._galaxy_component_status = _ComponentStatusPresentation(component_rows, engine_module)
         window._latest_var = tk.StringVar(value=f"Engine {engine_module.VERSION} · UI {NATIVE_UI_REVISION}")
         _label(runtime_box, variable=window._latest_var, size="caption", color=ui.SUBTLE).pack(anchor="w", pady=(0, 8))
         window._update_button = ui.ActionButton(runtime_box, text="检查稳定版更新", command=lambda: ui._check_update(window, engine_module), kind="ghost", compact=True)
         window._update_button.pack(fill="x")
+
+        # Three columns stay intact on genuinely wide displays. A compact
+        # window uses one full-height work surface at a time; an empty queue
+        # must not permanently consume the lower third of the primary pane.
+        # No widget/command is cloned or rebuilt when switching.
+        window._compact_workbench_main = main_outer
+        window._compact_workbench_queue = rail_outer
+        window._compact_workbench_view = "workspace"
+        compact_bar = tk.Frame(body, bg=ui.PANEL, padx=10, pady=3)
+        compact_bar.grid_columnconfigure(0, weight=1)
+        count_label = _label(compact_bar, variable=window._queue_count_var,
+                             size="body_sm", color=ui.MUTED, bg=ui.PANEL,
+                             justify="left", anchor="w", wraplength=330)
+        count_label.grid(row=0, column=0, sticky="ew")
+        window._compact_workbench_count_label = count_label
+        switch_labels = {"workspace": "队列与组件  ›", "queue": "‹  返回工作区"}
+        current_layout = None
+
+        def show_view(view):
+            if view not in switch_labels:
+                return
+            window._compact_workbench_view = view
+            reflow()
+
+        # Explicit preview handoffs can request the workspace. Background
+        # queue updates never call this function or take over the user's view.
+        window._show_compact_workbench_view = show_view
+
+        def switch_view():
+            if current_layout is None or not current_layout[0]:
+                return
+            show_view("queue" if window._compact_workbench_view == "workspace" else "workspace")
+
+        switch = ui.ActionButton(compact_bar, text=switch_labels["workspace"],
+                                 command=switch_view, kind="secondary", compact=True)
+        _compact_shell_action(switch)
+        switch.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        # Reserve both measured action labels; the counter's wrapping and
+        # action location do not jump when the selected view changes.
+        switch_width = switch.winfo_reqwidth()
+        switch.configure(text=switch_labels["queue"])
+        switch_width = max(switch_width, switch.winfo_reqwidth())
+        switch.configure(text=switch_labels["workspace"])
+        compact_bar.grid_columnconfigure(1, minsize=switch_width+8)
+        window._compact_workbench_switch = switch
+
+        def fit_count(event):
+            width = max(1, event.width-2)
+            if int(count_label.cget("wraplength")) != width:
+                count_label.configure(wraplength=width)
+        count_label.bind("<Configure>", fit_count, add="+")
+
+        def within_surface(path, surface):
+            return path == str(surface) or path.startswith(str(surface) + ".")
+
+        def remember_wide_pane(event):
+            # A modeless dialog, the navigation rail or the OS can own
+            # focus by the time a Configure event narrows the workbench.
+            # Remember only the *actual* last focused work surface. Do not
+            # move focus or switch views on a FocusIn notification.
+            if current_layout is None or current_layout[0]:
+                return
+            path = str(event.widget)
+            if path != str(window.tk.call("focus")):
+                return
+            if within_surface(path, rail_outer):
+                window._compact_workbench_view = "queue"
+            elif within_surface(path, main_outer):
+                window._compact_workbench_view = "workspace"
+
+        focus_binding = window.bind("<FocusIn>", remember_wide_pane, add="+")
+        def release_pane_binding(event):
+            if event.widget is body and focus_binding:
+                window.unbind("<FocusIn>", focus_binding)
+        body.bind("<Destroy>", release_pane_binding, add="+")
+
+        def refresh_queue_view():
+            # Same snapshot drives the summary, actions and stable rows;
+            # revealing the rail never starts another repeating timer.
+            window._galaxy_transfer_presentation.sync_queue_status()
+
+        def reflow(event=None):
+            nonlocal current_layout
+            width = body.winfo_width()
+            if width <= 1:
+                return
+            ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
+            compact = width < round(1140 * ratio)
+            rail_width = 0 if compact else round(280 * ratio)
+            focus_path = str(window.tk.call("focus"))
+            if compact and current_layout is not None and not current_layout[0]:
+                # Preserve the pane actually in use when narrowing a wide
+                # window; never send keyboard focus into an unmapped pane.
+                if within_surface(focus_path, rail_outer):
+                    window._compact_workbench_view = "queue"
+                elif within_surface(focus_path, main_outer):
+                    window._compact_workbench_view = "workspace"
+            view = window._compact_workbench_view
+            layout_key = (compact, rail_width, view if compact else None)
+            if layout_key == current_layout:
+                return
+            current_layout = layout_key
+            body.grid_columnconfigure(2, minsize=rail_width)
+            body.grid_rowconfigure(0, weight=1, minsize=0)
+            body.grid_rowconfigure(1, weight=0, minsize=0)
+            nav_outer.grid_configure(rowspan=2 if compact else 1)
+            if compact:
+                compact_bar.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(8, 0))
+                switch.configure(text=switch_labels[view])
+                visible, hidden = (main_outer, rail_outer) if view == "workspace" else (rail_outer, main_outer)
+                if view == "queue":
+                    refresh_queue_view()
+                visible.grid(row=0, column=1, sticky="nsew", padx=(0, 10), pady=0)
+                if within_surface(focus_path, hidden):
+                    switch.focus_set()
+                hidden.grid_remove()
+            else:
+                if not rail_outer.winfo_ismapped():
+                    refresh_queue_view()
+                main_outer.grid(row=0, column=1, sticky="nsew", padx=(0, 10), pady=0)
+                rail_outer.grid(row=0, column=2, sticky="nsew", padx=0, pady=0)
+                if focus_path == str(switch):
+                    # The compact-only switch is about to disappear.
+                    # Preserve focus in the selected pane without stealing
+                    # unrelated/dialog/application focus on resize.
+                    target = (getattr(window, "_quick_url_entry", None) if view == "workspace"
+                              else getattr(window, "_queue_pause_button", None))
+                    if target is not None:
+                        target.focus_set()
+                compact_bar.grid_remove()
+
+        body.bind("<Configure>", reflow, add="+")
+        window.after_idle(reflow)
 
         run_after_build_ui_hooks(window)
         _flatten_navigation(window, header_actions)
@@ -796,7 +1410,12 @@ def install_native_desktop_v17(engine_module, ui_module):
                            getattr(window, "_queue_clear_button", None)):
                 if isinstance(widget, ui.ActionButton):
                     _compact_shell_action(widget)
-        _arrange_buttons(actions, columns=2)
+        # Queue suspension is a secondary operation, not the primary
+        # download action. Keep the same real button/command and its 44px target.
+        pause = getattr(window, "_queue_pause_button", None)
+        if pause is not None and pause.winfo_manager() == "pack":
+            pause.pack_configure(fill="none", anchor="w")
+        window._galaxy_current_actions = _CurrentTaskActions(window, actions)
         window._galaxy_ui_tick()
         window._galaxy_queue_tick()
 

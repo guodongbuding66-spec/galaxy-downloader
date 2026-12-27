@@ -11,6 +11,7 @@ No paid scraper, proxy service, captcha bypass, or remote browser is required.
 """
 
 import re
+import threading
 from typing import Any
 from urllib.parse import urlparse
 
@@ -18,6 +19,7 @@ import web_document as base
 from home_depot_direct import parse_home_depot_direct
 from home_depot_graphql import is_home_depot_product_url, parse_home_depot_graphql
 from image_resolution import dedupe_resolution_variants, parse_srcset
+from parse_cancellation import invoke_parser, terminal_parse_result
 
 _HOME_DEPOT_HOSTS = ("homedepot.com", "thdstatic.com")
 _HOME_DEPOT_IMAGE_HOST = "images.thdstatic.com"
@@ -166,19 +168,24 @@ def install_home_depot_document_policy() -> None:
         data["cover"] = deduped[0]
         return result
 
-    def parse_web_document(source_url: str, browser: str = "none") -> dict[str, Any]:
+    def parse_web_document(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         if is_home_depot_product_url(source_url):
-            direct = parse_home_depot_direct(source_url, browser)
-            if direct.get("success"):
+            direct = invoke_parser(parse_home_depot_direct, source_url, browser, cancel_event)
+            # Anonymous direct API 401 is the one explicit login admission:
+            # the caller must already have selected a supported login browser.
+            # A 403, 429, server error or timeout never reaches this branch.
+            explicit_login = (
+                direct.get("code") == "AUTH_REQUIRED" and direct.get("status") == 401
+                and browser in {"edge", "chrome", "firefox", "brave", "chromium", "opera", "vivaldi"}
+            )
+            if direct.get("success") or (terminal_parse_result(direct) and not explicit_login):
                 return direct
 
-            product = parse_home_depot_graphql(source_url, browser)
-            if product.get("success"):
-                return product
-            if product.get("code") == "BROWSER_COOKIE_UNAVAILABLE":
+            product = invoke_parser(parse_home_depot_graphql, source_url, browser, cancel_event)
+            if explicit_login or product.get("success") or terminal_parse_result(product):
                 return product
 
-        return original_parse_web_document(source_url, browser)
+        return invoke_parser(original_parse_web_document, source_url, browser, cancel_event)
 
     base._classify = classify
     base._DocumentParser.handle_starttag = handle_starttag

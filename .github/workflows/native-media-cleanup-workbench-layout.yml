@@ -1,0 +1,83 @@
+name: Native Media Cleanup Workbench Layout
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/media_cleanup*.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'scripts/test-native-media-cleanup-workbench-layout.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-media-cleanup-workbench-layout.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/media_cleanup*.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'scripts/test-native-media-cleanup-workbench-layout.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-media-cleanup-workbench-layout.yml'
+permissions:
+  contents: read
+jobs:
+  actual-cleanup-workbench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: 100
+            scale: '1.333'
+          - profile: 200
+            scale: '2.6667'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6 ffmpeg
+      - name: Actual self-authored image, silent video, cleanup and comparison
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18260
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-cleanup-workbench-layout.py --geometry 1080x840 --tk-scale "${{ matrix.scale }}" --appearance light --screens "${{ runner.temp }}/cleanup-workbench/normal"
+          export GALAXY_LOCAL_BRIDGE_PORT=18261
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-cleanup-workbench-layout.py --geometry 900x700 --tk-scale "${{ matrix.scale }}" --appearance light --screens "${{ runner.temp }}/cleanup-workbench/compact"
+      - name: Actual dark compact high-DPI
+        if: matrix.profile == 200
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18262'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-cleanup-workbench-layout.py --geometry 900x700 --tk-scale 2.6667 --appearance dark --screens "${{ runner.temp }}/cleanup-workbench/dark-compact"
+      - name: Upload original screenshots and self-authored artifacts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-cleanup-workbench-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/cleanup-workbench/**/*.png
+            ${{ runner.temp }}/cleanup-workbench/**/report.json
+            ${{ runner.temp }}/cleanup-workbench/**/owned-artifacts/*.mp4
+            ${{ runner.temp }}/cleanup-workbench/**/owned-artifacts/*.cleanup.json
+          if-no-files-found: warn
+          retention-days: 7

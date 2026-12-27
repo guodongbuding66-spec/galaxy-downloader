@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +16,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from media_format_catalog import build_media_format_catalog, public_media_format_catalog
+from parse_cancellation import access_failure, transport_failure
 
 BRIDGE_HOST = "127.0.0.1"
 BRIDGE_PORT = int(os.getenv("GALAXY_LOCAL_BRIDGE_PORT", "17836"))
@@ -106,6 +109,28 @@ def _valid_source_url(value: str) -> bool:
 def _validated_browser(value: object) -> str:
     browser = str(value or "none").strip().lower()
     return browser if browser in SUPPORTED_BROWSERS else "none"
+
+
+def _terminal_source_failure(detail: str) -> dict[str, Any] | None:
+    # Extractor stderr may contain words like "authentication service"
+    # inside HTTP 5xx/429 messages. A transport failure is not login evidence.
+    statuses = [int(value) for value in re.findall(
+        r"\bHTTP(?:/\d(?:\.\d+)?)?(?:\s+(?:error|status(?:\s+code)?))?\s*[:=]?\s*([45]\d{2})\b",
+        detail, re.IGNORECASE,
+    )]
+    transient = [status for status in statuses if status in {408, 429} or 500 <= status <= 599]
+    if transient:
+        return transport_failure(429 if 429 in transient else transient[-1])
+    denied = [status for status in statuses if status in {403, 404, 410, 451}]
+    if denied:
+        return access_failure(451 if 451 in denied else 403 if 403 in denied else denied[-1])
+    lowered = detail.lower()
+    if any(token in lowered for token in ("timed out", "readtimeout", "connecttimeout", "read timeout", "connection timeout")):
+        return transport_failure(timed_out=True)
+    if any(token in lowered for token in ("connection reset", "connection refused", "network is unreachable",
+                                           "temporary failure in name resolution", "name or service not known")):
+        return transport_failure()
+    return None
 
 
 def _auth_required(detail: str) -> bool:
@@ -377,7 +402,69 @@ def _collection_pages(raw_info: dict[str, Any]) -> list[dict[str, Any]]:
     return pages
 
 
-def _run_parse(executable: Path, source_url: str, browser: str = "none") -> subprocess.CompletedProcess[str] | dict[str, Any]:
+def _cancelled_parse() -> dict[str, Any]:
+    return {
+        "success": False,
+        "code": "PARSE_CANCELLED",
+        "status": 499,
+        "error": "本次解析已取消。",
+    }
+
+
+def _stop_owned_parse_process(process: subprocess.Popen[str]) -> None:
+    """Stop only the subprocess admitted by this particular parse attempt."""
+    try:
+        if os.name == "posix":
+            # The cancelable parser starts a private session. Killing that
+            # group cannot terminate another Galaxy transfer or parser.
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        process.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        # A child that independently detached/duplicated a pipe must not
+        # make cancellation wait forever. Reap our own process, not others.
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        if os.name != "nt":
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
+
+
+def _capture_cancelable_parse(command: list[str], cancel_event: threading.Event):
+    if cancel_event.is_set():
+        return _cancelled_parse()
+    deadline = time.monotonic() + LOCAL_PARSE_TIMEOUT_SECONDS
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        creationflags=_creation_flags(), start_new_session=os.name == "posix",
+    )
+    while True:
+        if cancel_event.is_set():
+            _stop_owned_parse_process(process)
+            return _cancelled_parse()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _stop_owned_parse_process(process)
+            raise subprocess.TimeoutExpired(command, LOCAL_PARSE_TIMEOUT_SECONDS)
+        try:
+            stdout, stderr = process.communicate(timeout=min(0.10, remaining))
+        except subprocess.TimeoutExpired:
+            continue
+        if cancel_event.is_set():
+            return _cancelled_parse()
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _run_parse(executable: Path, source_url: str, browser: str = "none", *,
+               cancel_event: threading.Event | None = None) -> subprocess.CompletedProcess[str] | dict[str, Any]:
     command = [
         str(executable),
         "--ignore-config",
@@ -397,6 +484,10 @@ def _run_parse(executable: Path, source_url: str, browser: str = "none") -> subp
     command.extend(["--", source_url])
 
     try:
+        if cancel_event is not None:
+            return _capture_cancelable_parse(command, cancel_event)
+        # Existing HTTP/non-interactive callers retain exactly their original
+        # invocation and timeout behavior.
         return subprocess.run(
             command,
             capture_output=True,
@@ -512,7 +603,20 @@ def _success_payload(completed: subprocess.CompletedProcess[str], source_url: st
     return {"success": True, "data": data}
 
 
-def parse_with_bundled_ytdlp(source_url: str, browser: str = "none") -> dict[str, Any]:
+def parse_with_bundled_ytdlp(source_url: str, browser: str = "none", *,
+                             cancel_event: threading.Event | None = None) -> dict[str, Any]:
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    def run_attempt(attempt_browser):
+        if cancelled():
+            return _cancelled_parse()
+        if cancel_event is None:
+            return _run_parse(executable, source_url, attempt_browser)
+        return _run_parse(executable, source_url, attempt_browser, cancel_event=cancel_event)
+
+    if cancelled():
+        return _cancelled_parse()
     if not _valid_source_url(source_url):
         return {
             "success": False,
@@ -532,13 +636,18 @@ def parse_with_bundled_ytdlp(source_url: str, browser: str = "none") -> dict[str
 
     requested_browser = _validated_browser(browser)
 
-    public_attempt = _run_parse(executable, source_url, "none")
+    public_attempt = run_attempt("none")
+    if cancelled():
+        return _cancelled_parse()
     if isinstance(public_attempt, dict):
         return public_attempt
     if public_attempt.returncode == 0:
         return _success_payload(public_attempt, source_url, "none")
 
     public_error = _completed_error(public_attempt)
+    transport_error = _terminal_source_failure(public_error)
+    if transport_error is not None:
+        return transport_error
     if not _auth_required(public_error):
         return {
             "success": False,
@@ -556,13 +665,20 @@ def parse_with_bundled_ytdlp(source_url: str, browser: str = "none") -> dict[str
             "details": {"raw": public_error[-1200:]},
         }
 
-    browser_attempt = _run_parse(executable, source_url, requested_browser)
+    # Cancellation after the public attempt cannot start a new browser
+    # authentication attempt. Login remains explicit and opt-in.
+    browser_attempt = run_attempt(requested_browser)
+    if cancelled():
+        return _cancelled_parse()
     if isinstance(browser_attempt, dict):
         return browser_attempt
     if browser_attempt.returncode == 0:
         return _success_payload(browser_attempt, source_url, requested_browser)
 
     browser_error = _completed_error(browser_attempt)
+    transport_error = _terminal_source_failure(browser_error)
+    if transport_error is not None:
+        return transport_error
     if _cookie_access_error(browser_error):
         return {
             "success": False,

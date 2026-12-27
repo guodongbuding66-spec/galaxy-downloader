@@ -14,12 +14,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any
 from urllib.parse import urlparse
 
 import dynamic_document as dynamic
 from image_resolution import dedupe_resolution_variants
+from parse_cancellation import ParseCancelled, cancelled_result, ensure_active, wait_active
 
 _GRAPHQL_MARKERS = ("opname=productClientOnlyProduct", "opname=mediaPriceInventory")
 _ITEM_ID_RE = re.compile(r"(?:^|/)(\d{8,12})(?:/|$)")
@@ -59,8 +61,8 @@ def _is_product_image(value: object) -> bool:
 
 
 class _HomeDepotClient(dynamic._CdpClient):
-    def __init__(self, ws_url: str):
-        super().__init__(ws_url)
+    def __init__(self, ws_url: str, *, cancel_event: threading.Event | None = None):
+        super().__init__(ws_url, cancel_event=cancel_event)
         self.product_responses: list[str] = []
 
     def _handle_event(self, payload: dict[str, Any]) -> None:
@@ -199,7 +201,9 @@ def _response_json(client: _HomeDepotClient, request_id: str) -> Any | None:
         return None
 
 
-def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str, Any]:
+def parse_home_depot_graphql(source_url: str, browser: str = "none", *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
     item_id = item_id_from_url(source_url)
     if not item_id or not is_home_depot_product_url(source_url):
         return {"success": False, "code": "UNSUPPORTED_PLATFORM", "status": 422, "error": "Not a Home Depot product URL"}
@@ -219,6 +223,8 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
     navigation_url = _detail_route(item_id)
     last_error: Exception | None = None
     for browser_name, executable in candidates:
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled_result()
         profile_dir = tempfile.mkdtemp(prefix="galaxy-homedepot-")
         port = dynamic._free_port()
         args = [
@@ -240,6 +246,7 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
         process: subprocess.Popen[Any] | None = None
         client: _HomeDepotClient | None = None
         try:
+            ensure_active(cancel_event)
             process = subprocess.Popen(
                 args,
                 stdout=subprocess.DEVNULL,
@@ -247,8 +254,9 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
                 stdin=subprocess.DEVNULL,
                 creationflags=dynamic._creation_flags(),
             )
-            ws_url = dynamic._wait_page_ws(port, process)
-            client = _HomeDepotClient(ws_url)
+            ws_url = (dynamic._wait_page_ws(port, process) if cancel_event is None
+                      else dynamic._wait_page_ws(port, process, cancel_event=cancel_event))
+            client = _HomeDepotClient(ws_url) if cancel_event is None else _HomeDepotClient(ws_url, cancel_event=cancel_event)
             client.call("Network.enable")
             client.call("Page.enable")
             client.call("Runtime.enable")
@@ -260,6 +268,7 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
             deadline = time.monotonic() + dynamic.CDP_NAVIGATION_TIMEOUT_SECONDS
             tried: set[str] = set()
             while time.monotonic() < deadline:
+                ensure_active(cancel_event)
                 if client.blocked_document_url:
                     raise dynamic.DynamicDocumentError(
                         f"Home Depot attempted blocked navigation: {client.blocked_document_url}"
@@ -269,6 +278,7 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
                 except Exception:
                     pass
                 for request_id in list(client.product_responses):
+                    ensure_active(cancel_event)
                     if request_id in tried:
                         continue
                     response_payload = _response_json(client, request_id)
@@ -276,14 +286,17 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
                         continue
                     tried.add(request_id)
                     result = _product_payload(source_url, item_id, response_payload, browser)
+                    ensure_active(cancel_event)
                     if result is not None:
                         details = result.setdefault("details", {})
                         if isinstance(details, dict):
                             details["browser"] = browser_name
                             details["navigationUrl"] = navigation_url
                         return result
-                time.sleep(0.2)
+                wait_active(0.2, cancel_event)
             last_error = dynamic.DynamicDocumentError("Home Depot product GraphQL response was not observed")
+        except ParseCancelled:
+            return cancelled_result()
         except Exception as exc:  # noqa: BLE001
             last_error = exc
         finally:
@@ -300,6 +313,8 @@ def parse_home_depot_graphql(source_url: str, browser: str = "none") -> dict[str
                         pass
             shutil.rmtree(profile_dir, ignore_errors=True)
 
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled_result()
     return {
         "success": False,
         "code": "DYNAMIC_RENDER_FAILED",

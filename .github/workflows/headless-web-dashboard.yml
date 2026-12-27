@@ -73,30 +73,45 @@ jobs:
       - name: Compile Dashboard HTTP contract
         run: python -m py_compile local-engine/headless_web_dashboard.py local-engine/test_headless_web_dashboard.py local-engine/test_headless_gallery_dl_dashboard.py local-engine/test_headless_gallery_dl_rate_ui.py local-engine/test_headless_gallery_dl_output_directory_ui.py local-engine/test_headless_learning_navigation_ui.py local-engine/test_headless_learning_provider_ui.py local-engine/test_headless_learning_player_ui.py local-engine/test_headless_learning_progress_ui.py
 
-      - name: Validate Dashboard JavaScript syntax
-        run: |
-          node --check local-engine/web-dashboard/workbench-v18.js
-          node --check local-engine/web-dashboard/app.js
-          node --check local-engine/web-dashboard/ai-subscriptions.js
-          node --check local-engine/web-dashboard/plugins.js
-          node --check local-engine/web-dashboard/settings.js
-          node --check local-engine/web-dashboard/gallery-dl.js
-          node --check local-engine/web-dashboard/learning.js
-          node --check local-engine/web-dashboard/learning-attachments.js
-          node --check local-engine/web-dashboard/learning-navigation.js
-          node --check local-engine/web-dashboard/learning-player.js
+      - name: Validate Dashboard JavaScript syntax - workbench-v18.js
+        run: node --check local-engine/web-dashboard/workbench-v18.js
+      - name: Validate Dashboard JavaScript syntax - app.js
+        run: node --check local-engine/web-dashboard/app.js
+      - name: Validate Dashboard JavaScript syntax - ai-subscriptions.js
+        run: node --check local-engine/web-dashboard/ai-subscriptions.js
+      - name: Validate Dashboard JavaScript syntax - plugins.js
+        run: node --check local-engine/web-dashboard/plugins.js
+      - name: Validate Dashboard JavaScript syntax - settings.js
+        run: node --check local-engine/web-dashboard/settings.js
+      - name: Validate Dashboard JavaScript syntax - gallery-dl.js
+        run: node --check local-engine/web-dashboard/gallery-dl.js
+      - name: Validate Dashboard JavaScript syntax - learning.js
+        run: node --check local-engine/web-dashboard/learning.js
+      - name: Validate Dashboard JavaScript syntax - learning-attachments.js
+        run: node --check local-engine/web-dashboard/learning-attachments.js
+      - name: Validate Dashboard JavaScript syntax - learning-navigation.js
+        run: node --check local-engine/web-dashboard/learning-navigation.js
+      - name: Validate Dashboard JavaScript syntax - learning-player.js
+        run: node --check local-engine/web-dashboard/learning-player.js
 
-      - name: Run Dashboard static HTTP contract
-        run: |
-          python local-engine/test_workbench_v18_contract.py
-          python local-engine/test_headless_web_dashboard.py
-          python local-engine/test_headless_gallery_dl_dashboard.py
-          python local-engine/test_headless_gallery_dl_rate_ui.py
-          python local-engine/test_headless_gallery_dl_output_directory_ui.py
-          python local-engine/test_headless_learning_navigation_ui.py
-          python local-engine/test_headless_learning_provider_ui.py
-          python local-engine/test_headless_learning_player_ui.py
-          python local-engine/test_headless_learning_progress_ui.py
+      - name: Run Dashboard static HTTP contract - test_workbench_v18_contract.py
+        run: python local-engine/test_workbench_v18_contract.py
+      - name: Run Dashboard static HTTP contract - test_headless_web_dashboard.py
+        run: python local-engine/test_headless_web_dashboard.py
+      - name: Run Dashboard static HTTP contract - test_headless_gallery_dl_dashboard.py
+        run: python local-engine/test_headless_gallery_dl_dashboard.py
+      - name: Run Dashboard static HTTP contract - test_headless_gallery_dl_rate_ui.py
+        run: python local-engine/test_headless_gallery_dl_rate_ui.py
+      - name: Run Dashboard static HTTP contract - test_headless_gallery_dl_output_directory_ui.py
+        run: python local-engine/test_headless_gallery_dl_output_directory_ui.py
+      - name: Run Dashboard static HTTP contract - test_headless_learning_navigation_ui.py
+        run: python local-engine/test_headless_learning_navigation_ui.py
+      - name: Run Dashboard static HTTP contract - test_headless_learning_provider_ui.py
+        run: python local-engine/test_headless_learning_provider_ui.py
+      - name: Run Dashboard static HTTP contract - test_headless_learning_player_ui.py
+        run: python local-engine/test_headless_learning_player_ui.py
+      - name: Run Dashboard static HTTP contract - test_headless_learning_progress_ui.py
+        run: python local-engine/test_headless_learning_progress_ui.py
 
   browser-layout:
     # Playwright 1.51 supports Ubuntu 24.04, not the new ubuntu-latest 26.04 image.

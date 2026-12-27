@@ -26,9 +26,16 @@ def _focus_preview(window, source_url: str, engine_module) -> None:
             window.focus_force()
         except Exception:
             pass
+        show_view = getattr(window, "_show_compact_workbench_view", None)
+        if callable(show_view):
+            # The explicit browser preview is a navigation intent. Show the
+            # workspace if the user was on the compact queue pane.
+            show_view("workspace")
         entry_var.set(source_url)
         state_var = getattr(window, "_quick_state_var", None)
-        if state_var is not None:
+        if (state_var is not None and not getattr(window, "_quick_parsing", False)
+                and not getattr(window, "_quick_submitting", False)
+                and not getattr(window, "_quick_original_images_busy", False)):
             state_var.set("已从浏览器接收链接，正在解析预览…")
         workbench._parse_quick_url_async(window, engine_module)
 

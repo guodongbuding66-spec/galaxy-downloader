@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from runtime_storage import state_dir as runtime_state_dir
 
+import ipaddress
 import json
+import re
 import threading
 import time
 import uuid
@@ -31,6 +33,52 @@ def _safe_host(source_url: object) -> str:
         return (urlparse(str(source_url or "")).hostname or "").lower()[:160]
     except ValueError:
         return ""
+
+
+def _valid_dormant_source(value: object) -> bool:
+    """Local URL structure only; never grant permission to resolve or connect."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        return False
+    try:
+        parsed = urlparse(value.strip())
+        host = (parsed.hostname or "").lower()
+        _ = parsed.port  # Reject malformed/out-of-range ports.
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or not host
+            or parsed.username is not None
+            or parsed.password is not None
+            or "%" in host
+            or "\\" in parsed.netloc
+            or any(char.isspace() for char in host)
+        ):
+            return False
+        host = host.removesuffix(".")
+        try:
+            return bool(ipaddress.ip_address(host).is_global)
+        except ValueError:
+            pass
+        # Check Unicode domains without resolution. Known local names and
+        # noncanonical numeric addresses must not be mistaken for domains.
+        host = host.encode("idna").decode("ascii").lower().removesuffix(".")
+        if host == "localhost" or host.endswith((".localhost", ".local")):
+            return False
+        try:
+            return bool(ipaddress.ip_address(host).is_global)
+        except ValueError:
+            pass
+        if re.fullmatch(r"(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*", host):
+            return False
+        # Retain unusual but syntactically usable DNS labels as dormant
+        # records, including underscore labels already admitted in the past.
+        # Current DNS/public-address checks still decide execution.
+        return len(host) <= 253 and all(
+            re.fullmatch(r"[a-z0-9_-]{1,63}", label) for label in host.split(".")
+        )
+    except (ValueError, UnicodeError):
+        return False
 
 
 def _bounded_text(value: object, limit: int) -> str:
@@ -67,15 +115,22 @@ class ResumeStateStore:
         payload = value.get("payload")
         if not job_id or state not in _RECOVERABLE_STATES or not isinstance(payload, dict):
             return None
-        try:
-            # Validate with the fully installed Job schema. Do not persist stale
-            # or malformed payloads that the current engine can no longer run.
-            self.engine_module.job_from_payload(dict(payload))
-        except Exception:
+        # The on-disk object is a dormant recovery record, not an admitted
+        # Job. A status/list refresh or progress save must not resolve every
+        # recorded domain under the persistence lock, or depend on today's
+        # network/profile settings. Preserve the complete wrapper payload.
+        # The explicit resume action below parses the *selected* original
+        # payload with the installed engine and its full public-URL policy.
+        if not _valid_dormant_source(payload.get("sourceUrl")):
             return None
 
         source_url = str(payload.get("sourceUrl") or "")
-        batch_id, batch_index, batch_size = batch_identity_from_payload(payload)
+        try:
+            batch_id, batch_index, batch_size = batch_identity_from_payload(payload)
+        except OverflowError:
+            # A manually damaged non-finite batch index must not break all
+            # other recovery records or make a status refresh fail.
+            return None
         created_at = _bounded_text(value.get("createdAt"), 40) or _utc_now()
         updated_at = _bounded_text(value.get("updatedAt"), 40) or created_at
         resume_mode = str(value.get("resumeMode") or "continue").strip().lower()
@@ -195,7 +250,15 @@ class ResumeStateStore:
                     "batchSize": int(record.get("batchSize") or 0),
                     "progress": record["progress"],
                     "downloaded": record["downloaded"],
-                    "resumeMode": record["resumeMode"],
+                    # The on-disk mode records the policy at capture time.
+                    # Current guarded media jobs never reuse unverified partials.
+                    # Project the current conservative capability without
+                    # mutating the stored recovery record or its source payload.
+                    "resumeMode": (
+                        "restart"
+                        if getattr(self.engine_module, "_galaxy_native_media_output_guard", False)
+                        else record["resumeMode"]
+                    ),
                 }
             )
         return result
@@ -682,7 +745,7 @@ def run_pause_resume_self_test() -> None:
                 "id": "abc123",
                 "state": "running",
                 "payload": {
-                    "sourceUrl": "https://user:secret@example.com/watch/123?token=local-only",
+                    "sourceUrl": "https://example.com/watch/123?token=local-only",
                     "videoQuality": "1080",
                 },
                 "progress": 43.25,
@@ -692,6 +755,10 @@ def run_pause_resume_self_test() -> None:
             }
         )
         assert record is not None
+        assert store.upsert({
+            "id": "credential-source", "state": "paused",
+            "payload": {"sourceUrl": "https://user:secret@example.com/asset"},
+        }) is None
         recovered = store.recover_after_restart()
         assert recovered[0]["state"] == "interrupted"
         assert recovered[0]["progress"] == 43.25

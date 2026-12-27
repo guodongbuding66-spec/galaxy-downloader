@@ -1,0 +1,79 @@
+name: Native Queue Row Targets
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/desktop_extras.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/queue_controls.py'
+      - 'local-engine/job_queue.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'scripts/test-native-queue-row-targets.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-queue-row-targets.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/desktop_extras.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/queue_controls.py'
+      - 'local-engine/job_queue.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'scripts/test-native-queue-row-targets.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-queue-row-targets.yml'
+permissions:
+  contents: read
+jobs:
+  actual-queue-row:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: wide100
+            geometry: 1366x900
+            scale: '1.333'
+          - profile: compact100
+            geometry: 920x560
+            scale: '1.333'
+          - profile: compact200
+            geometry: 960x680
+            scale: '2.6667'
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6
+      - name: Real paused queue targets, visual order, mouse and keyboard focus
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          port=18240
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-queue-row-targets.py --theme "$theme" --geometry "${{ matrix.geometry }}" --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/native-queue-row/$theme"
+            port=$((port+1))
+          done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: native-queue-row-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/native-queue-row/**/*.png
+            ${{ runner.temp }}/native-queue-row/**/report.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -235,8 +235,8 @@ def _show_transcript_workspace(window, engine_module) -> None:
     )
     style.map(
         "Galaxy.Transcript.Treeview",
-        background=[("selected", ui.PANEL_3)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["selection_fill"])],
+        foreground=[("selected", ui.COLOR["selection_text"])],
     )
 
     columns = ("type", "transcript", "title")
