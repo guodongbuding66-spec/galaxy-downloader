@@ -51,10 +51,14 @@ def run(args):
         owns=set(source.values());ids={};active_keys=[]
         class ForbiddenTransfer:
             def __init__(self,*a,**kw):dispatches.append('unexpected real worker');raise AssertionError('No actual download')
+        paint_observer=[None]
         def check(name,value):checks[name]=bool(value)
         def settle(seconds=.08):
             end=time.monotonic()+seconds
-            while time.monotonic()<end:app.update();time.sleep(.004)
+            while time.monotonic()<end:
+                app.update()
+                if paint_observer[0] is not None:paint_observer[0]()
+                time.sleep(.004)
         def wait(pred,seconds=6):
             end=time.monotonic()+seconds
             while time.monotonic()<end:
@@ -64,17 +68,44 @@ def run(args):
         def snap():return app.bridge_status()
         def order():return [i['id'] for i in snap()['queuedJobs']]
         def expected(keys):return [ids[k] for k in keys]
+        def painted_rows():
+            # The rail owns at most eight actual task rows. Include *all*
+            # extant ID-bearing children, not just whichever expected rows
+            # still match. A removed last row can remain between ticks.
+            return [w for w in app._queue_panel.winfo_children() if getattr(w,'_galaxy_queue_job_id',None)]
+        def painted_snapshot():
+            rows=painted_rows()
+            with app._queue_lock:
+                pending=[item.job_id for item in app.pending_jobs]
+            mapped=sorted((w.winfo_rooty(),w._galaxy_queue_job_id) for w in rows if w.winfo_ismapped())
+            return {'pendingIds':pending,'panelIds':[w._galaxy_queue_job_id for w in rows],
+                    'mappedIds':[i for _y,i in mapped],'mappedY':[y for y,_i in mapped]}
         def rendered_order(keys):
-            rows=[row(k) for k in keys]
-            if not all(w is not None and w.winfo_exists() and w.winfo_ismapped() for w in rows):return False
-            positions=[w.winfo_rooty() for w in rows]
-            return positions==sorted(positions) and len(set(positions))==len(positions)
+            want=expected(keys)[:8];actual=painted_snapshot()
+            # An ordered expected *subset* is not a completed paint. Require
+            # no stale, missing, extra or duplicate widget, and actual mapping
+            # and vertical order of the complete rail.
+            return (actual['panelIds']==want and actual['mappedIds']==want
+                    and len(set(actual['mappedY']))==len(actual['mappedY']))
+        def projection_complete():
+            for r in painted_rows():
+                frame=getattr(r,'_galaxy_queue_text_frame',None)
+                entries=getattr(r,'_galaxy_queue_projection_labels',None)
+                if frame is None or not entries:return False
+                width=max(1,frame.winfo_width()-2)
+                if any(getattr(e[0],'_galaxy_queue_base_projection',(None,None,None,None))[2]!=width for e in entries):
+                    return False
+            return True
         def await_order(keys):
-            # Scheduler commit precedes native row destruction/rebuild. Wait
-            # for both exact IDs and actual mapped vertical order, not the
-            # expected keyboard focus; a stale widget is not a product bug.
-            return wait(lambda:order()==expected(keys) and rendered_order(keys)) and wait(
-                lambda:getattr(app,'_galaxy_queue_focus_timer',None) is None)
+            # Scheduler commit precedes native row destruction/rebuild. The
+            # original test could falsely accept an old extra J and inspect
+            # I before any new rail paint. Require complete real IDs/order
+            # and actual native projection/focus completion in one predicate.
+            # No delay or wait on the expected title or height is added.
+            return wait(lambda:order()==expected(keys) and rendered_order(keys)
+                        and getattr(app,'_galaxy_queue_focus_timer',None) is None
+                        and getattr(app,'_galaxy_queue_collision_timer',None) is None
+                        and projection_complete())
         def row(k):return next((w for w in app._queue_panel.winfo_children() if getattr(w,'_galaxy_queue_job_id',None)==ids.get(k)),None)
         def action(k,key):return row(k)._galaxy_queue_action_buttons[key]
         def labels_in_row(k):return [w for w in descendants(row(k)) if isinstance(w,tk.Label) and w.winfo_ismapped()]
@@ -265,10 +296,38 @@ def run(args):
                 check('short_duplicate_full_code_stable_supported_compact_widths',bool(short_codes['I'] and short_codes['J']) and all(
                       o['codes']==short_codes and o['focusSame'] and o['rowSame'] and o['buttonSame'] and o['visible'] for o in observations))
             check('short_duplicate_raw_names_and_source_still_original',all(i['label']=='X' and i['sourceHost']=='a.co' for i in snap()['queuedJobs'] if i['id'] in (ids['I'],ids['J'])))
-            check('short_duplicate_real_remove_only_J',key(action('J','remove'),'space') and await_order('AEGHI'))
+            first_exact={}
+            def observe_first_exact():
+                if first_exact:return
+                actual=painted_snapshot()
+                if actual['pendingIds']!=expected('AEGHI') or not rendered_order('AEGHI'):return
+                first_exact.update(actual,titleSource=texts('I'),token=token('I'),rowRect=rect(row('I')),
+                                   removedRowExists=row('J') is not None,
+                                   focusTimer=str(getattr(app,'_galaxy_queue_focus_timer',None)),
+                                   collisionTimer=str(getattr(app,'_galaxy_queue_collision_timer',None)))
+                # At this point app.update() has just returned. Do not flush
+                # another idle/Configure pass before the first exact photo.
+                capture_kwargs={'xdisplay':os.environ['DISPLAY']} if sys.platform.startswith('linux') else {}
+                ImageGrab.grab(**capture_kwargs).save(args.out/'short-resolution-first-exact-paint.png')
+            paint_observer[0]=observe_first_exact
+            try:
+                check('short_duplicate_real_remove_only_J',key(action('J','remove'),'space') and await_order('AEGHI'))
+            finally:
+                paint_observer[0]=None
             check('short_duplicate_resolution_returns_short_original',texts('I')==['X','a.co'] and token('I') is None)
             check('short_duplicate_resolution_restores_original_row_height',
                   row('I').winfo_height()==measurements['short_solo_I']['rowRect'][3])
+            measurements['short_resolution_first_exact_paint']=first_exact
+            measurements['short_resolution_at_original_assertions']={
+                **painted_snapshot(),'titleSource':texts('I'),'token':token('I'),'rowRect':rect(row('I')),
+                'removedRowExists':row('J') is not None,
+            }
+            check('short_duplicate_first_exact_paint_has_no_stale_J',bool(first_exact)
+                  and not first_exact['removedRowExists'] and first_exact['panelIds']==expected('AEGHI')
+                  and first_exact['mappedIds']==expected('AEGHI'))
+            check('short_duplicate_first_exact_paint_restores_original_title_and_height',bool(first_exact)
+                  and first_exact['titleSource']==['X','a.co'] and first_exact['token'] is None
+                  and first_exact['rowRect'][3]==measurements['short_solo_I']['rowRect'][3])
 
         def different_unreliable_middle_collision_test():
             # Same short head/tail, two genuinely different complete

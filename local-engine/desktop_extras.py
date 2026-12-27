@@ -559,20 +559,64 @@ def _sync_pause_state(window) -> None:
             pass
 
 
-def _sync_history_button(window, engine_module, *, force: bool = False) -> None:
+def _sync_history_button(window, engine_module, *, force: bool = False,
+                         waiting_count: int | None = None) -> None:
     button = getattr(window, "_history_button", None)
     if button is None:
         return
     now = time.monotonic()
-    if not force and now < float(getattr(window, "_history_next_refresh", 0.0) or 0.0):
-        return
+    due = now >= float(getattr(window, "_history_next_refresh", 0.0) or 0.0)
+    from desktop_task_identity import task_ui_run
+
+    job = getattr(window, "job", None)
+    if bool(getattr(window, "running", False)) and job is not None:
+        # A different admitted run may replace the current slot between
+        # two ticks without changing the running count (and add history
+        # or remove recovery in the process). The volatile run token
+        # detects that transition without retaining any Job or source.
+        run = task_ui_run(window, job)
+        active_identity = run.token if run is not None else id(job)
+    else:
+        active_identity = None
+    # The base downloader clears running before the outer history/resume
+    # wrappers finish saving. The worker slot remains owned until those
+    # wrappers return. Its release must trigger another authoritative read,
+    # even if neither the waiting count nor the active row has changed.
+    worker_owned = bool(getattr(window, "_galaxy_worker_in_flight", False))
+    if waiting_count is not None:
+        # The native summary and its rows have already captured this queue
+        # count. Refresh the total in the same paint when those local task
+        # counts change, not on every 180 ms presentation tick.
+        key = (waiting_count, active_identity, worker_owned)
+        force = force or key != getattr(window, "_history_badge_lifecycle_key", None)
+        if not force and not due:
+            return
+    else:
+        if not force and not due:
+            return
+        lock = getattr(window, "_queue_lock", None)
+        if lock is None:
+            waiting_count = len(getattr(window, "pending_jobs", ()))
+        else:
+            with lock:
+                waiting_count = len(getattr(window, "pending_jobs", ()))
+        key = (waiting_count, active_identity, worker_owned)
+    # Record the attempted key before invoking extension hooks. A malformed
+    # hook or transient refresh failure must not force a retry storm on
+    # every unchanged 180 ms tick. A different lifecycle or the normal
+    # five-second refresh can retry; an unsuccessful hook keeps old text.
+    window._history_badge_lifecycle_key = key
     window._history_next_refresh = now + 5.0
+    # Retain the authoritative hooks (including history/resume and provider
+    # identity deduplication). The independent five-second polling also
+    # remains necessary for non-queue changes.
     try:
         count = len(load_history(engine_module))
     except Exception:
         count = 0
     text = run_history_button_hooks(window, engine_module, count, f"历史 {count}")
-    button.configure(text=text)
+    if str(button.cget("text")) != text:
+        button.configure(text=text)
 
 
 def install_desktop_extras(engine_module):

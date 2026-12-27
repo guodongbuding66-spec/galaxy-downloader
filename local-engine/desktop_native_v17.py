@@ -437,9 +437,10 @@ class _TransferPresentation:
     _METRICS = (("速度", "speed"), ("剩余时间", "eta"), ("当前文件已下载", "downloaded"))
     _UNAVAILABLE = frozenset({"", "—", "-", "n/a", "na", "unknown", "none"})
 
-    def __init__(self, window, current):
+    def __init__(self, window, current, engine_module):
         self.window = window
         self.current = current
+        self.engine_module = engine_module
         self.state_line = tk.Frame(current, bg=ui.PANEL)
         self.state_line.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
         self.state_line.grid_columnconfigure(1, weight=1)
@@ -680,6 +681,13 @@ class _TransferPresentation:
             text = "继续队列" if paused else "完成后暂停" if active else "暂停队列"
             if str(button.cget("text")) != text:
                 button.configure(text=text)
+        try:
+            from desktop_extras import _sync_history_button
+            _sync_history_button(self.window, self.engine_module, waiting_count=waiting)
+        except Exception:
+            # This auxiliary count must never interrupt real transfer
+            # progress/metrics or the already-synchronized queue controls.
+            pass
 
     @staticmethod
     def _status_identity(status):
@@ -1579,7 +1587,7 @@ def install_native_desktop_v17(engine_module, ui_module):
         _label(current_head, variable=window._queue_summary_var, size="body_sm", color=ui.MUTED).pack(side="right")
         window._galaxy_status_display_var = tk.StringVar(value="就绪")
         window._galaxy_detail_display_var = tk.StringVar(value="等待下载任务")
-        window._galaxy_transfer_presentation = _TransferPresentation(window, current)
+        window._galaxy_transfer_presentation = _TransferPresentation(window, current, engine_module)
 
         _hairline(main).pack(fill="x", pady=(LAYOUT["content"], LAYOUT["inline"]))
         advanced = tk.Frame(main, bg=ui.PANEL)
