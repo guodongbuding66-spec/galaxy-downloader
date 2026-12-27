@@ -33,8 +33,12 @@
   let postImagesButton = null;
   let activeFilter = "all";
   const selectedIds = new Set();
+  // Only the currently mounted rows are indexed. Inventory/filter changes
+  // rebuild this map together with the DOM; selection changes never do.
+  const renderedDirectControls = new Map();
   let submitting = false;
   let refreshVersion = 0;
+  let dialogOpenVersion = 0;
   // Volatile receipt state only for this exact current identified gallery.
   // It is not download completion or permission to reuse sources elsewhere.
   let postSubmission = null;
@@ -98,8 +102,47 @@
     openGalaxy(location.href);
   }
 
-  async function downloadOne(candidate) {
+  function preserveSubmissionFocus(control) {
+    // Disabling a native focused button can blur it even without user input.
+    // Keep the original control, not a reconstructed row or a guessed target.
+    if (!control?.isConnected || shadow?.activeElement !== control) return null;
+    const page = location.href;
+    const visibilityVersion = dialogOpenVersion;
+    const focusRoot = shadow, focusHost = host, focusDialog = dialog;
+    let abandoned = false;
+    const abandon = () => { abandoned = true; };
+    const userInput = event => { if (event.isTrusted) abandon(); };
+    const focusChanged = () => {
+      const active = focusRoot?.activeElement || document.activeElement;
+      if (active && active !== control && active !== focusHost && active !== document.body && active !== document.documentElement) abandon();
+    };
+    document.addEventListener("pointerdown", userInput, true);
+    document.addEventListener("keydown", userInput, true);
+    document.addEventListener("focusin", focusChanged, true);
+    focusRoot?.addEventListener("focusin", focusChanged, true);
+    // Window blur only. Capturing descendant blur would mistake disabling
+    // this button itself for a deliberate user focus change.
+    window.addEventListener("blur", abandon);
+    return () => {
+      document.removeEventListener("pointerdown", userInput, true);
+      document.removeEventListener("keydown", userInput, true);
+      document.removeEventListener("focusin", focusChanged, true);
+      focusRoot?.removeEventListener("focusin", focusChanged, true);
+      window.removeEventListener("blur", abandon);
+      if (abandoned || location.href !== page || dialogOpenVersion !== visibilityVersion ||
+          !document.hasFocus() || shadow !== focusRoot ||
+          host !== focusHost || dialog !== focusDialog || !focusDialog?.classList.contains("open") ||
+          !control.isConnected || control.disabled) return;
+      const focused = focusRoot?.activeElement;
+      const active = document.activeElement;
+      if (focused || (active && active !== focusHost && active !== document.body && active !== document.documentElement)) return;
+      control.focus({preventScroll:true});
+    };
+  }
+
+  async function downloadOne(candidate, control) {
     if (submitting) return;
+    const restoreFocus = preserveSubmissionFocus(control);
     submitting = true;
     updateSelectionUi();
     setStatus(`正在创建 ${mediaLabel(candidate.mediaKind)} 下载任务…`);
@@ -107,7 +150,7 @@
       const response = await chrome.runtime.sendMessage({ type: "galaxy:download-candidate", id: candidate.id });
       if (response?.ok) {
         selectedIds.delete(candidate.id);
-        renderRows();
+        updateSelectionUi();
         setStatus("已创建 Chrome 下载任务。", "success");
       }
       else setStatus(response?.error || "无法直接下载该媒体源。", "error");
@@ -115,7 +158,7 @@
       setStatus(String(error?.message || error), "error");
     } finally {
       submitting = false;
-      updateSelectionUi();
+      try { updateSelectionUi(); } finally { restoreFocus?.(); }
     }
   }
 
@@ -126,6 +169,7 @@
       setStatus("请先勾选要批量下载的项目。", "error");
       return;
     }
+    const restoreFocus = preserveSubmissionFocus(batchButton);
     submitting = true;
     updateSelectionUi();
     setStatus(`正在提交 ${ids.length} 个下载任务…`);
@@ -140,12 +184,12 @@
       // Only remove confirmed submissions and invalid IDs. An unsuccessful
       // browser submission stays selected so a retry never repeats successes.
       for (const id of [...(response.startedIds || []), ...(response.rejected || [])]) selectedIds.delete(id);
-      renderRows();
+      updateSelectionUi();
     } catch (error) {
       setStatus(String(error?.message || error), "error");
     } finally {
       submitting = false;
-      updateSelectionUi();
+      try { updateSelectionUi(); } finally { restoreFocus?.(); }
     }
   }
 
@@ -176,7 +220,12 @@
     const selectedVisible = visibleDirect.filter((candidate) => selectedIds.has(candidate.id));
     batchButton.textContent = selectedIds.size ? `批量下载 ${Math.min(selectedIds.size, 20)}` : "批量下载";
     batchButton.disabled = submitting || selectedIds.size === 0;
-    for (const control of listNode.querySelectorAll("[data-direct-control]")) control.disabled = submitting;
+    for (const [id, {checkbox, direct}] of renderedDirectControls) {
+      const checked = selectedIds.has(id);
+      if (checkbox.checked !== checked) checkbox.checked = checked;
+      if (checkbox.disabled !== submitting) checkbox.disabled = submitting;
+      if (direct.disabled !== submitting) direct.disabled = submitting;
+    }
     selectButton.textContent = visibleDirect.length && selectedVisible.length === visibleDirect.length ? "取消全选" : "全选当前";
     selectButton.disabled = submitting || visibleDirect.length === 0;
     if (postImagesButton) postImagesButton.disabled = submitting;
@@ -191,10 +240,11 @@
       if (allSelected) selectedIds.delete(candidate.id);
       else selectedIds.add(candidate.id);
     }
-    renderRows();
+    updateSelectionUi();
   }
 
   function renderRows() {
+    renderedDirectControls.clear();
     listNode.replaceChildren();
     const visible = visibleCandidates();
     if (!visible.length) {
@@ -257,7 +307,8 @@
         direct.textContent = "下载";
         direct.dataset.directControl = "";
         direct.disabled = submitting;
-        direct.addEventListener("click", () => void downloadOne(candidate));
+        direct.addEventListener("click", () => void downloadOne(candidate, direct));
+        renderedDirectControls.set(candidate.id, {checkbox, direct});
         actions.appendChild(direct);
       }
       const galaxy = document.createElement("button");
@@ -431,6 +482,7 @@
   }
 
   function closeBrowser() {
+    if (dialog?.classList.contains("open")) dialogOpenVersion++;
     if (dialog) dialog.classList.remove("open");
   }
 
@@ -443,6 +495,9 @@
     install();
     updatePostButton();
     const opening = !dialog.classList.contains("open");
+    // A toolbar-message close/reopen is a new UI session even if no
+    // trusted pointer/key event reaches this document during submission.
+    dialogOpenVersion++;
     dialog.classList.toggle("open", opening);
     if (opening) void refreshCandidates(true);
   }

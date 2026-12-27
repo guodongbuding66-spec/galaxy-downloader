@@ -783,44 +783,50 @@ class _QueueLabelProjection:
         finally:
             self.probe.configure(text="")
 
-    def fit(self, label, raw, width, lines):
+    def publish(self, label, value, width, lines, wrap):
         from desktop_native_v17 import _status_clusters, _status_fallback_candidate
+        height_limit = lines*self.font.metrics("linespace")+8
+        native = self.native_size(value, wrap)
+        if native[0] > width or native[1]>height_limit or (value.strip() and native[0]<=self.padding):
+            return False
+        if any(_status_fallback_candidate(c) for c in _status_clusters(value)):
+            self.native_size("", 0)
+            if self.native_size(value, wrap) != native:
+                return False
+        if str(label.cget("text")) != value or int(label.cget("wraplength")) != wrap:
+            label.configure(text=value, wraplength=wrap)
+        return (label.winfo_reqwidth(), label.winfo_reqheight()) == native
+
+    def fit(self, label, raw, width, lines):
         line_height = self.font.metrics("linespace")
         key = (raw, width, lines, line_height)
         if getattr(label, "_galaxy_queue_projection_key", None) == key:
-            return
+            return False
         budget = max(1, width-self.padding-2)
-        height_limit = lines*line_height+8
 
         def display(value, clipped):
-            wrap = 0 if clipped else budget
-            native = self.native_size(value, wrap)
-            if native[0] > width or native[1]>height_limit or (value.strip() and native[0]<=self.padding):
-                return False
-            if any(_status_fallback_candidate(c) for c in _status_clusters(value)):
-                self.native_size("", 0)
-                if self.native_size(value, wrap) != native:
-                    return False
-            if str(label.cget("text")) != value or int(label.cget("wraplength")) != wrap:
-                label.configure(text=value, wraplength=wrap)
-            return (label.winfo_reqwidth(), label.winfo_reqheight()) == native
+            return self.publish(label, value, width, lines, 0 if clipped else budget)
 
         try:
             value, clipped = _queue_display_projection(raw, budget, self.font.measure, lines, self.glyph_checker())
             if display(value, clipped):
-                return
+                return True
             # Preserve whole fallback clusters in the authoritative raw
             # label. A native run that's inconsistent is omitted visibly.
             for allowance in (budget, max(1,budget*3//4)):
                 value, clipped = _queue_display_projection(raw, allowance, self.font.measure,
                                                             lines, lambda _: True, force=True)
                 if display(value, clipped):
-                    return
+                    return True
             if not display("…", True):
                 label.configure(text="", wraplength=0)
+            return True
         finally:
             self.probe.configure(text="")
             label._galaxy_queue_projection_key = key
+            # Remember the normal, native-validated projection separately
+            # from any later collision-only decoration.
+            label._galaxy_queue_base_projection = (str(label.cget("text")), int(label.cget("wraplength")), width, lines)
 
 
 def _queue_label_projection(window, label):
@@ -834,6 +840,219 @@ def _queue_label_projection(window, label):
     return projectors[key]
 
 
+def _queue_restore_base(entry):
+    label, raw, lines, projector = entry
+    base, wrap, width, _ = label._galaxy_queue_base_projection
+    if str(label.cget("text")) == base and int(label.cget("wraplength")) == wrap:
+        return
+    if not projector.publish(label, base, width, lines, wrap):
+        label._galaxy_queue_projection_key = None
+        projector.fit(label, raw, width, lines)
+    projector.probe.configure(text="")
+
+
+def _queue_collision_middle_title(entry, prefix, middle, suffix):
+    from desktop_native_v17 import _status_fallback_candidate, _status_fit_count
+
+    label, _raw, lines, projector = entry
+    base, _wrap, width, _ = label._galaxy_queue_base_projection
+    measure = projector.font.measure
+    budget = max(1, width-projector.padding-2)
+    unreliable = projector.glyph_checker()
+    # A differing glyph that cannot really be painted must not masquerade
+    # as a distinguishing label. Use the short-ID fallback instead.
+    if not middle or any(_status_fallback_candidate(c) and unreliable(c) for c in middle):
+        projector.probe.configure(text="")
+        return None
+    marker = "… "
+    mid = "".join(middle).strip()
+    allowance = budget-measure(marker)
+    if not mid or allowance <= 0:
+        projector.probe.configure(text="")
+        return None
+    if measure(mid)>allowance:
+        mid, _ = _queue_display_projection(mid, allowance, measure, 1, unreliable)
+    if not mid or mid.strip("… ")=="":
+        projector.probe.configure(text="")
+        return None
+    # Spend the first-line residual on real common context; the second
+    # line retains the already validated original distinguishing suffix.
+    unsafe = next((i for i,c in enumerate(prefix) if _status_fallback_candidate(c) and unreliable(c)), len(prefix))
+    first_budget = max(0, budget-measure(" … " + mid))
+    n = _status_fit_count(prefix[:unsafe], first_budget, measure)
+    head = "".join(prefix[:n]).rstrip()
+    first = head+" … "+mid if head else marker+mid
+    while head and measure(first)>budget:
+        n -= 1
+        head = "".join(prefix[:n]).rstrip()
+        first = head+" … "+mid if head else marker+mid
+    second = base.rsplit("\n",1)[-1] if "\n" in base else ""
+    if not second.startswith("…"):
+        unsafe_tail = max((i for i,c in enumerate(suffix) if _status_fallback_candidate(c) and unreliable(c)), default=-1)
+        tail = suffix[unsafe_tail+1:]
+        count = _status_fit_count(tail, max(0,budget-measure(marker)), measure, suffix=True)
+        second = marker+"".join(tail[-count:]).lstrip() if count else "…"
+    value = first+"\n"+second
+    projector.probe.configure(text="")
+    if lines != 2 or not projector.publish(label, value, width, lines, 0):
+        _queue_restore_base(entry)
+        projector.probe.configure(text="")
+        return None
+    projector.probe.configure(text="")
+    return value
+
+
+def _queue_collision_code(row, code):
+    # Reuse the quiet existing source label. Keep the full normal title and
+    # a bounded domain tail, never a raw URL or a new widget/hover layer.
+    from desktop_native_v17 import _status_clusters, _status_fallback_candidate, _status_fit_count
+
+    entries = row._galaxy_queue_projection_labels
+    prefix = "同名 " + code
+    if len(entries)>1:
+        entry = entries[1]
+        label, raw, lines, projector = entry
+        _base, _wrap, width, _ = label._galaxy_queue_base_projection
+        measure = projector.font.measure
+        budget = max(1, width-projector.padding-2)
+        remaining = budget-measure(prefix+" · ")
+        unreliable = projector.glyph_checker()
+        clusters = _status_clusters(raw)
+        cut = max((i for i,c in enumerate(clusters) if _status_fallback_candidate(c) and unreliable(c)), default=-1)
+        safe = clusters[cut+1:]
+        if cut<0 and measure(raw)<=remaining:
+            suffix = raw
+        else:
+            n = _status_fit_count(safe, max(0,remaining-measure("…")), measure, suffix=True)
+            suffix = "…"+"".join(safe[-n:]) if n else ""
+        values = (prefix+" · "+suffix, prefix) if suffix else (prefix,)
+    else:
+        entry = entries[0]
+        label, _raw, lines, projector = entry
+        base, _wrap, width, _ = label._galaxy_queue_base_projection
+        first = base.split("\n",1)[0]
+        values = (first+"\n"+prefix, prefix)
+    for value in values:
+        if projector.publish(label, value, width, lines, 0):
+            projector.probe.configure(text="")
+            return True
+    # An impossible transient width cannot silently show a failed alias.
+    _queue_restore_base(entry)
+    projector.probe.configure(text="")
+    return False
+
+
+def _prune_queue_collision_codes(window, pending):
+    from desktop_queue_collision import pending_queue_display_codes
+
+    job_ids = [str(getattr(item,"job_id","") or "") for item in pending]
+    counts = {job_id:job_ids.count(job_id) for job_id in set(job_ids)}
+    seen = getattr(window,"_galaxy_queue_seen_codes",{})
+    retired = getattr(window,"_galaxy_queue_retired_codes",set())
+    # A number a person actually saw can never silently identify another
+    # task later in this window. Never retain codes that were not shown.
+    retired.update(code for job_id,code in seen.items() if counts.get(job_id)!=1)
+    window._galaxy_queue_retired_codes = retired
+    issued = pending_queue_display_codes(job_ids,getattr(window,"_galaxy_queue_issued_codes",{}),retired=retired)
+    window._galaxy_queue_issued_codes = issued
+    ids = set(issued)
+    window._galaxy_queue_seen_codes = {job_id:code for job_id,code in seen.items()
+                                      if issued.get(job_id)==code}
+    # A group may survive a reorder but never retain a now solitary alias.
+    groups = [tuple(job_id for job_id in group if job_id in ids)
+              for group in getattr(window,"_galaxy_queue_alias_groups",())]
+    window._galaxy_queue_alias_groups = [group for group in groups if len(group)>1]
+    active = getattr(window,"_galaxy_queue_active_codes",{})
+    window._galaxy_queue_active_codes = {job_id:active[job_id] for group in window._galaxy_queue_alias_groups
+                                        for job_id in group if job_id in active}
+
+
+def _reconcile_queue_collisions(window):
+    from desktop_queue_collision import common_title_parts
+
+    window._galaxy_queue_collision_timer = None
+    panel = getattr(window,"_queue_panel",None)
+    if panel is None or not panel.winfo_exists():
+        return
+    rows = [row for row in panel.winfo_children() if getattr(row,"_galaxy_queue_projection_labels",None)]
+    if not rows:
+        return
+    # Wait for the actual text columns to finish their ordinary projection.
+    # A subsequent Configure supplies the missing row; never spin or call
+    # update() while the native grid is still laying out the labels.
+    for row in rows:
+        width = max(1,row._galaxy_queue_text_frame.winfo_width()-2)
+        if any(getattr(e[0],"_galaxy_queue_base_projection",(None,None,None,None))[2]!=width
+               for e in row._galaxy_queue_projection_labels):
+            return
+    signature = tuple((row._galaxy_queue_job_id, tuple((e[1],e[0]._galaxy_queue_base_projection)
+                       for e in row._galaxy_queue_projection_labels)) for row in rows)
+    if signature == getattr(window,"_galaxy_queue_collision_signature",None):
+        return
+    window._galaxy_queue_collision_signature = signature
+    for row in rows:
+        for entry in row._galaxy_queue_projection_labels:
+            _queue_restore_base(entry)
+
+    def groups(values):
+        by_view = {}
+        for row in values:
+            labels = row._galaxy_queue_projection_labels
+            identity = tuple(str(e[0].cget("text")) for e in labels)
+            if identity[0]:
+                by_view.setdefault(identity,[]).append(row)
+        return [group for group in by_view.values() if len(group)>1]
+
+    # First retain meaningful differences for distinct full names. A code
+    # is not a substitute for a real short distinguishing word that fits.
+    for group in groups(rows):
+        originals = [row._galaxy_queue_projection_labels[0][1] for row in group]
+        if len(set(originals))>1:
+            prefix,middles,suffix = common_title_parts(originals)
+            for row,middle in zip(group,middles):
+                _queue_collision_middle_title(row._galaxy_queue_projection_labels[0],prefix,middle,suffix)
+
+    # Remaining identical visible rows (including truly identical titles)
+    # need a transparent short local code, based solely on their random ID.
+    active = {}
+    alias_groups = []
+    issued = window._galaxy_queue_issued_codes
+    for group in groups(rows):
+        ids = tuple(row._galaxy_queue_job_id for row in group)
+        for row in group:
+            job_id = row._galaxy_queue_job_id
+            code = issued.get(job_id,"")
+            if code and _queue_collision_code(row,code):
+                active[job_id] = code
+            elif code:
+                # A residual *actual* projected collision may occur even
+                # for different raw names. If the existing inline column
+                # could not hold the full code, give the layout one bounded
+                # reserve for this row lifetime. Its Configure will publish
+                # a new base; never recurse or toggle the reserve back and
+                # forth while the same rendered list is alive.
+                label,_raw,lines,projector = row._galaxy_queue_projection_labels[-1]
+                width = label._galaxy_queue_base_projection[2]
+                reserve = projector.natural_width("同名 "+code)+4
+                if reserve>width and reserve>getattr(row,"_galaxy_queue_code_min_width",0):
+                    row._galaxy_queue_code_min_width = reserve
+                    row._galaxy_queue_fit_layout()
+        if any(job_id in active for job_id in ids):
+            alias_groups.append(ids)
+    window._galaxy_queue_active_codes = active
+    window._galaxy_queue_seen_codes.update(active)
+    window._galaxy_queue_alias_groups = alias_groups
+
+
+def _schedule_queue_collision(window):
+    if getattr(window,"_galaxy_queue_collision_timer",None) is None:
+        render_key = getattr(window,"_galaxy_queue_render_key",None)
+        def reconcile():
+            if render_key == getattr(window,"_galaxy_queue_render_key",None):
+                _reconcile_queue_collisions(window)
+        window._galaxy_queue_collision_timer = window.after_idle(reconcile)
+
+
 def _arrange_queue_row(row, badge, text, labels, actions):
     """Measure the real title and controls, wrapping only when needed."""
     row.grid_columnconfigure(1, weight=1)
@@ -844,12 +1063,22 @@ def _arrange_queue_row(row, badge, text, labels, actions):
     ordered = [row._galaxy_queue_action_buttons[key]
                for key in ("up", "down", "remove") if key in row._galaxy_queue_action_buttons]
     natural_text = max((projector.natural_width(raw) for w, raw, lines, projector in labels), default=1)
+    # Exact duplicate title+host tasks always need an entire short code.
+    # Reserve its measured width before deciding whether the existing
+    # actions fit inline. The code is never clipped to make inline fit.
+    natural_text = max(natural_text, getattr(row,"_galaxy_queue_code_min_width",0))
     layout = None
 
+    row._galaxy_queue_projection_labels = labels
+    row._galaxy_queue_text_frame = text
     def fit_text(event):
         width = max(1, event.width-2)
+        changed = False
         for label, raw, lines, projector in labels:
-            projector.fit(label, raw, width, lines)
+            if projector.fit(label, raw, width, lines):
+                changed = True
+        if changed:
+            _schedule_queue_collision(row.winfo_toplevel())
     text.bind("<Configure>", fit_text, add="+")
 
     def fit(event=None):
@@ -860,7 +1089,8 @@ def _arrange_queue_row(row, badge, text, labels, actions):
             text.grid_configure(columnspan=2)
             return
         total = sum(w.winfo_reqwidth() for w in ordered) + gap*(len(ordered)-1)
-        inline = width >= badge.winfo_reqwidth() + gap + natural_text + gap + total
+        required_text = max(natural_text,getattr(row,"_galaxy_queue_code_min_width",0))
+        inline = width >= badge.winfo_reqwidth() + gap + required_text + gap + total
         columns = len(ordered)
         if not inline:
             # Normally the three actions fit below even in the wide rail's
@@ -889,6 +1119,7 @@ def _arrange_queue_row(row, badge, text, labels, actions):
             col = idx % columns
             button.grid(row=idx//columns, column=col, sticky="e",
                         padx=(none, gap if col < columns-1 else none), pady=(gap if idx >= columns else none, none))
+    row._galaxy_queue_fit_layout = fit
     row.bind("<Configure>", fit, add="+")
     fit()
 
@@ -910,6 +1141,12 @@ def _render_queue(window, pending: list[Any]) -> None:
     if compact and pending and getattr(window, "_galaxy_queue_render_key", None) == key and panel.winfo_children():
         return
     window._galaxy_queue_render_key = key
+    timer = getattr(window,"_galaxy_queue_collision_timer",None)
+    if timer is not None:
+        window.after_cancel(timer)
+        window._galaxy_queue_collision_timer = None
+    window._galaxy_queue_collision_signature = None
+    _prune_queue_collision_codes(window,pending)
     saved_focus = _capture_queue_row_focus(window, panel)
     for child in panel.winfo_children():
         child.destroy()
@@ -956,6 +1193,12 @@ def _render_queue(window, pending: list[Any]) -> None:
         _restore_queue_row_focus(window, panel, saved_focus)
         return
 
+    from collections import Counter
+    # Only true duplicate raw display pairs require the up-front code
+    # allowance. Distinct long names/hosts already use their full measured
+    # natural column width; ordinary short rows keep the earlier layout.
+    raw_counts = Counter((str(getattr(item,"label","Queued download") or "Queued download"),
+                          str(getattr(item,"source_host","") or "")) for item in pending[:8])
     for index, queued in enumerate(pending[:8], start=1):
         row = tk.Frame(
             panel,
@@ -985,6 +1228,12 @@ def _render_queue(window, pending: list[Any]) -> None:
             labels.append((host_label, host, 1, _queue_label_projection(window, host_label)))
         job_id = str(getattr(queued, "job_id", "") or "")
         row._galaxy_queue_job_id = job_id
+        if raw_counts[(label,host)]>1:
+            code = window._galaxy_queue_issued_codes.get(job_id,"")
+            if code:
+                # The same native font as the eventual existing source
+                # line, plus the Configure column margin. No new widget.
+                row._galaxy_queue_code_min_width = labels[-1][3].natural_width("同名 "+code)+4
         row._galaxy_queue_action_buttons = {}
         actions = tk.Frame(row, bg=PANEL_2)
         row._galaxy_queue_action_area = actions

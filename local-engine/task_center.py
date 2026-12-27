@@ -173,6 +173,7 @@ def _active_row(window) -> dict[str, Any] | None:
 def _queued_rows(window) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for position, queued in enumerate(_pending_snapshot(window), start=1):
+        job_id = str(getattr(queued, "job_id", "") or "")
         job = getattr(queued, "job", None)
         source = str(getattr(job, "source_url", "") or "") if job is not None else ""
         display_source, _host = _redacted_source_url(source)
@@ -181,7 +182,9 @@ def _queued_rows(window) -> list[dict[str, Any]]:
                 "key": f"q:{getattr(queued, 'job_id', position)}",
                 "kind": "queued",
                 "state": "queued",
-                "jobId": str(getattr(queued, "job_id", "") or ""),
+                "jobId": job_id,
+                "queueDisplayCode": getattr(window,"_galaxy_queue_active_codes",{}).get(job_id,""),
+                "queueSearchCode": getattr(window,"_galaxy_queue_seen_codes",{}).get(job_id,""),
                 "sourceHost": str(getattr(queued, "source_host", "") or _safe_host(source)),
                 "sourceUrl": display_source,
                 "videoQuality": str(getattr(job, "video_quality", "best") or "best") if job is not None else "—",
@@ -387,19 +390,33 @@ def _terminal_history_match(rows, receipt) -> list[dict[str, Any]]:
 
 def _tree_values(row: dict[str, Any], *, short_time: bool = False) -> tuple[str, ...]:
     state = str(row.get("state") or "—")
+    title = str(row.get("label") or "—")
+    if row.get("kind") == "queued" and row.get("queueDisplayCode"):
+        title = str(row["queueDisplayCode"]) + " · " + title
     return (
         STATE_LABELS.get(state, state),
         str(row.get("sourceHost") or "—"),
         str(row.get("videoQuality") or "—"),
         str((row.get("whenShort") if short_time else None) or row.get("when") or "—"),
-        str(row.get("label") or "—"),
+        title,
         str(row.get("recoveryLabel") or row.get("failureLabel") or "—"),
     )
 
 
-def _matches_filter(row: dict[str, Any], filter_key: str, query: str) -> bool:
+def _queue_code_match_count(rows, query: str, retired=()) -> int:
+    if not re.fullmatch(r"q-[0-9a-f]{8,64}",query):
+        return 0
+    if query.upper() in retired:
+        return 2  # Known retired identity: fail closed, never a new task.
+    return sum(row.get("kind") == "queued" and str(row.get("queueSearchCode") or "").lower()==query
+               for row in rows)
+
+
+def _matches_filter(row: dict[str, Any], filter_key: str, query: str, *, exact_queue_code=False) -> bool:
     if filter_key and str(row.get("state") or "") != filter_key:
         return False
+    if exact_queue_code:
+        return row.get("kind") == "queued" and str(row.get("queueSearchCode") or "").lower()==query
     return not query or query in _row_search_text(row)
 
 
@@ -1265,6 +1282,16 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         detail = str(one.get("detail") or "").strip()
         source = str(one.get("sourceUrl") or one.get("sourceHost") or "—")
         title_text = str(one.get("labelDetail") or one.get("label") or "—")
+        if one.get("kind") == "queued":
+            code = str(one.get("queueDisplayCode") or "")
+            seen = str(one.get("queueSearchCode") or "")
+            # Previously issued codes can still be looked up for an extant
+            # task after its visual collision clears, without decorating
+            # ordinary rows in that case.
+            if not code and seen.lower()==query_var.get().strip().lower():
+                code = seen
+            if code:
+                title_text = code + " · " + title_text
         state_label = STATE_LABELS.get(str(one.get("state")), str(one.get("state")))
         metadata = [str(one.get("videoQuality") or "—"), str(one.get("whenDetail") or one.get("when") or "—"), source]
         metrics_line = ""
@@ -1309,7 +1336,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                     or tree.selection() or tree.focus() or terminal_actual_focus() is not tree
                     or time.monotonic() >= deadline):
                 cancel_terminal_follow()
-        visible = [row for row in rows if _matches_filter(row, filter_key, query)]
+        # Reserve exact code mode only for genuinely issued, extant codes.
+        # An ordinary filename such as Q-DEADBEEF.mp4 remains searchable as
+        # before; an issued code cannot match another row's longer prefix.
+        code_matches = _queue_code_match_count(rows,query,getattr(window,"_galaxy_queue_retired_codes",()))
+        visible = ([row for row in rows if _matches_filter(row,filter_key,query,exact_queue_code=code_matches==1)]
+                   if code_matches<=1 else [])
         # A zero-result view must communicate the empty state in the results
         # area itself. It has no focus target and never covers a real row.
         if not visible:

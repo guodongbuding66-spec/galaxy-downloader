@@ -178,6 +178,19 @@ jobs:
           python -B browser-extension/tests/test_ordinary_srcset_browser.py \
             --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
             --chromium "$chromium_path" --out artifacts/extension-product/ordinary-srcset-browser
+      - name: Verify candidate row identity and keyboard selection receipt focus
+        # Real Chromium UI plus deterministic extension API receipts; no
+        # actual browser save or protocol handoff. Semantic/identity checks
+        # are strict; shared runner timing allowance matches prior new gate.
+        env:
+          NO_PROXY: 127.0.0.1,localhost
+          no_proxy: 127.0.0.1,localhost
+        run: |
+          chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$chromium_path"
+          python -B browser-extension/tests/test_candidate_selection_browser.py \
+            --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
+            --chromium "$chromium_path" --strict-identity --timing-budget-ms 250 --out artifacts/extension-product/candidate-selection-browser
       - name: Upload real product-capture smoke evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

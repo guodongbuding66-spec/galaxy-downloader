@@ -7,12 +7,16 @@ on:
       - 'local-engine/desktop_extras.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_queue_collision.py'
+      - 'local-engine/task_center.py'
       - 'local-engine/queue_controls.py'
       - 'local-engine/job_queue.py'
       - 'local-engine/desktop_design_tokens.py'
       - 'scripts/test-native-queue-row-targets.py'
       - 'scripts/test-native-queue-name-projection.py'
       - 'scripts/test-local-native-queue-name-projection.py'
+      - 'scripts/test-native-queue-collision.py'
+      - 'scripts/test-local-native-queue-collision.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-queue-row-targets.yml'
   push:
@@ -22,12 +26,16 @@ on:
       - 'local-engine/desktop_extras.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_queue_collision.py'
+      - 'local-engine/task_center.py'
       - 'local-engine/queue_controls.py'
       - 'local-engine/job_queue.py'
       - 'local-engine/desktop_design_tokens.py'
       - 'scripts/test-native-queue-row-targets.py'
       - 'scripts/test-native-queue-name-projection.py'
       - 'scripts/test-local-native-queue-name-projection.py'
+      - 'scripts/test-native-queue-collision.py'
+      - 'scripts/test-local-native-queue-collision.py'
       - 'scripts/native_test_runtime.py'
       - '.github/workflows/native-queue-row-targets.yml'
 permissions:
@@ -88,6 +96,23 @@ jobs:
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-queue-name-projection.py --theme light --geometry 1366x900 --scale 1.3333 --out "${{ runner.temp }}/native-queue-row/long-names-light100"
           else
             xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-queue-name-projection.py --theme dark --geometry 790x570 --scale 2.6667 --out "${{ runner.temp }}/native-queue-row/long-names-dark200"
+          fi
+      - name: Actual visual name collisions, exact short-code lookup and stable row actions
+        if: matrix.profile != 'compact100'
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18247'
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          python scripts/test-local-native-queue-collision.py
+          if [ "${{ matrix.profile }}" = 'wide100' ]; then
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-queue-collision.py --theme light --geometry 1366x900 --scale 1.3333 --out "${{ runner.temp }}/native-queue-row/collisions-light100"
+          else
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-queue-collision.py --theme dark --geometry 790x570 --scale 2.6667 --out "${{ runner.temp }}/native-queue-row/collisions-dark200"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: always()
