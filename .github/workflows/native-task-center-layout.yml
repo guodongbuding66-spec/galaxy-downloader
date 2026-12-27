@@ -9,6 +9,8 @@ on:
       - 'local-engine/engine.py'
       - 'local-engine/job_queue.py'
       - 'local-engine/desktop_manager.py'
+      - 'local-engine/desktop_dpi.py'
+      - 'scripts/test-native-legacy-history-layout.py'
       - 'local-engine/bridge_submission_policy.py'
       - 'local-engine/desktop_preview_handoff.py'
       - 'local-engine/failure_policy.py'
@@ -54,6 +56,8 @@ on:
       - 'local-engine/engine.py'
       - 'local-engine/job_queue.py'
       - 'local-engine/desktop_manager.py'
+      - 'local-engine/desktop_dpi.py'
+      - 'scripts/test-native-legacy-history-layout.py'
       - 'local-engine/bridge_submission_policy.py'
       - 'local-engine/desktop_preview_handoff.py'
       - 'local-engine/failure_policy.py'
@@ -347,15 +351,36 @@ jobs:
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
           commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
           if [ "${{ matrix.profile }}" = "200" ]; then
-            # The current installed sidebar uses Task Center; exercise its
-            # seven receipt scenarios on the true 800px physical viewport.
-            # The legacy lower-order history component has pre-existing fixed
-            # minimum geometry beyond this screen. Its separate full-width
-            # scenario remains mandatory in the 100% profile until adaptive
-            # legacy layout is implemented; do not count it here.
-            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-history-retry-receipts.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 790x570 --tk-scale 2.6667 --theme dark --out "${{ runner.temp }}/task-center/history-retry-receipts" --case same-standard --case cross-smart-standard --case sidebar-reopen --case different-id-same-url --case definite-reject-then-retry --case claimed-timeout-late-ack --case unclaimed-timeout-no-late-admission
+            # The legacy compatibility layout now fits the physical 800px
+            # screen; run all eight true receipt scenarios in both profiles.
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-history-retry-receipts.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 790x570 --tk-scale 2.6667 --theme dark --out "${{ runner.temp }}/task-center/history-retry-receipts"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-history-retry-receipts.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 1366x900 --tk-scale 1.3333 --theme light --out "${{ runner.temp }}/task-center/history-retry-receipts"
+          fi
+      - name: Actual legacy history screen fit, native scrolling and every action
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          commit="$(git rev-parse HEAD)"; tree="$(git rev-parse 'HEAD^{tree}')"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            export GALAXY_LOCAL_BRIDGE_PORT=18268
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-legacy-history-layout.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 770x520 --tk-scale 2.6667 --theme dark --out "${{ runner.temp }}/task-center/legacy-history-physical-dark"
+            export GALAXY_LOCAL_BRIDGE_PORT=18269
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-legacy-history-layout.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 770x520 --tk-scale 2.6667 --theme light --out "${{ runner.temp }}/task-center/legacy-history-physical-light"
+            export GALAXY_LOCAL_BRIDGE_PORT=18270
+            xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-legacy-history-layout.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 770x520 --tk-scale 2.6667 --theme dark --roundtrip --out "${{ runner.temp }}/task-center/legacy-history-resize"
+          else
+            export GALAXY_LOCAL_BRIDGE_PORT=18271
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-legacy-history-layout.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 1366x900 --tk-scale 1.3333 --theme light --out "${{ runner.temp }}/task-center/legacy-history-wide"
+            export GALAXY_LOCAL_BRIDGE_PORT=18272
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-legacy-history-layout.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 610x400 --tk-scale 1.3333 --theme light --out "${{ runner.temp }}/task-center/legacy-history-small100"
+            export GALAXY_LOCAL_BRIDGE_PORT=18273
+            xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-legacy-history-layout.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --geometry 610x400 --tk-scale 1.6667 --theme dark --out "${{ runner.temp }}/task-center/legacy-history-small125"
           fi
       - name: Upload original screenshots and layout reports
         if: always()

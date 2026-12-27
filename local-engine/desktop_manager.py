@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from concurrent.futures import Future
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -50,7 +51,7 @@ def _format_time(value: object) -> str:
     text = str(value or "").strip()
     if not text:
         return "—"
-    return text.replace("T", " ").replace("Z", " UTC")[:22]
+    return text.replace("T", " ").replace("Z", " UTC")
 
 
 def _selected_history_item(tree: ttk.Treeview, items: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
@@ -238,6 +239,24 @@ def _retry_history_item(window, engine_module, item: dict[str, Any], parent: tk.
     return _submit_history_retry(window, engine_module, item, payload)
 
 
+def _legacy_history_geometry(area: tuple[int, int, int, int, int, int], high_dpi: bool) -> tuple[int, int, int, int, int, int]:
+    """Prefer the familiar history size without inventing monitor pixels."""
+    left, top, width, height, chrome_w, chrome_h = area
+    client_w = max(1, width - chrome_w)
+    client_h = max(1, height - chrome_h)
+    target_w = min(980, max(1, client_w - 30))
+    # Large native text needs the real vertical budget. The monitor work area
+    # already excludes system UI/native chrome where the platform exposes it.
+    target_h = min(600, max(1, client_h - (24 if high_dpi else 80)))
+    # The compact layout keeps the action/query rows usable with the larger
+    # native type. Never force even this minimum beyond the real work area.
+    min_w = min(770, target_w)
+    min_h = min(520 if high_dpi else 470, target_h)
+    x = left + max(0, (width - target_w - chrome_w) // 2)
+    y = top + max(0, (height - target_h - chrome_h) // 2)
+    return target_w, target_h, min_w, min_h, x, y
+
+
 def _show_history_manager(window, engine_module) -> None:
     existing = getattr(window, "_history_window", None)
     if _window_exists(existing):
@@ -252,60 +271,155 @@ def _show_history_manager(window, engine_module) -> None:
     dialog = tk.Toplevel(window)
     window._history_window = dialog
     dialog.title("下载历史 · Galaxy Local Engine")
-    dialog.geometry("980x600")
-    dialog.minsize(820, 470)
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
+    from desktop_dpi import _work_area
+    from desktop_design_tokens import LAYOUT, font
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
+    high_dpi = float(dialog.tk.call("tk", "scaling")) > 1.8
+    target_w, target_h, min_w, min_h, x, y = _legacy_history_geometry(_work_area(window), high_dpi)
+    dialog.minsize(min_w, min_h)
+    try:
+        dialog.geometry(f"{target_w}x{target_h}+{x}+{y}")
+    except tk.TclError:
+        # Some window managers interpret negative multi-monitor offsets
+        # differently. Keep the bounded client size and let the WM place it.
+        dialog.geometry(f"{target_w}x{target_h}")
+
+    # Only the table expands vertically. The old sequence of packed widgets
+    # could consume the entire short viewport before mapping the footer.
+    history_compact = high_dpi and (target_w < 875 or target_h < 570)
+    shell_pad = LAYOUT["content"] if history_compact else LAYOUT["section"]
+    gap = LAYOUT["micro"] if history_compact else LAYOUT["inline"]
+    title_gap = LAYOUT["micro"]
+    shell = tk.Frame(dialog, bg=ui.BG, padx=shell_pad,
+                     pady=LAYOUT["inline"] if history_compact else LAYOUT["content"])
     shell.pack(fill="both", expand=True)
-    ui._label(shell, "下载历史", size=16, weight="bold", bg=ui.BG).pack(anchor="w")
+    shell.grid_columnconfigure(0, weight=1)
+    shell.grid_rowconfigure(3, weight=1)
+    title = ui._label(shell, "下载历史", size=16, weight="bold", bg=ui.BG)
     introduction_text = "支持搜索、状态筛选和安全重试。历史只保存在本机；未知 URL 查询参数不会持久化。"
-    introduction = ui._label(shell, introduction_text, size=8, color=ui.MUTED, bg=ui.BG)
-    introduction.pack(anchor="w", pady=(4, 12))
+    compact_introduction = "历史仅本机保存；未知 URL 查询参数不保存。"
+    introduction = ui._label(shell, introduction_text, size=8, color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
+    # Use a non-displayed native label for true Tk font/wrap measurement.
+    # The longest explanation and every local receipt get the same reserved
+    # height, avoiding a moving table or footer when the retry state changes.
+    introduction_probe = ui._label(shell, size=8, color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
+    receipt_variants = (
+        _HISTORY_RETRY_PENDING_TEXT, _HISTORY_RETRY_STALE_TEXT,
+        *(_retry_receipt_text(JobSubmissionResult(accepted, "", 0, code)) for accepted, code in (
+            (True, "QUEUED"), (True, "ACCEPTED"), (False, "QUEUE_FULL"),
+            (False, "ENGINE_SHUTTING_DOWN"), (False, "BAD_REQUEST"),
+            (False, "ENGINE_HANDOFF_TIMEOUT"), (False, "INTERNAL_ERROR"),
+        )),
+    )
 
     filters = tk.Frame(shell, bg=ui.BG)
-    filters.pack(fill="x", pady=(0, 10))
+    filters.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, gap))
     search_var = tk.StringVar()
     status_var = tk.StringVar(value="全部")
-    ui._label(filters, "搜索", size=8, color=ui.MUTED, bg=ui.BG).pack(side="left")
-    search = tk.Entry(
-        filters,
-        textvariable=search_var,
-        width=34,
-        font=("Segoe UI", 9),
-        bg=ui.PANEL,
-        fg=ui.TEXT,
-        insertbackground=ui.TEXT,
-        relief="flat",
-        bd=0,
-        highlightthickness=1,
-        highlightbackground=ui.BORDER,
-        highlightcolor=ui.ACCENT,
+    search_label = ui._label(filters, "搜索", size=8, color=ui.MUTED, bg=ui.BG)
+    search = ui._entry(filters, search_var, 1)
+    search.configure(bg=ui.PANEL, fg=ui.TEXT, insertbackground=ui.TEXT,
+                     selectbackground=ui.COLOR["button_primary"], selectforeground=ui.COLOR["button_primary_text"])
+    status_label = ui._label(filters, "状态", size=8, color=ui.MUTED, bg=ui.BG)
+    status_selector = ttk.Combobox(
+        filters, textvariable=status_var, values=tuple(STATUS_FILTERS),
+        width=8, state="readonly", style="Galaxy.TCombobox",
     )
-    search.pack(side="left", padx=(7, 12), ipady=5)
-    ui._label(filters, "状态", size=8, color=ui.MUTED, bg=ui.BG).pack(side="left")
-    ttk.Combobox(
-        filters,
-        textvariable=status_var,
-        values=tuple(STATUS_FILTERS),
-        width=8,
-        state="readonly",
-        style="Galaxy.TCombobox",
-    ).pack(side="left", padx=(7, 0))
     count_var = tk.StringVar(value="0 条")
-    ui._label(filters, variable=count_var, size=8, color=ui.SUBTLE, bg=ui.BG).pack(side="right")
+    count_label = ui._label(filters, variable=count_var, size=8, color=ui.SUBTLE, bg=ui.BG)
+    count_font = tkfont.Font(master=dialog, font=count_label.cget("font"))
+    count_width = max(count_label.winfo_reqwidth(), count_font.measure("300 条") + 4)
+    filter_signature = None
+    header_signature = None
 
-    card = tk.Frame(shell, bg=ui.PANEL, padx=12, pady=12, highlightthickness=1, highlightbackground=ui.BORDER)
-    card.pack(fill="both", expand=True)
+    def layout_header(width: int) -> None:
+        nonlocal filter_signature, header_signature
+        if width < 1:
+            return
+        signature = (width, history_compact)
+        if signature != header_signature:
+            header_signature = signature
+            default_intro = compact_introduction if history_compact else introduction_text
+            if str(introduction.cget("text")) in (introduction_text, compact_introduction):
+                introduction.configure(text=default_intro)
+            # In the short high-DPI window, keep the real large title and
+            # privacy explanation side by side instead of consuming two
+            # entire header rows. The search/filter controls still display
+            # their actual names directly below.
+            if history_compact:
+                shell.grid_columnconfigure(0, weight=0)
+                shell.grid_columnconfigure(1, weight=1)
+                title.grid(row=0, column=0, columnspan=1, sticky="nw")
+                introduction.grid(row=0, column=1, columnspan=1, sticky="ew", padx=(gap, 0), pady=0)
+                wrap = max(1, width - title.winfo_reqwidth() - gap - title_gap)
+                shell.grid_rowconfigure(1, minsize=0)
+            else:
+                shell.grid_columnconfigure(0, weight=1)
+                shell.grid_columnconfigure(1, weight=0)
+                title.grid(row=0, column=0, columnspan=2, sticky="w")
+                introduction.grid(row=1, column=0, columnspan=2, sticky="new", padx=0, pady=(title_gap, gap))
+                wrap = max(1, width - title_gap)
+                shell.grid_rowconfigure(0, minsize=0)
+            introduction.configure(wraplength=wrap)
+            introduction_probe.configure(wraplength=wrap)
+            intro_height = 0
+            for message in (default_intro, *receipt_variants):
+                introduction_probe.configure(text=message)
+                intro_height = max(intro_height, introduction_probe.winfo_reqheight())
+            if history_compact:
+                shell.grid_rowconfigure(0, minsize=max(title.winfo_reqheight(), intro_height))
+                filters.grid_configure(pady=(gap, gap))
+            else:
+                shell.grid_rowconfigure(1, minsize=intro_height + title_gap + gap)
+                filters.grid_configure(pady=(0, gap))
+        # Actual native widths include theme padding and the combo arrow.
+        # Keep the input usable rather than fixing it to 34 wide characters.
+        needed = (search_label.winfo_reqwidth() + 120 + status_label.winfo_reqwidth()
+                  + status_selector.winfo_reqwidth() + count_width + 5 * gap)
+        compact = width < needed
+        signature = (compact, gap)
+        if signature == filter_signature:
+            return
+        filter_signature = signature
+        for col in range(5):
+            filters.grid_columnconfigure(col, weight=0, minsize=0)
+        filters.grid_columnconfigure(1, weight=1)
+        filters.grid_columnconfigure(4, minsize=count_width)
+        search_label.grid(row=0, column=0, sticky="w", padx=(0, gap))
+        input_pad = 3 if history_compact else 5
+        if compact:
+            search.grid(row=0, column=1, columnspan=4, sticky="ew", ipady=input_pad, padx=0)
+            status_label.grid(row=1, column=0, sticky="w", padx=(0, gap), pady=(gap, 0))
+            status_selector.grid(row=1, column=1, columnspan=3, sticky="w", padx=0, pady=(gap, 0))
+            count_label.grid(row=1, column=4, sticky="e", pady=(gap, 0))
+        else:
+            search.grid(row=0, column=1, columnspan=1, sticky="ew", ipady=input_pad, padx=(0, 2 * gap))
+            status_label.grid(row=0, column=2, sticky="w", padx=(0, gap), pady=0)
+            status_selector.grid(row=0, column=3, columnspan=1, sticky="w", padx=(0, gap), pady=0)
+            count_label.grid(row=0, column=4, sticky="e", pady=0)
+
+    initial_width = max(1, target_w - 2 * shell_pad)
+    layout_header(initial_width)
+
+    card = tk.Frame(shell, bg=ui.PANEL, padx=gap, pady=gap, highlightthickness=1, highlightbackground=ui.BORDER)
+    card.grid(row=3, column=0, columnspan=2, sticky="nsew")
+    card.grid_rowconfigure(0, weight=1)
+    card.grid_columnconfigure(0, weight=1)
 
     style = ttk.Style(dialog)
+    cell_font = font("body_sm")
+    heading_font = font("body_sm", bold=True)
+    cell_metrics = tkfont.Font(master=dialog, font=cell_font)
+    header_metrics = tkfont.Font(master=dialog, font=heading_font)
     style.configure(
         "Galaxy.History.Treeview",
         background=ui.PANEL,
         fieldbackground=ui.PANEL,
         foreground=ui.TEXT,
-        rowheight=29,
+        font=cell_font,
+        rowheight=max(30, cell_metrics.metrics("linespace") + 8),
         borderwidth=0,
     )
     style.configure(
@@ -313,21 +427,24 @@ def _show_history_manager(window, engine_module) -> None:
         background=ui.PANEL_2,
         foreground=ui.MUTED,
         relief="flat",
-        font=("Segoe UI", 8, "bold"),
+        font=heading_font,
     )
     style.map(
         "Galaxy.History.Treeview",
         background=[("selected", ui.COLOR["selection_fill"])],
         foreground=[("selected", ui.COLOR["selection_text"])],
     )
+    horizontal_style = "Galaxy.History.Horizontal.TScrollbar"
+    style.configure(horizontal_style, troughcolor=ui.PANEL, background=ui.COLOR["scroll_thumb"],
+                    bordercolor=ui.PANEL, lightcolor=ui.COLOR["scroll_thumb"], darkcolor=ui.COLOR["scroll_thumb"],
+                    arrowcolor=ui.MUTED)
+    style.map(horizontal_style, background=[("pressed", ui.COLOR["scroll_thumb_hover"]),
+                                           ("active", ui.COLOR["scroll_thumb_hover"])])
 
     columns = ("time", "state", "source", "quality", "duration", "file")
     tree = ttk.Treeview(
-        card,
-        columns=columns,
-        show="headings",
-        style="Galaxy.History.Treeview",
-        selectmode="browse",
+        card, columns=columns, show="headings", style="Galaxy.History.Treeview",
+        selectmode="browse", height=2,
     )
     headings = {
         "time": ("完成时间", 145),
@@ -337,13 +454,94 @@ def _show_history_manager(window, engine_module) -> None:
         "duration": ("耗时", 70),
         "file": ("文件 / 任务", 405),
     }
-    for key, (title, width) in headings.items():
-        tree.heading(key, text=title)
-        tree.column(key, width=width, minwidth=55, stretch=key == "file")
+    examples = {"time": ("2026-12-27 00:00:00 UTC", "2026-12-27 00:00:00 +00:00"),
+                "state": tuple(STATE_LABELS.values()), "quality": ("1080p", "best"),
+                "duration": ("1209600.0s",)}
+    if high_dpi:
+        # With the larger real font and genuine horizontal scrolling already
+        # available, a header-sized source column makes hosts unrecognizable.
+        # Reserve a common hostname at actual font size, not a shrunken font.
+        examples["source"] = ("example.invalid", "media.example.net")
     scrollbar = ttk.Scrollbar(card, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y")
-    tree.pack(side="left", fill="both", expand=True)
+    horizontal = ttk.Scrollbar(card, orient="horizontal", command=tree.xview, style=horizontal_style, takefocus=False)
+    minimums, widths = {}, {}
+    for key, (column_title, preferred) in headings.items():
+        minimum = max(55, header_metrics.measure(column_title) + 16,
+                      max((cell_metrics.measure(value) + 16 for value in examples.get(key, ())), default=0))
+        minimums[key], widths[key] = minimum, max(preferred, minimum)
+    # Keep preferred widths when there is room. On small screens use the
+    # measured minima instead of clipping headers; remaining width is the
+    # filename's flexible portion. This is only initialization, never a
+    # resize-time reset of a user's manually adjusted columns.
+    # The actual native Treeview viewport has a two-pixel inset on both
+    # sides even with borderwidth=0. Using the widget's outer width creates
+    # a fake four-pixel horizontal overflow on a fitting table.
+    tree_inset = 4
+    budget = max(1, initial_width - 2 * (gap + 1) - scrollbar.winfo_reqwidth() - tree_inset)
+    for key in ("file", "source", "quality", "state", "duration", "time"):
+        excess = max(0, sum(widths.values()) - budget)
+        widths[key] -= min(excess, widths[key] - minimums[key])
+    widths["file"] += max(0, budget - sum(widths.values()))
+    for key, (column_title, _) in headings.items():
+        tree.heading(key, text=column_title, anchor="w")
+        tree.column(key, width=widths[key], minwidth=minimums[key], stretch=False, anchor="w")
+    last_viewport = budget
+    horizontal_visible = False
+
+    def set_horizontal(first: str, last: str) -> None:
+        nonlocal horizontal_visible
+        horizontal.set(first, last)
+        if tree.winfo_width() <= tree_inset:
+            return
+        overflow = float(first) > 0.0 or float(last) < 1.0
+        if overflow == horizontal_visible:
+            return
+        horizontal_visible = overflow
+        if overflow:
+            horizontal.configure(takefocus=True)
+            horizontal.grid(row=1, column=0, sticky="ew")
+        else:
+            # Remove the non-applicable keyboard stop too. If a resize hid
+            # the exact focused scrollbar, leave focus in its own table.
+            try:
+                focused = dialog.focus_displayof()
+            except (tk.TclError, KeyError):
+                focused = None
+            horizontal.configure(takefocus=False)
+            horizontal.grid_remove()
+            if focused is horizontal:
+                tree.focus_set()
+
+    def resize_columns(event) -> None:
+        nonlocal last_viewport
+        view = event.width - tree_inset
+        if view < 1 or view == last_viewport:
+            return
+        total = sum(int(tree.column(key, "width")) for key in columns)
+        current = int(tree.column("file", "width"))
+        if total <= last_viewport or view > total:
+            # Existing manual overflow is preserved until genuinely enough
+            # width exists. Otherwise only the elastic filename takes up
+            # the changed viewport; other column dividers stay as the user
+            # left them. No column reset on selection/receipt/vertical resize.
+            preferred = max(minimums["file"], current + view - total)
+            if preferred != current:
+                tree.column("file", width=preferred)
+        last_viewport = view
+
+    tree.configure(yscrollcommand=scrollbar.set, xscrollcommand=set_horizontal)
+    tree.grid(row=0, column=0, sticky="nsew")
+    scrollbar.grid(row=0, column=1, sticky="ns")
+    tree.bind("<Configure>", resize_columns, add="+")
+
+    def horizontal_key(delta: int) -> str:
+        tree.xview_scroll(delta, "units")
+        return "break"
+
+    horizontal.bind("<Left>", lambda _event: horizontal_key(-1))
+    horizontal.bind("<Right>", lambda _event: horizontal_key(1))
+    tree.bind("<Shift-Left>", lambda _event: horizontal_key(-1), add="+")
+    tree.bind("<Shift-Right>", lambda _event: horizontal_key(1), add="+")
 
     item_by_iid: dict[str, dict[str, Any]] = {}
     retry_button: ui.ActionButton | None = None
@@ -355,7 +553,7 @@ def _show_history_manager(window, engine_module) -> None:
         pending, feedback = _history_retry_status(window, item)
         retry_button.configure(text=_HISTORY_RETRY_PENDING_BUTTON if pending else "重新下载")
         retry_button.state(["!disabled"] if item and item.get("retryable") and not pending else ["disabled"])
-        introduction.configure(text=feedback or introduction_text)
+        introduction.configure(text=feedback or (compact_introduction if history_compact else introduction_text))
 
     def refresh(*_args) -> None:
         selected_id = None
@@ -464,14 +662,76 @@ def _show_history_manager(window, engine_module) -> None:
         refresh()
 
     footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(12, 0))
-    ui.ActionButton(footer, text="清空历史", command=clear_all, kind="ghost", compact=True).pack(side="left")
-    ui.ActionButton(footer, text="复制来源", command=copy_source, kind="ghost", compact=True).pack(side="right")
-    ui.ActionButton(footer, text="定位文件", command=reveal_selected, kind="ghost", compact=True).pack(side="right", padx=(0, 7))
-    ui.ActionButton(footer, text="打开文件", command=open_selected_file, kind="secondary", compact=True).pack(side="right", padx=(0, 7))
+    footer.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(gap, 0))
+    # Physical order and widget creation order match. Only positions change
+    # when the actual available width changes; no command or button instance
+    # is recreated and a pending receipt cannot make its control disappear.
+    clear_button = ui.ActionButton(footer, text="清空历史", command=clear_all, kind="ghost", compact=True)
     retry_button = ui.ActionButton(footer, text="重新下载", command=retry_selected, kind="primary", compact=True)
-    retry_button.pack(side="right", padx=(0, 7))
+    open_button = ui.ActionButton(footer, text="打开文件", command=open_selected_file, kind="secondary", compact=True)
+    reveal_button = ui.ActionButton(footer, text="定位文件", command=reveal_selected, kind="ghost", compact=True)
+    copy_button = ui.ActionButton(footer, text="复制来源", command=copy_source, kind="ghost", compact=True)
+    actions = (clear_button, retry_button, open_button, reveal_button, copy_button)
+    retry_width = retry_button.winfo_reqwidth()
+    retry_button.configure(text=_HISTORY_RETRY_PENDING_BUTTON)
+    retry_width = max(retry_width, retry_button.winfo_reqwidth())
+    retry_button.configure(text="重新下载")
     retry_button.state(["disabled"])
+    footer_signature = None
+
+    def layout_footer(width: int) -> None:
+        nonlocal footer_signature
+        if width < 1:
+            return
+        sizes = tuple(max(button.winfo_reqwidth(), retry_width if button is retry_button else 0)
+                      for button in actions)
+        height = max(44, *(button.winfo_reqheight() for button in actions))
+        signature = (width, sizes, height, gap)
+        if signature == footer_signature:
+            return
+        footer_signature = signature
+        rows = [[]]
+        for button, required in zip(actions, sizes):
+            used = sum(size for _, size in rows[-1]) + gap * max(0, len(rows[-1]) - 1)
+            if rows[-1] and used + gap + required > width:
+                rows.append([])
+            rows[-1].append((button, required))
+        for index, row in enumerate(rows):
+            y = index * (height + gap)
+            remaining = row
+            if row[0][0] is clear_button:
+                clear_button.place(x=0, y=y, width=row[0][1], height=height)
+                remaining = row[1:]
+            # On a wide row keep destructive Clear at the left, the primary
+            # retry and file actions at the right. The same visual order wraps
+            # naturally on constrained widths, all remaining physical targets.
+            used = sum(size for _, size in remaining) + gap * max(0, len(remaining) - 1)
+            x = max(0, width - used)
+            for button, required in remaining:
+                button.place(x=x, y=y, width=required, height=height)
+                x += required + gap
+        footer.configure(height=len(rows) * height + (len(rows) - 1) * gap)
+
+    layout_footer(initial_width)
+    footer.bind("<Configure>", lambda event: layout_footer(event.width), add="+")
+
+    def fit_layout(event) -> None:
+        nonlocal history_compact, shell_pad, gap
+        if event.widget is not dialog:
+            return
+        compact = high_dpi and (event.width < 875 or event.height < 570)
+        if compact != history_compact:
+            history_compact = compact
+            shell_pad = LAYOUT["content"] if compact else LAYOUT["section"]
+            gap = LAYOUT["micro"] if compact else LAYOUT["inline"]
+            shell.configure(padx=shell_pad, pady=LAYOUT["inline"] if compact else LAYOUT["content"])
+            card.configure(padx=gap, pady=gap)
+            footer.grid_configure(pady=(gap, 0))
+        width = max(1, event.width - 2 * shell_pad)
+        layout_header(width)
+        layout_footer(width)
+
+    dialog.bind("<Configure>", fit_layout, add="+")
 
     tree.bind("<<TreeviewSelect>>", selection_changed)
     tree.bind("<Double-1>", lambda _event: open_selected_file())

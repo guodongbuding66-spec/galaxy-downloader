@@ -432,8 +432,37 @@ def main():
                 "legacyComponentOnly":legacy,"reopenedViaActualSidebar":reopen}
             check(case+"_same_history_id_one_actual_request_while_receipt_pending",len(attempt_rows(case,"A"))==1 and len(queue())==1)
             shot(case+"-pending")
-            if legacy:close_legacy(compatibility)
-            release(g,case)
+            if legacy:
+                # Keep the actual compatibility window visible through the
+                # real final admission receipt. Compare the same five button
+                # instances and the real fixed footer/table, not a rebuilt
+                # dialog or a configured/requested geometry.
+                select_history(compatibility,"A",legacy=True)
+                legacy_tree=next(w for w in descendants(compatibility) if isinstance(w,ttk.Treeview))
+                before_actions=(button(compatibility,"清空历史"),button(compatibility,"重新下载",allow_pending=True),
+                                button(compatibility,"打开文件"),button(compatibility,"定位文件"),button(compatibility,"复制来源"))
+                footer=before_actions[0].master
+                assert compatibility.focus_displayof() is legacy_tree,"actual legacy selection must have real keyboard focus"
+                assert all(w.master is footer and reach(w) for w in before_actions)
+                before_layout={"dialog":bounds(compatibility),"table":bounds(legacy_tree),"footer":bounds(footer),
+                               "buttons":[bounds(w) for w in before_actions],"selection":tuple(legacy_tree.selection()),
+                               "focus":str(compatibility.focus_displayof()),"widgets":[str(w) for w in before_actions],
+                               "values":[tuple(legacy_tree.item(i,"values")) for i in legacy_tree.selection()]}
+                release(g,case)
+                real_ack=wait(lambda:accepted_visible(compatibility),3)
+                after_actions=(button(compatibility,"清空历史"),button(compatibility,"重新下载"),
+                               button(compatibility,"打开文件"),button(compatibility,"定位文件"),button(compatibility,"复制来源"))
+                after_layout={"dialog":bounds(compatibility),"table":bounds(legacy_tree),"footer":bounds(footer),
+                              "buttons":[bounds(w) for w in after_actions],"selection":tuple(legacy_tree.selection()),
+                              "focus":str(compatibility.focus_displayof()),"widgets":[str(w) for w in after_actions],
+                              "values":[tuple(legacy_tree.item(i,"values")) for i in legacy_tree.selection()]}
+                check(case+"_same_legacy_window_actual_ack_visible_and_retry_enabled",real_ack and str(after_actions[1].cget("state"))!="disabled" and all(reach(w) for w in after_actions))
+                check(case+"_same_legacy_window_receipt_does_not_move_controls_or_focus",before_actions==after_actions and before_layout==after_layout and compatibility.focus_displayof() is legacy_tree)
+                observations[case]["sameLegacyWindowLayout"]={"pending":before_layout,"accepted":after_layout}
+                shot(case+"-same-window-ack")
+                close_legacy(compatibility)
+            else:
+                release(g,case)
             select_history(d,"A")
             check(case+"_actual_selected_history_ack_visible_after_release",wait(lambda:accepted_visible(d),3) and restored_actions(d))
             # A definite accepted receipt must not create permanent dedup.
