@@ -597,14 +597,22 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         tree.column(key, width=preferred_widths[key], minwidth=minimum, stretch=False, anchor="w")
     vertical = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Galaxy.Vertical.TScrollbar")
     horizontal = ttk.Scrollbar(card, orient="horizontal", command=tree.xview, style=horizontal_style)
+    detail_budget_changed = None
 
     def update_horizontal(first, last):
         horizontal.set(first, last)
         needed = float(first) > 0 or float(last) < 1
-        if needed and horizontal.winfo_manager() != "grid":
-            horizontal.grid()
-        elif not needed and horizontal.winfo_manager() == "grid":
-            horizontal.grid_remove()
+        shown = horizontal.winfo_manager() == "grid"
+        if needed != shown:
+            if needed:
+                horizontal.grid()
+            else:
+                horizontal.grid_remove()
+            # The scrollbar changes vertical capacity only when actually
+            # required by the columns. Width (not detail height) decides
+            # whether it is needed, so this cannot feed a height loop.
+            if detail_budget_changed is not None:
+                detail_budget_changed()
 
     tree.configure(yscrollcommand=vertical.set, xscrollcommand=update_horizontal)
     tree.grid(row=0, column=0, sticky="nsew")
@@ -692,6 +700,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     detail_var = tk.StringVar(value="选择一个任务查看详情。")
     advice_var = tk.StringVar(value="")
     integrity_first = False
+    advice_first = False
+    safety_notice = ""
+    footer = None
+    detail_metrics = tkfont.Font(master=dialog, font=font("caption"))
     detail_text = tk.Text(detail_card, height=2, wrap="word", font=font("caption"), bg=ui.PANEL, fg=ui.TEXT,
                           selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
                           relief="flat", bd=0, highlightthickness=1, highlightbackground=ui.PANEL, highlightcolor=ui.FOCUS,
@@ -701,6 +713,9 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     detail_scroll.pack(side="right", fill="y")
     detail_text.pack(side="left", fill="both", expand=True)
     detail_text.tag_configure("advice", foreground=ui.CYAN)
+    # Break long CJK recovery sentences without altering the original
+    # text or the word wrapping of technical metadata.
+    detail_text.tag_configure("priority", wrap="char")
     detail_text.tag_configure("title", font=font("caption", bold=True), foreground=ui.TEXT)
     detail_signature = None
     detail_scope: tuple[tuple[str, ...], ...] = ()
@@ -711,11 +726,11 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     dense_anchor_after = None
     dense_anchor_pending = None
 
-    def capture_dense_anchor():
+    def capture_dense_anchor(*, detail_resize=False):
         # Only a *previously fully visible*, focused, single selection may be
-        # kept in view when the compact detail/toolbar takes more space.
+        # kept in view when the detail/compact toolbar takes more space.
         # Never reveal an intentionally offscreen selection or change focus.
-        if not dense_layout:
+        if not dense_layout and not detail_resize:
             return None
         iid = tree.focus()
         if not iid or tree.selection() != (iid,):
@@ -727,7 +742,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         row = row_by_iid.get(iid)
         if row is None:
             return None
-        return iid, _row_identity(row), height, tree.yview()[0]
+        return iid, _row_identity(row), height, tree.yview()[0], detail_resize
 
     def cancel_dense_anchor(_event=None):
         nonlocal dense_anchor_after, dense_anchor_pending
@@ -752,12 +767,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     def after_dense_tree_resize(event):
         if dense_anchor_pending is None:
             return
-        iid, identity, old_height, first = dense_anchor_pending
+        iid, identity, old_height, first, detail_resize = dense_anchor_pending
         if event.height >= old_height:
             return
         cancel_dense_anchor()
         row = row_by_iid.get(iid)
-        if (not dense_layout or row is None or _row_identity(row) != identity
+        if ((not dense_layout and not detail_resize) or row is None or _row_identity(row) != identity
                 or tree.focus() != iid or tree.selection() != (iid,)
                 or abs(tree.yview()[0] - first) > 1e-6):
             return
@@ -780,29 +795,65 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         bar.bind("<B1-Motion>", cancel_dense_anchor, add="+")
     dialog.bind("<Destroy>", lambda event: cancel_dense_anchor() if event.widget is dialog else None, add="+")
 
-    def fit_detail():
-        # Tk's word wrapping treats a long Chinese safety sentence as one
-        # word. Even with advice first, a compact one-line viewport could
-        # display only "未提供". Keep that sentence in the first two lines;
-        # the full original advice and metadata remain scrollable.
-        has_integrity_advice = integrity_first and bool(advice_var.get())
+    def detail_line_budget(min_rows):
+        # Derive spare height from the actual window and Tk's native
+        # requested chrome/row sizes. Reserve the horizontal scrollbar
+        # only while the real column layout requires it.
+        # This budget is independent of selected text and scroll position.
+        if footer is None or dialog.winfo_height() < 10 or footer.winfo_width() < 10:
+            return None
+
+        def inset(widget):
+            return 2 * sum(widget.winfo_pixels(widget.cget(key))
+                           for key in ("pady", "borderwidth", "highlightthickness"))
+
+        space = LAYOUT["micro"] if dense_layout else LAYOUT["inline"]
+        row_height = int(style.lookup("Galaxy.TaskCenter.Treeview", "rowheight"))
+        table_chrome = max(0, tree.winfo_reqheight() - row_height * int(tree.cget("height")))
+        scroll_height = horizontal.winfo_reqheight() if horizontal.winfo_manager() == "grid" else 0
+        fixed = (inset(shell) + heading.winfo_reqheight() + filters.winfo_reqheight()
+                 + 4 * space + footer.winfo_reqheight() + inset(card)
+                 + scroll_height + table_chrome + min_rows * row_height
+                 + inset(detail_card) + inset(detail_text))
+        return max(0, (dialog.winfo_height() - fixed) // detail_metrics.metrics("linespace"))
+
+    def fit_detail(_event=None):
+        has_priority_advice = advice_first and bool(advice_var.get())
+        has_integrity_advice = integrity_first and has_priority_advice
         current_metrics = dense_layout and len(detail_scope) == 1 and detail_scope[0][0] == "active"
         compact_details = compact_layout or dense_layout
-        height = 3 if roomy_layout else 2 if has_integrity_advice or current_metrics or not compact_details else 1
-        anchor = capture_dense_anchor() if int(detail_text.cget("height")) != height else None
-        detail_text.configure(wrap="char" if has_integrity_advice else "word", height=height)
+        if roomy_layout:
+            available = detail_line_budget(6)
+            height = min(5, max(3, available)) if available is not None else 3
+        elif has_integrity_advice or current_metrics or not compact_details:
+            # Preserve the established integrity and active-metric viewport.
+            height = 2
+        elif has_priority_advice:
+            available = detail_line_budget(2)
+            height = 2 if available is not None and available >= 2 else 1
+        else:
+            height = 1
+        wrap = "char" if has_integrity_advice else "word"
+        resized = int(detail_text.cget("height")) != height
+        anchor = capture_dense_anchor(detail_resize=True) if resized else None
+        if resized or detail_text.cget("wrap") != wrap:
+            detail_text.configure(wrap=wrap, height=height)
         restore_dense_anchor(anchor)
+
+    detail_budget_changed = fit_detail
 
     def render_details():
         nonlocal detail_signature, previous_detail_scope
-        signature = (detail_var.get(), advice_var.get(), integrity_first)
+        signature = (detail_var.get(), advice_var.get(), integrity_first, advice_first, safety_notice)
         same_selection = detail_scope == previous_detail_scope
         if signature == detail_signature and same_selection:
             return
         # A task can refresh every 750 ms. Preserve the user's reading
-        # position. A changed integrity notice or new selection starts at top.
+        # position. Only a newly actionable selection or changed real
+        # safety notice takes priority over the old reading position.
         keep_position = same_selection and detail_signature is not None and not (
-            signature[2] and (not detail_signature[2] or signature[1] != detail_signature[1])
+            (signature[3] and not detail_signature[3])
+            or (signature[4] and signature[4] != detail_signature[4])
         )
         first, last = detail_text.yview()
         top_index = detail_text.index("@0,0")
@@ -818,8 +869,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if split:
                 detail_text.insert("end", split + rest)
 
-        if signature[2] and signature[1]:
-            detail_text.insert("end", signature[1] + "\n", "advice")
+        if signature[3] and signature[1]:
+            detail_text.insert("end", signature[1] + "\n", ("advice", "priority"))
             insert_summary()
         else:
             insert_summary()
@@ -828,7 +879,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         detail_text.configure(state="disabled")
         if keep_position and first > 0:
             if last >= 1:
-                detail_text.yview_moveto(1)
+                # Immediately after replacing wrapped text Tk's total pixel
+                # height is still estimated. A fraction-based scroll can
+                # stop above the end; target the exact native final index.
+                detail_text.see("end-1c")
             else:
                 detail_text.yview(top_index)
         else:
@@ -851,6 +905,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         ultra_small = event.width < 700 and event.height < 460
         dense = (compact and event.width < 875 and event.height < 570) or ultra_small
         if compact == compact_layout and roomy == roomy_layout and dense == dense_layout:
+            fit_detail()
             return
         changed_density = dense != dense_layout
         compact_layout, roomy_layout, dense_layout = compact, roomy, dense
@@ -1073,6 +1128,11 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         restore_dense_anchor(anchor)
 
     footer.bind("<Configure>", layout_actions, add="+")
+    # These fixed-chrome changes settle independently of the flexible table
+    # and detail. Recompute the budget only from them or a window resize;
+    # binding the detail/table itself would feed layout back into the budget.
+    for fixed_widget in (heading, filters, footer):
+        fixed_widget.bind("<Configure>", fit_detail, add="+")
 
     active_pause_button: ui.ActionButton | None = None
     resume_button: ui.ActionButton | None = None
@@ -1133,7 +1193,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         return [str(row.get("jobId") or "") for row in rows if row.get("jobId")]
 
     def update_actions(_event=None) -> None:
-        nonlocal integrity_first, presented_open_path, presented_reveal_path, detail_scope, terminal_origin
+        nonlocal integrity_first, advice_first, safety_notice, presented_open_path, presented_reveal_path, detail_scope, terminal_origin
         nonlocal history_retry_pending, retry_feedback_text
         rows = selected_rows()
         one = rows[0] if len(rows) == 1 else None
@@ -1249,6 +1309,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         layout_actions()
         detail_scope = tuple(_row_identity(row) for row in rows)
         integrity_first = bool(one and one.get("providerName") == "aria2")
+        advice_first = False
+        safety_notice = ""
         if one is None:
             if rows:
                 message = f"已选择 {len(rows)} 项。多选时只开放批量队列操作。"
@@ -1259,10 +1321,29 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 message = "选择任务查看完整名称、时间和可用操作。"
             detail_var.set(message)
             from pause_resume_policy import RECOVERY_READ_WARNING
-            advice_var.set(RECOVERY_READ_WARNING if getattr(window, "_task_center_resume_read_error", False) else "")
+            safety_notice = RECOVERY_READ_WARNING if getattr(window, "_task_center_resume_read_error", False) else ""
+            advice_first = bool(safety_notice)
+            advice_var.set(safety_notice)
             render_details()
             return
         detail = str(one.get("detail") or "").strip()
+        recovery_warnings = []
+        if one.get("kind") == "resume":
+            if not recovery_storage_ready:
+                from pause_resume_policy import RECOVERY_READ_WARNING
+                recovery_warnings.append(RECOVERY_READ_WARNING)
+            record = one.get("resume")
+            storage_warning = str(record.get("recoveryStorageWarning") or "").strip() if isinstance(record, dict) else ""
+            if storage_warning:
+                # The row/record remain untouched. Move only the original
+                # separately supplied warning out of its technical suffix,
+                # so the existing exact safety notice appears just once.
+                suffix = "\n" + storage_warning
+                if detail.endswith(suffix):
+                    detail = detail[:-len(suffix)]
+                elif detail == storage_warning:
+                    detail = ""
+                recovery_warnings.append(storage_warning)
         source = str(one.get("sourceUrl") or one.get("sourceHost") or "—")
         title_text = str(one.get("labelDetail") or one.get("label") or "—")
         if one.get("kind") == "queued":
@@ -1294,9 +1375,15 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if one.get("kind") == "resume":
             failure = str(one.get("recoveryLabel") or failure).strip()
         message = (f"{failure}：" if failure else "") + advice if advice else ""
-        if one.get("kind") == "resume" and not recovery_storage_ready:
-            from pause_resume_policy import RECOVERY_READ_WARNING
-            message = (message + "\n" if message else "") + RECOVERY_READ_WARNING
+        if recovery_warnings:
+            safety_notice = "\n".join(recovery_warnings)
+            message = safety_notice + ("\n" + message if message else "")
+        elif integrity_first:
+            safety_notice = message
+        advice_first = bool(message and (
+            integrity_first or recovery_warnings or one.get("kind") == "resume"
+            or (one.get("kind") == "history" and one.get("state") in ("failed", "cancelled"))
+        ))
         advice_var.set(message)
         render_details()
 

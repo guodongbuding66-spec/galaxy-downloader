@@ -37,6 +37,7 @@ on:
       - 'scripts/test-native-task-center-physical-compact.py'
       - 'scripts/test-native-task-center-opener.py'
       - 'scripts/test-native-task-center-keyboard-navigation.py'
+      - 'scripts/test-native-task-detail-first-screen.py'
       - 'scripts/test-native-task-center-batch-restore.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
@@ -84,6 +85,7 @@ on:
       - 'scripts/test-native-task-center-physical-compact.py'
       - 'scripts/test-native-task-center-opener.py'
       - 'scripts/test-native-task-center-keyboard-navigation.py'
+      - 'scripts/test-native-task-detail-first-screen.py'
       - 'scripts/test-native-task-center-batch-restore.py'
       - 'scripts/test-native-task-center-filter.py'
       - 'scripts/test-native-task-center-visible-selection.py'
@@ -175,6 +177,25 @@ jobs:
           done
           if [ "${{ matrix.profile }}" = "200" ]; then
             xvfb-run -a -s '-screen 0 1024x600x24' python scripts/test-native-task-center-visual.py --appearance light --geometry 900x520 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/visual-small-screen"
+          fi
+      - name: Actual recovery advice first screen, reading anchor and column resize
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          export GALAXY_LOCAL_BRIDGE_PORT=18274
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-detail-first-screen.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --appearance dark --geometry 900x580 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/task-center/advice-dark-compact"
+            export GALAXY_LOCAL_BRIDGE_PORT=18275
+            xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-task-detail-first-screen.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --appearance dark --geometry 900x580 --tk-scale "${{ matrix.scale }}" --screens "${{ runner.temp }}/task-center/advice-physical-1024"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-detail-first-screen.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --appearance light --geometry 1120x720 --tk-scale "${{ matrix.scale }}" --roomy --screens "${{ runner.temp }}/task-center/advice-roomy"
           fi
       - name: Actual state filter IDs, visible-label search and native dropdown focus
         env:

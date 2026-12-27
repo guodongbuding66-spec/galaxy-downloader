@@ -1,7 +1,7 @@
 """Real native Task Center keyboard range/boundary/navigation, owned synthetic rows only."""
 import argparse,json,os,runpy,sys,tempfile,time,traceback,tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import ttk,font as tkfont
 from PIL import ImageGrab
 P=argparse.ArgumentParser();P.add_argument("--base-source",type=Path,help="Exact unchanged source modules for a sparse QA checkout");P.add_argument("--out",type=Path,required=True);P.add_argument("--theme",required=True);P.add_argument("--scale",type=float,required=True);P.add_argument("--geometry",required=True)
 P.add_argument("--expect-full-table",action="store_true",help="Require all rows visible; PageDown must not change selection or viewport")
@@ -112,14 +112,49 @@ def case():
             key("Next");p2=detail.yview()
             record("real_PageDown_moves_detail",p1[0]>before[0] and p2[0]>=p1[0])
             shot("02-detail-pagedown")
+            # Advice is now the first actionable block, while the original
+            # technical detail remains the final content. Require real full
+            # glyph rectangles, not Tk's possible partial-line bbox alone.
+            def token_geometry(token):
+                first=detail.search(token,"1.0","end",exact=True)
+                if not first:return {"full":False,"boxes":[]}
+                height=tkfont.Font(master=detail,font=detail.cget("font")).metrics("linespace")
+                inset_x=sum(detail.winfo_pixels(detail.cget(k)) for k in ("borderwidth","highlightthickness","padx"))
+                inset_y=sum(detail.winfo_pixels(detail.cget(k)) for k in ("borderwidth","highlightthickness","pady"))
+                boxes=[detail.bbox(detail.index(first+f"+{offset}c")) for offset in range(len(token))]
+                def fully_visible(box):
+                    return bool(box and box[2]>0 and box[3]>=height
+                                and box[0]>=inset_x and box[0]+box[2]<=detail.winfo_width()-inset_x
+                                and box[1]>=inset_y and box[1]+box[3]<=detail.winfo_height()-inset_y)
+                return {"full":all(fully_visible(box) for box in boxes),"boxes":boxes,
+                        "linespace":height,"insets":[inset_x,inset_y],"yview":detail.yview()}
             key("End","Control_L");end=detail.yview()
-            last_token=detail.search("ADVICE-END","1.0","end")
-            last_char=detail.index(last_token+"+9c") if last_token else ""
-            record("real_Control_End_reaches_last_actual_content",bool(last_token and detail.bbox(last_token) and detail.bbox(last_char)))
+            end_token=token_geometry("DETAIL-END")
+            record("real_Control_End_reaches_last_actual_content",end[1]>=.999 and end_token["full"])
             shot("03-detail-end")
             key("Home","Control_L");top=detail.yview()
             record("real_Control_Home_reaches_top",top[0]<.001)
-            metrics["detail_keyboard_scroll"]={"before":before,"page1":p1,"page2":p2,"end":end,"home":top,"content_chars":len(detail.get("1.0","end-1c")), "detail_rect":rect(detail)}
+            # Locate the now-earlier advice end with real native key presses.
+            # No programmatic see(), selection, yview, or insertion movement:
+            # Down traverses actual display lines from Ctrl+Home. Inspect the
+            # visible result after each press, retaining the original scroll
+            # and full-copy contracts and independently proving both ends.
+            advice_token=token_geometry("ADVICE-END");advice_steps=[]
+            for _ in range(200):
+                if advice_token["full"] or app.focus_get() is not detail:break
+                prior=(str(detail.index("insert")),detail.yview())
+                key("Down")
+                current=(str(detail.index("insert")),detail.yview())
+                advice_steps.append({"index":current[0],"yview":current[1]})
+                advice_token=token_geometry("ADVICE-END")
+                if current==prior:break
+            record("real_keyboard_reaches_entire_advice_end",app.focus_get() is detail and advice_token["full"])
+            shot("03b-advice-end")
+            key("Home","Control_L");copy_top=detail.yview()
+            record("real_Control_Home_before_full_copy",copy_top[0]<.001)
+            metrics["detail_keyboard_scroll"]={"before":before,"page1":p1,"page2":p2,"end":end,"home":top,
+                "copy_home":copy_top,"detail_end":end_token,"advice_end":advice_token,"advice_key_steps":advice_steps,
+                "content_chars":len(detail.get("1.0","end-1c")), "detail_rect":rect(detail)}
             # Read-only text should support standard keyboard selection/copy
             # without modifying the fixture data. Ctrl+Home, Ctrl+Shift+End
             # are platform-native Text selection shortcuts, not synthetic API.
