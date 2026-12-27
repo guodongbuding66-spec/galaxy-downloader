@@ -35,7 +35,7 @@ export function PlatformSupportGrid({ dict, copy, workspace = false }: PlatformS
                     <span
                         data-platform-support-icon
                         aria-hidden="true"
-                        className="relative flex h-6 w-6 shrink-0 items-center justify-center"
+                        className={cn('relative flex h-6 w-6 shrink-0 items-center justify-center', item.visual.markSurfaceClassName)}
                     >
                         {item.visual.src && item.visual.darkSrc ? (
                             <>
