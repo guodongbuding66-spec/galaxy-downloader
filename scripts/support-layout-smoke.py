@@ -33,13 +33,27 @@ VISUAL="""e=>{
  return {rows,ratioMin:Math.min(...rows.map(x=>x.ratio)),fontMin:Math.min(...rows.map(x=>x.font)),clipped:rows.filter(x=>x.clipped)}
 }"""
 ROW="""e=>{const a=e.querySelector('a'),icon=e.querySelector('svg,img'),p=e.querySelector('p'),title=e.querySelector('[data-support-title]')||a;const B=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom}};const ir=B(icon),tr=B(title);const ariaText=name=>document.getElementById(a.getAttribute(name))?.textContent.trim();return {titleText:title.textContent.trim(),hintText:p.textContent.trim(),ariaName:ariaText('aria-labelledby')||'',ariaDescription:ariaText('aria-describedby')||'',iconReady:icon.tagName!=='IMG'||(icon.complete&&icon.naturalWidth>0),section:B(e),anchor:B(a),icon:ir,title:tr,hint:B(p),containsIcon:a.contains(icon),containsHint:a.contains(p),horizontal:ir.right<=tr.x+2 && Math.min(ir.bottom,tr.bottom)>Math.max(ir.y,tr.y),titleFont:parseFloat(getComputedStyle(title).fontSize),bodyFont:parseFloat(getComputedStyle(p).fontSize),bodyLine:parseFloat(getComputedStyle(p).lineHeight)}}"""
+POINTER_CAPABILITY="""()=>({
+ primaryHover:matchMedia('(hover:hover)').matches,
+ primaryFine:matchMedia('(pointer:fine)').matches,
+ anyHover:matchMedia('(any-hover:hover)').matches,
+ anyFine:matchMedia('(any-pointer:fine)').matches,
+ touchPoints:navigator.maxTouchPoints
+})"""
 CSS_STATE="""e=>{const s=getComputedStyle(e),d=s.transform==='none'?new DOMMatrix():new DOMMatrix(s.transform),ms=v=>v.split(',').map(x=>x.trim()).map(x=>x.endsWith('ms')?parseFloat(x):parseFloat(x)*1000);return {bg:s.backgroundColor,color:s.color,border:s.borderColor,outline:s.outlineStyle,outlineWidth:parseFloat(s.outlineWidth),shadow:s.boxShadow,transform:s.transform,scale:d.a,y:d.f,durationMs:Math.max(...ms(s.transitionDuration)),transition:s.transitionProperty,focusVisible:e.matches(':focus-visible'),hover:e.matches(':hover'),active:e.matches(':active')}}"""
 SAMPLE="""e=>{let token=(window.__supportSampleGen||0)+1;window.__supportSampleGen=token;window.__supportSamples=[];let n=0;const sample=()=>{if(window.__supportSampleGen!==token)return;const s=getComputedStyle(e),d=s.transform==='none'?new DOMMatrix():new DOMMatrix(s.transform);window.__supportSamples.push({t:performance.now(),scale:d.a,y:d.f,active:e.matches(':active')});if(++n<30)requestAnimationFrame(sample)};requestAnimationFrame(sample)}"""
 
 async def run(args):
  rows=[]
  async with async_playwright() as pw:
-  browser=await pw.chromium.launch(executable_path=args.chromium,args=['--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-sync','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'])
+  if args.browser_engine=='chromium':
+   browser=await pw.chromium.launch(executable_path=args.browser_executable,args=['--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-sync','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'])
+  else:
+   browser=await pw.firefox.launch(executable_path=args.browser_executable,firefox_user_prefs={
+    "network.proxy.type":0,"network.dns.disablePrefetch":True,"network.prefetch-next":False,
+    "datareporting.healthreport.uploadEnabled":False,"toolkit.telemetry.enabled":False,
+   })
+  print(f"Support browser: {args.browser_engine} {browser.version}",flush=True)
   try:
    for locale in args.locales.split(','):
     profiles=CASES[locale]
@@ -71,6 +85,11 @@ async def run(args):
      def contact_sections():return page.locator('main section')
      async def motion(el,tag,reduced):
       await page.emulate_media(reduced_motion='reduce' if reduced else 'no-preference')
+      # Narrow viewport is still a desktop mouse profile, not a touch-phone claim.
+      # Record the actual browser's device capability; never inject :hover or CSS.
+      device=await page.evaluate(POINTER_CAPABILITY)
+      if not device['primaryHover'] or not device['primaryFine']:
+       print(f"{prefix} {tag}: desktop pointer capability unavailable: {device}",flush=True)
       await center(el);await page.mouse.move(2,2);await page.wait_for_timeout(170);base=await el.evaluate(CSS_STATE)
       coords=await el.bounding_box();await page.mouse.move(coords['x']+coords['width']/2,coords['y']+coords['height']/2)
       await page.wait_for_timeout(140);hover=await el.evaluate(CSS_STATE)
@@ -81,13 +100,15 @@ async def run(args):
       await page.mouse.up();await page.wait_for_timeout(180);released=await el.evaluate(CSS_STATE)
       samples=await page.evaluate('window.__supportSamples')
       if not reduced:await snap(tag+'-release')
-      return dict(base=base,hover=hover,press=press,released=released,samples=samples,reduced=reduced)
+      return dict(base=base,hover=hover,press=press,released=released,samples=samples,reduced=reduced,device=device)
      def all_target(v):
       r=v['point']['rect'];state=v['focus'];before=v['before']
       ring=(state['outline'] not in ('none','hidden') and state['outlineWidth']>=2) or (state['shadow']!='none' and state['shadow']!=before['shadow'])
       return r['w']>=44 and r['h']>=44 and all(p['hit'] and 0<=p['x']<=width and v['point']['headerBottom']<=p['y']<=844 for p in v['point']['points']) and v['focused'] and state['focusVisible'] and ring
      def motion_ok(s):
       base=s['base'];press=s['press'];hover=s['hover'];released=s['released']
+      if not s['device']['primaryHover'] or not s['device']['primaryFine']:
+       return False
       distance=lambda v:abs(v['scale']-1)+abs(v['y'])
       if s['reduced']:return press['durationMs']<=.02 and distance(press)<.001 and distance(released)<.001 and press['active']
       final=distance(press)
@@ -148,7 +169,7 @@ async def run(args):
        'templateMotion':motion_ok(template_motion),'templateReducedMotion':motion_ok(template_reduced),
        'noPageErrors':not errors,
       }
-      row=dict(locale=locale,width=width,theme=theme,result='PASS' if all(checks.values()) else 'FAIL',checks=checks,contact={'geometry':contact_geom,'visual':contact_visual,'rows':contact_rows,'intro':contact_intro,'targets':contact_targets,'clicks':contact_clicks,'normalMotion':contact_motion,'reducedMotion':contact_reduced},feedback={'geometry':feedback_geom,'visual':feedback_visual,'intro':feedback_intro,'description':feedback_desc,'targets':feedback_targets,'clicks':feedback_clicks,'normalMotion':template_motion,'reducedMotion':template_reduced,'footer':feedback_footer,'template':href},errors=errors,blockedRequests=blocked_requests,navigation=navigation,screens=shots)
+      row=dict(locale=locale,width=width,theme=theme,browserEngine=args.browser_engine,browserVersion=browser.version,result='PASS' if all(checks.values()) else 'FAIL',checks=checks,contact={'geometry':contact_geom,'visual':contact_visual,'rows':contact_rows,'intro':contact_intro,'targets':contact_targets,'clicks':contact_clicks,'normalMotion':contact_motion,'reducedMotion':contact_reduced},feedback={'geometry':feedback_geom,'visual':feedback_visual,'intro':feedback_intro,'description':feedback_desc,'targets':feedback_targets,'clicks':feedback_clicks,'normalMotion':template_motion,'reducedMotion':template_reduced,'footer':feedback_footer,'template':href},errors=errors,blockedRequests=blocked_requests,navigation=navigation,screens=shots)
       print(prefix,[k for k,v in checks.items() if not v],flush=True);rows.append(row)
      except Exception:
       await snap('harness-error');print('errors',errors,flush=True);raise
@@ -158,7 +179,7 @@ async def run(args):
  if any(r['result']!='PASS' for r in rows):raise SystemExit(1)
 
 if __name__=='__main__':
- p=argparse.ArgumentParser(description=__doc__);p.add_argument('--origin',required=True);p.add_argument('--chromium');p.add_argument('--evidence',required=True,type=Path);p.add_argument('--locales',default=','.join(CASES));p.add_argument('--profile',choices=('red','all'),default='all');a=p.parse_args()
+ p=argparse.ArgumentParser(description=__doc__);p.add_argument('--origin',required=True);p.add_argument('--browser-engine',choices=('chromium','firefox'),default='chromium');p.add_argument('--browser-executable','--chromium',dest='browser_executable',help='Optional installed browser binary (legacy --chromium is an alias)');p.add_argument('--evidence',required=True,type=Path);p.add_argument('--locales',default=','.join(CASES));p.add_argument('--profile',choices=('red','all'),default='all');a=p.parse_args()
  u=urlsplit(a.origin)
  if u.scheme!='http' or u.hostname not in ('127.0.0.1','localhost') or u.path not in ('','/') or u.username or u.password or u.query or u.fragment:p.error('loopback only')
  a.origin=a.origin.rstrip('/');a.evidence.mkdir(parents=True,exist_ok=False);asyncio.run(run(a))
