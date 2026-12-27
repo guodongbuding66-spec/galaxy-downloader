@@ -14,6 +14,7 @@ on:
       - 'local-engine/queue_controls.py'
       - 'scripts/test-native-task-center-layout.py'
       - 'scripts/test-native-task-center-filter.py'
+      - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-visual.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
@@ -32,6 +33,7 @@ on:
       - 'local-engine/queue_controls.py'
       - 'scripts/test-native-task-center-layout.py'
       - 'scripts/test-native-task-center-filter.py'
+      - 'scripts/test-native-task-center-visible-selection.py'
       - 'scripts/test-native-task-center-visual.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
@@ -132,6 +134,21 @@ jobs:
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-filter.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/task-center/filter"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-filter.py --appearance light --geometry 1120x720 --tk-scale 1.333 --screens "${{ runner.temp }}/task-center/filter"
+          fi
+      - name: Actual 300-history viewport and visible selection continuity
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18228'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-visible-selection.py --appearance dark --geometry 900x580 --tk-scale 2.6667 --history-rows 300 --screens "${{ runner.temp }}/task-center/visible-selection"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-center-visible-selection.py --appearance light --geometry 1120x720 --tk-scale 1.333 --history-rows 300 --screens "${{ runner.temp }}/task-center/visible-selection"
           fi
       - name: Upload original screenshots and layout reports
         if: always()

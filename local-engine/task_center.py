@@ -1007,12 +1007,19 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 if entry != last_signature[index]:
                     tree.item(iid, values=entry[1])
         else:
-            selected_keys = {_row_identity(row_by_iid[iid]) for iid in tree.selection() if iid in row_by_iid}
+            previous_selection = tree.selection()
+            selected_keys = {_row_identity(row_by_iid[iid]) for iid in previous_selection if iid in row_by_iid}
             # A filter or provider refresh may move a surviving row to a
             # different numeric iid. Preserve the keyboard cursor separately
             # from selection, using its logical task identity, never its slot.
-            previous_focus = row_by_iid.get(tree.focus())
+            previous_focus_iid = tree.focus()
+            previous_focus = row_by_iid.get(previous_focus_iid)
             focused_key = _row_identity(previous_focus) if previous_focus is not None else None
+            # Preserve an already visible selected cursor, not just its ID.
+            # An intentionally offscreen selection or a different selected
+            # row must never become an automatic viewport anchor.
+            reveal_focus = previous_focus_iid in previous_selection and bool(tree.bbox(previous_focus_iid))
+            reveal_iid = None
             children = tree.get_children()
             if children:
                 tree.delete(*children)
@@ -1025,6 +1032,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                     tree.selection_add(iid)
                 if entry[0] == focused_key:
                     tree.focus(iid)
+                    if reveal_focus:
+                        reveal_iid = iid
+            if reveal_iid is not None:
+                # Native See minimally scrolls the surviving row into view
+                # after all insertions. It does not move a visible row.
+                tree.see(reveal_iid)
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
         last_total_count = len(rows)

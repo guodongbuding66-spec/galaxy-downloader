@@ -20,27 +20,74 @@ def _windows_scaling(window: tk.Misc) -> float | None:
     return max(1.0, min(4.0, dpi / 72.0))
 
 
+def _work_area(window: tk.Misc) -> tuple[int, int, int, int, int, int]:
+    """Actual work rectangle and native non-client overhead, in Tk pixels.
+
+    X11's reported screen is authoritative in the absence of a platform
+    desktop work-area API. On Windows, use the current monitor's work area
+    instead of assuming its entire screen is available behind the taskbar.
+    """
+    screen = (0, 0, int(window.winfo_screenwidth()), int(window.winfo_screenheight()), 0, 0)
+    if os.name != "nt":
+        return screen
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        hwnd = user32.GetAncestor(window.winfo_id(), 2) or window.winfo_id()
+        monitor = user32.MonitorFromWindow(hwnd, 2)
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(MonitorInfo)
+        if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return screen
+        work = info.rcWork
+        frame, client = wintypes.RECT(), wintypes.RECT()
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetClientRect.restype = wintypes.BOOL
+        chrome_w, chrome_h = 0, 0
+        if user32.GetWindowRect(hwnd, ctypes.byref(frame)) and user32.GetClientRect(hwnd, ctypes.byref(client)):
+            chrome_w = max(0, frame.right - frame.left - (client.right - client.left))
+            chrome_h = max(0, frame.bottom - frame.top - (client.bottom - client.top))
+        width, height = work.right - work.left, work.bottom - work.top
+        if width > chrome_w and height > chrome_h:
+            return work.left, work.top, width, height, chrome_w, chrome_h
+    except (AttributeError, OSError, ValueError, tk.TclError):
+        pass
+    return screen
+
+
+def _fit_geometry(area: tuple[int, int, int, int, int, int]) -> tuple[int, int, int, int, int, int]:
+    left, top, width, height, chrome_w, chrome_h = area
+    client_w, client_h = max(1, width - chrome_w), max(1, height - chrome_h)
+    # Comfort margins and original desktop targets are preserved when
+    # available. A minimum must never invent pixels beyond the real area.
+    available_w = min(client_w, max(640, client_w - 24))
+    available_h = min(client_h, max(560, client_h - 48))
+    target_w, target_h = min(1320, available_w), min(880, available_h)
+    min_w, min_h = min(960, target_w), min(680, target_h)
+    x = left + max(0, (width - target_w - chrome_w) // 2)
+    y = top + max(0, (height - target_h - chrome_h) // 2)
+    return target_w, target_h, min_w, min_h, x, y
+
+
 def _fit_window_to_screen(window: tk.Misc) -> None:
-    """Keep the native workbench entirely inside the available display."""
+    """Keep the native workbench entirely inside its real work area."""
     try:
-        screen_w = max(640, int(window.winfo_screenwidth()))
-        screen_h = max(560, int(window.winfo_screenheight()))
-    except tk.TclError:
-        return
-
-    horizontal_margin = 24
-    vertical_margin = 48
-    available_w = max(640, screen_w - horizontal_margin)
-    available_h = max(560, screen_h - vertical_margin)
-    target_w = min(1320, available_w)
-    target_h = min(880, available_h)
-
-    min_w = min(960, target_w)
-    min_h = min(680, target_h)
-    try:
+        target_w, target_h, min_w, min_h, x, y = _fit_geometry(_work_area(window))
         window.minsize(min_w, min_h)
-        x = max(0, (screen_w - target_w) // 2)
-        y = max(0, (screen_h - target_h) // 2)
         window.geometry(f"{target_w}x{target_h}+{x}+{y}")
         window.update_idletasks()
     except tk.TclError:
@@ -135,6 +182,14 @@ def run_self_test() -> None:
     assert callable(_responsive_header)
     assert callable(_polish_compact_controls)
     assert callable(install_native_dpi_policy)
+    assert _fit_geometry((0, 0, 640, 480, 0, 0)) == (640, 480, 640, 480, 0, 0)
+    assert _fit_geometry((0, 0, 640, 720, 0, 0)) == (640, 672, 640, 672, 0, 24)
+    for area in ((0, 0, 1920, 1080, 0, 0), (0, 30, 640, 450, 16, 48),
+                 (-1920, 36, 1920, 1000, 18, 50)):
+        left, top, w, h, chrome_w, chrome_h = area
+        tw, th, mw, mh, x, y = _fit_geometry(area)
+        assert 0 < mw <= tw and 0 < mh <= th
+        assert left <= x and top <= y and x + tw + chrome_w <= left + w and y + th + chrome_h <= top + h
 
 
 if __name__ == "__main__":

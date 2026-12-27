@@ -7,6 +7,7 @@ on:
       - 'local-engine/_desktop_ui_impl.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_dpi.py'
       - 'local-engine/desktop_advanced_layout.py'
       - 'local-engine/desktop_icon_raster.py'
       - 'local-engine/desktop_clipboard.py'
@@ -16,6 +17,7 @@ on:
       - 'local-engine/desktop_original_images.py'
       - 'scripts/test-native-visual-quality.py'
       - 'scripts/test-native-advanced-layout.py'
+      - 'scripts/test-native-physical-screen.py'
       - 'scripts/test-native-actionbutton-keyboard.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
@@ -27,6 +29,7 @@ on:
       - 'local-engine/_desktop_ui_impl.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_dpi.py'
       - 'local-engine/desktop_advanced_layout.py'
       - 'local-engine/desktop_icon_raster.py'
       - 'local-engine/desktop_clipboard.py'
@@ -36,6 +39,7 @@ on:
       - 'local-engine/desktop_original_images.py'
       - 'scripts/test-native-visual-quality.py'
       - 'scripts/test-native-advanced-layout.py'
+      - 'scripts/test-native-physical-screen.py'
       - 'scripts/test-native-actionbutton-keyboard.py'
       - 'scripts/test-native-dialog-accessibility.py'
       - 'scripts/native_test_runtime.py'
@@ -84,6 +88,27 @@ jobs:
           xvfb-run -a -s '-screen 0 640x720x24' python scripts/test-native-advanced-layout.py --out "${{ runner.temp }}/native-visual/advanced-640-light" --theme light --geometry 640x680 --scale 1.3333 --reduced 0
           export GALAXY_LOCAL_BRIDGE_PORT=18204
           xvfb-run -a -s '-screen 0 640x720x24' python scripts/test-native-advanced-layout.py --out "${{ runner.temp }}/native-visual/advanced-640-dark" --theme dark --geometry 640x680 --scale 2.6667 --reduced 1
+      - name: Actual physical screen root-shell limits (not window-only emulation)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY" all_proxy="$ALL_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18210
+          xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-physical-screen.py --out "${{ runner.temp }}/native-visual/physical-480-light-100" --theme light --scale 1.3333 --reduced 0
+          export GALAXY_LOCAL_BRIDGE_PORT=18211
+          xvfb-run -a -s '-screen 0 640x480x24' python scripts/test-native-physical-screen.py --out "${{ runner.temp }}/native-visual/physical-480-dark-200" --theme dark --scale 2.6667 --reduced 1
+          export GALAXY_LOCAL_BRIDGE_PORT=18212
+          xvfb-run -a -s '-screen 0 640x720x24' python scripts/test-native-physical-screen.py --out "${{ runner.temp }}/native-visual/physical-720-light-100" --theme light --scale 1.3333 --reduced 0
+          export GALAXY_LOCAL_BRIDGE_PORT=18213
+          xvfb-run -a -s '-screen 0 640x720x24' python scripts/test-native-physical-screen.py --out "${{ runner.temp }}/native-visual/physical-720-dark-200" --theme dark --scale 2.6667 --reduced 1
+          export GALAXY_LOCAL_BRIDGE_PORT=18214
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-physical-screen.py --out "${{ runner.temp }}/native-visual/physical-1440-light-100" --theme light --scale 1.3333 --reduced 0
+          export GALAXY_LOCAL_BRIDGE_PORT=18215
+          xvfb-run -a -s '-screen 0 1920x1080x24' python scripts/test-native-physical-screen.py --out "${{ runner.temp }}/native-visual/physical-1920-dark-200" --theme dark --scale 2.6667 --reduced 1
       - name: Upload original screenshot evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

@@ -152,6 +152,30 @@ class _ComponentStatusRow:
         self.status = _label(self.row, "", size="body_sm", color=ui.SUBTLE, anchor="e")
         self.status.grid(row=0, column=2, sticky="e")
         self._last = object()
+        self._layout = None
+        self._name_font = tkfont.Font(master=master, font=self.name.cget("font"))
+        self._status_font = tkfont.Font(master=master, font=self.status.cget("font"))
+        self.row.bind("<Configure>", lambda event: self.fit(event.width), add="+")
+
+    def fit(self, width=None):
+        width = self.row.winfo_width() if width is None else width
+        if width <= 1:
+            return
+        needed = (self.side + 12 + 8 + self._name_font.measure(self.name.cget("text"))
+                  + self._status_font.measure(self.status.cget("text")))
+        stacked = width < needed
+        if stacked != self._layout:
+            self._layout = stacked
+            self.name.grid_configure(columnspan=2 if stacked else 1)
+            self.row.grid_columnconfigure(2, weight=0, minsize=0)
+            if stacked:
+                self.status.grid(row=1, column=1, columnspan=2, sticky="w", padx=(7, 0))
+            else:
+                self.status.grid(row=0, column=2, columnspan=1, sticky="e", padx=0)
+        limit = max(1, width - self.side - 16) if stacked else 0
+        for label in (self.name, self.status):
+            if int(label.cget("wraplength") or 0) != limit:
+                label.configure(wraplength=limit, justify="left")
 
     def update(self, detected, *, optional=None):
         if optional is not None:
@@ -168,6 +192,7 @@ class _ComponentStatusRow:
             label = "不可用" if self.capability else "未检测到"
             color = ui.SUBTLE if self.optional else ui.DANGER
         self.status.configure(text=label, fg=color)
+        self.fit()
         size = self.side
         stroke = max(1, round(size / 12))
         self.icon.delete("all")
@@ -245,7 +270,8 @@ class _CurrentTaskActions:
     def fit(self, width=None):
         width = self.parent.winfo_width() if width is None else width
         needed = sum(w.winfo_reqwidth() for w in self.widgets) + 3 * 7
-        columns = 4 if width >= needed else 2
+        needed_pair = 2 * max(w.winfo_reqwidth() for w in self.widgets) + 7
+        columns = 4 if width >= needed else (2 if width >= needed_pair else 1)
         if columns == self._layout:
             return
         self._layout = columns
@@ -260,12 +286,12 @@ class _CurrentTaskActions:
             self.folder.grid(row=0, column=3, padx=(0, 7), sticky="e")
             self.file.grid(row=0, column=4, sticky="e")
         else:
-            for index in range(2):
+            for index in range(columns):
                 self.parent.grid_columnconfigure(index, weight=1, uniform="current-actions")
             for index, button in enumerate(self.widgets):
-                button.grid(row=index // 2, column=index % 2, sticky="ew",
-                            padx=(0, 7) if index % 2 == 0 else 0,
-                            pady=(0, 5) if index < 2 else 0)
+                button.grid(row=index // columns, column=index % columns, sticky="ew",
+                            padx=(0, 7) if columns == 2 and index % 2 == 0 else 0,
+                            pady=(0, 5) if index // columns < (len(self.widgets)-1)//columns else 0)
 
     def update(self, status):
         # Existing verified-file admission remains authoritative. A partial
@@ -688,22 +714,77 @@ def _flatten_navigation(window, parent):
 
 
 def _arrange_buttons(parent, *, columns=2, leading=None, compact=False):
-    """Reflow controls registered by legacy hooks without replacing commands."""
+    """Reflow existing controls without replacing their commands or focus."""
     widgets = [widget for widget in parent.winfo_children() if widget.winfo_manager() == "pack"]
     for widget in widgets:
         widget.pack_forget()
-    for col in range(columns):
-        parent.grid_columnconfigure(col, weight=1, uniform="action")
-    row = 0
     if leading in widgets:
-        leading.grid(row=0, column=0, columnspan=columns, sticky="ew", pady=(0, 5 if compact else 8))
         widgets.remove(leading)
-        row = 1
-    for index, widget in enumerate(widgets):
+    else:
+        leading = None
+    pad = 1 if compact else 3
+    for widget in widgets:
         if compact and isinstance(widget, ui.ActionButton):
             _compact_shell_action(widget)
-        widget.grid(row=row + index // columns, column=index % columns, sticky="ew",
-                    padx=1 if compact else 3, pady=1 if compact else 3)
+    layout = None
+
+    def fit(width=None):
+        nonlocal layout
+        width = parent.winfo_width() if width is None else width
+        maximum = max((w.winfo_reqwidth() + pad*2 for w in widgets), default=1)
+        count = columns if width <= 1 else max(1, min(columns, width // maximum))
+        if count == layout:
+            return
+        layout = count
+        for col in range(columns):
+            parent.grid_columnconfigure(col, weight=1 if col < count else 0,
+                                        uniform="action" if col < count else "", minsize=0)
+        row = 0
+        if leading is not None:
+            leading.grid(row=0, column=0, columnspan=count, sticky="ew", pady=(0, 5 if compact else 8))
+            row = 1
+        for index, widget in enumerate(widgets):
+            widget.grid(row=row + index // count, column=index % count, sticky="ew", padx=pad, pady=pad)
+
+    parent.bind("<Configure>", lambda event: fit(event.width), add="+")
+    if columns > 1:
+        for widget in widgets:
+            widget.bind("<Configure>", lambda _event: fit(), add="+")
+    fit()
+
+
+def _fit_original_entry_actions(window) -> None:
+    """Stack the original-image entry buttons only if their existing labels
+    cannot share a row. No module action or source selection is touched."""
+    actions = getattr(window, "_original_images_actions", None)
+    if actions is None:
+        return
+    head = actions.master
+    buttons = [w for w in actions.pack_slaves() if isinstance(w, ui.ActionButton)]
+    if not buttons:
+        return
+    original = {w: w.pack_info() for w in buttons}
+    layout = None
+
+    def fit(_event=None):
+        nonlocal layout
+        width = head.winfo_width()
+        if width <= 1:
+            return
+        wide = width >= sum(w.winfo_reqwidth() + LAYOUT["inline"] for w in buttons)
+        if wide == layout:
+            return
+        layout = wide
+        for button in buttons:
+            if wide:
+                kwargs = {k: v for k, v in original[button].items() if k != "in"}
+                button.pack_configure(**kwargs)
+            else:
+                button.pack_configure(side="top", fill="none", anchor="w",
+                                      padx=0, pady=(0, LAYOUT["micro"]))
+
+    head.bind("<Configure>", fit, add="+")
+    head.after_idle(fit)
 
 
 def _build_quick_panel_v17(window, engine_module) -> None:
@@ -748,7 +829,8 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     url_row.pack(fill="x", pady=(LAYOUT["inline"], 0))
     window._quick_url_row = url_row
     url_row.grid_columnconfigure(1, weight=1)
-    _label(url_row, "链接", size="body_sm", color=ui.MUTED, bg=ui.PANEL_2).grid(row=0, column=0, sticky="w", padx=(0, 8))
+    link_label = _label(url_row, "链接", size="body_sm", color=ui.MUTED, bg=ui.PANEL_2)
+    link_label.grid(row=0, column=0, sticky="w", padx=(0, 8))
     window._quick_url_var = tk.StringVar()
     # Decorative card boundaries remain quiet. The dark palette's normal
     # border is only 1.37:1 against the elevated input fill; reuse its
@@ -783,6 +865,47 @@ def _build_quick_panel_v17(window, engine_module) -> None:
     _compact_shell_action(window._quick_parse_button)
     window._quick_parse_button.grid(row=0, column=3, padx=(8, 0))
     entry.bind("<Return>", lambda _event: quick._parse_quick_url(window, engine_module))
+    url_layout = None
+    entry_width = int(entry.cget("width"))
+    field_font = tkfont.Font(master=window, font=entry.cget("font"))
+    min_input = max(88, field_font.measure("https://") + 12)
+
+    def fit_url(event=None):
+        nonlocal url_layout
+        width = event.width if event is not None else url_row.winfo_width()
+        if width <= 1:
+            return
+        parse = window._quick_parse_button
+        actions_needed = paste_button.winfo_reqwidth() + parse.winfo_reqwidth() + 8
+        wide_needed = link_label.winfo_reqwidth() + min_input + actions_needed + 16
+        mode = "wide" if width >= wide_needed else ("paired" if width >= max(actions_needed, link_label.winfo_reqwidth()+min_input+8) else "stack")
+        if mode == url_layout:
+            return
+        url_layout = mode
+        for column in range(4):
+            url_row.grid_columnconfigure(column, weight=0, minsize=0)
+        entry.configure(width=entry_width if mode == "wide" else 1)
+        if mode == "wide":
+            url_row.grid_columnconfigure(1, weight=1)
+            link_label.grid(row=0, column=0, columnspan=1, sticky="w", padx=(0, 8), pady=0)
+            entry.grid(row=0, column=1, columnspan=1, sticky="ew", padx=0, pady=0, ipady=9)
+            paste_button.grid(row=0, column=2, columnspan=1, sticky="", padx=(8, 0), pady=0)
+            parse.grid(row=0, column=3, columnspan=1, sticky="", padx=(8, 0), pady=0)
+        elif mode == "paired":
+            url_row.grid_columnconfigure(1, weight=1)
+            link_label.grid(row=0, column=0, columnspan=1, sticky="w", padx=(0, 8), pady=0)
+            entry.grid(row=0, column=1, columnspan=2, sticky="ew", padx=0, pady=0, ipady=9)
+            paste_button.grid(row=1, column=0, columnspan=1, sticky="w", padx=0, pady=(6, 0))
+            parse.grid(row=1, column=1, columnspan=2, sticky="e", padx=(8, 0), pady=(6, 0))
+        else:
+            url_row.grid_columnconfigure(0, weight=1)
+            link_label.grid(row=0, column=0, columnspan=1, sticky="w", padx=0, pady=0)
+            entry.grid(row=1, column=0, columnspan=1, sticky="ew", padx=0, pady=0, ipady=9)
+            paste_button.grid(row=2, column=0, columnspan=1, sticky="w", padx=0, pady=(6, 0))
+            parse.grid(row=3, column=0, columnspan=1, sticky="ew", padx=0, pady=(6, 0))
+
+    url_row.bind("<Configure>", fit_url, add="+")
+    url_row.after_idle(fit_url)
 
     # Pending parses retain the primary target in place and expose a
     # separate cancellation action beside their truthful status. Reserving
@@ -873,30 +996,45 @@ def _build_quick_panel_v17(window, engine_module) -> None:
                               kind="ghost", compact=True)
     _compact_shell_action(refresh)
     settings_layout = None
+    combo_font = tkfont.Font(master=window, font=input_style.lookup(combo_style, "font") or font("body_sm"))
+    login_extra = max(36, login_combo.winfo_reqwidth() - 18*combo_font.measure("0"))
+    profile_extra = max(36, window._quick_profile_combo.winfo_reqwidth() - 19*combo_font.measure("0"))
+    login_min = max(combo_font.measure(label) for label in quick._BROWSER_LABELS) + login_extra
+    profile_min = combo_font.measure(quick._AUTO_PROFILE_LABEL) + profile_extra
 
     def reflow_settings(event=None):
         nonlocal settings_layout
         width = event.width if event is not None else settings.winfo_width()
         required = sum(w.winfo_reqwidth() for w in (login_label, login_combo, profile_label, window._quick_profile_combo, refresh)) + 42
-        wide = width >= required
-        if wide == settings_layout:
+        row_min = max(login_label.winfo_reqwidth()+login_min+8,
+                      profile_label.winfo_reqwidth()+profile_min+refresh.winfo_reqwidth()+16)
+        mode = "wide" if width >= required else ("rows" if width >= row_min else "stack")
+        if mode == settings_layout:
             return
-        settings_layout = wide
+        settings_layout = mode
         for col in range(5):
             settings.grid_columnconfigure(col, weight=0, minsize=0)
         settings.grid_columnconfigure(1, weight=1)
         login_label.grid(row=0, column=0, sticky="w", pady=2)
-        if wide:
+        if mode == "wide":
             settings.grid_columnconfigure(3, weight=1)
             login_combo.grid(row=0, column=1, columnspan=1, sticky="ew", padx=(8, 12), pady=2)
             profile_label.grid(row=0, column=2, sticky="w", pady=2)
-            window._quick_profile_combo.grid(row=0, column=3, sticky="ew", padx=(8, 6), pady=2)
+            window._quick_profile_combo.grid(row=0, column=3, columnspan=1, sticky="ew", padx=(8, 6), pady=2)
             refresh.grid(row=0, column=4, sticky="e", pady=2)
-        else:
+        elif mode == "rows":
             login_combo.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=2)
             profile_label.grid(row=1, column=0, sticky="w", pady=2)
-            window._quick_profile_combo.grid(row=1, column=1, sticky="ew", padx=(8, 8), pady=2)
+            window._quick_profile_combo.grid(row=1, column=1, columnspan=1, sticky="ew", padx=(8, 8), pady=2)
             refresh.grid(row=1, column=2, sticky="e", pady=2)
+        else:
+            settings.grid_columnconfigure(0, weight=1)
+            settings.grid_columnconfigure(1, weight=0)
+            login_label.grid(row=0, column=0, sticky="w", pady=2)
+            login_combo.grid(row=1, column=0, columnspan=2, sticky="ew", padx=0, pady=2)
+            profile_label.grid(row=2, column=0, sticky="w", pady=2)
+            refresh.grid(row=2, column=1, sticky="e", pady=2)
+            window._quick_profile_combo.grid(row=3, column=0, columnspan=2, sticky="ew", padx=0, pady=2)
 
     settings.bind("<Configure>", reflow_settings, add="+")
     reflow_settings()
@@ -1091,8 +1229,8 @@ def install_native_desktop_v17(engine_module, ui_module):
     def build_ui(window) -> None:
         window.configure(bg=ui.BG)
         screen_w, screen_h = window.winfo_screenwidth(), window.winfo_screenheight()
-        window.geometry(f"{min(1400, max(920, screen_w - 72))}x{min(900, max(560, screen_h - 120))}")
-        window.minsize(920, 560)
+        window.geometry(f"{min(screen_w, 1400, max(920, screen_w - 72))}x{min(screen_h, 900, max(560, screen_h - 120))}")
+        window.minsize(min(920, screen_w), min(560, screen_h))
         window.option_add("*Font", "{Segoe UI} 11")
         # Keep the platform's DPI-derived Tk scaling. V1.6 forced 1.0, which
         # made the native UI physically too small on common 125–200% displays.
@@ -1119,16 +1257,20 @@ def install_native_desktop_v17(engine_module, ui_module):
         _brand_mark(mark, mark_size)
         window._galaxy_brand_canvas = mark
         copy = tk.Frame(identity, bg=ui.BG)
-        copy.pack(side="left", anchor="w")
+        copy.pack(side="left", anchor="w", fill="x", expand=True)
+        from desktop_advanced_layout import wrap_label
         window._galaxy_brand_title = _label(copy, "Galaxy Local Engine", size="title_sm", weight="bold", bg=ui.BG)
         window._galaxy_brand_title.pack(anchor="w")
-        _label(
+        wrap_label(copy, window._galaxy_brand_title)
+        brand_meta = _label(
             copy,
             f"本机媒体工作台  ·  Engine {engine_module.VERSION}  ·  UI {NATIVE_UI_REVISION}",
             size="caption",
             color=ui.MUTED,
             bg=ui.BG,
-        ).pack(anchor="w", pady=(2, 0))
+        )
+        brand_meta.pack(anchor="w", pady=(2, 0))
+        wrap_label(copy, brand_meta)
 
         body = tk.Frame(shell, bg=ui.BG, padx=12, pady=8)
         body.pack(fill="both", expand=True)
@@ -1257,7 +1399,9 @@ def install_native_desktop_v17(engine_module, ui_module):
         component_rows.pack(fill="x", pady=(8, 12))
         window._galaxy_component_status = _ComponentStatusPresentation(component_rows, engine_module)
         window._latest_var = tk.StringVar(value=f"Engine {engine_module.VERSION} · UI {NATIVE_UI_REVISION}")
-        _label(runtime_box, variable=window._latest_var, size="caption", color=ui.SUBTLE).pack(anchor="w", pady=(0, 8))
+        runtime_meta = _label(runtime_box, variable=window._latest_var, size="caption", color=ui.SUBTLE)
+        runtime_meta.pack(anchor="w", pady=(0, 8))
+        wrap_label(runtime_box, runtime_meta)
         window._update_button = ui.ActionButton(runtime_box, text="检查稳定版更新", command=lambda: ui._check_update(window, engine_module), kind="ghost", compact=True)
         window._update_button.pack(fill="x")
 
@@ -1348,6 +1492,10 @@ def install_native_desktop_v17(engine_module, ui_module):
                 return
             ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
             compact = width < round(1140 * ratio)
+            dense = compact and width < round(480 * ratio)
+            outer_gap = LAYOUT["inline"] if dense else LAYOUT["content"]
+            nav_gap = LAYOUT["micro"] if dense else 8
+            pane_gap = LAYOUT["inline"] - 2 if dense else 10
             rail_width = 0 if compact else round(280 * ratio)
             focus_path = str(window.tk.call("focus"))
             if compact and current_layout is not None and not current_layout[0]:
@@ -1358,21 +1506,32 @@ def install_native_desktop_v17(engine_module, ui_module):
                 elif within_surface(focus_path, main_outer):
                     window._compact_workbench_view = "workspace"
             view = window._compact_workbench_view
-            layout_key = (compact, rail_width, view if compact else None)
+            layout_key = (compact, rail_width, view if compact else None, dense)
             if layout_key == current_layout:
                 return
             current_layout = layout_key
+            # Reclaim nested horizontal gutters on genuinely small,
+            # high-DPI work areas; preserve the exact font and targets.
+            body.configure(padx=outer_gap)
+            header_actions.configure(padx=LAYOUT["micro"] if dense else 6)
+            main.configure(padx=LAYOUT["inline"] if dense else 14)
+            rail.configure(padx=LAYOUT["inline"] if dense else 12)
+            nav_outer.grid_configure(padx=(0, nav_gap))
+            # The old desktop 430px floor applied even in the compact
+            # single-surface mode, pushing the footer/scrollbar beyond the
+            # actual display beside a high-DPI navigation rail.
+            body.grid_columnconfigure(1, minsize=0 if compact else 430)
             body.grid_columnconfigure(2, minsize=rail_width)
             body.grid_rowconfigure(0, weight=1, minsize=0)
             body.grid_rowconfigure(1, weight=0, minsize=0)
             nav_outer.grid_configure(rowspan=2 if compact else 1)
             if compact:
-                compact_bar.grid(row=1, column=1, sticky="ew", padx=(0, 10), pady=(8, 0))
+                compact_bar.grid(row=1, column=1, sticky="ew", padx=(0, pane_gap), pady=(8, 0))
                 switch.configure(text=switch_labels[view])
                 visible, hidden = (main_outer, rail_outer) if view == "workspace" else (rail_outer, main_outer)
                 if view == "queue":
                     refresh_queue_view()
-                visible.grid(row=0, column=1, sticky="nsew", padx=(0, 10), pady=0)
+                visible.grid(row=0, column=1, sticky="nsew", padx=(0, pane_gap), pady=0)
                 if within_surface(focus_path, hidden):
                     switch.focus_set()
                 hidden.grid_remove()
@@ -1397,6 +1556,7 @@ def install_native_desktop_v17(engine_module, ui_module):
         run_after_build_ui_hooks(window)
         from desktop_advanced_layout import reflow_hook_cards
         reflow_hook_cards(window._advanced_panel)
+        _fit_original_entry_actions(window)
         _flatten_navigation(window, header_actions)
         _arrange_buttons(header_actions, columns=1, leading=nav_title, compact=True)
         # At large DPI the fixed 166px rail used to squeeze the native
@@ -1407,7 +1567,9 @@ def install_native_desktop_v17(engine_module, ui_module):
 
         def fit_navigation(_event=None):
             nonlocal nav_minimum
-            required = max(166, header_actions.winfo_reqwidth() + nav_bar.winfo_reqwidth() + 8)
+            ratio = max(1.0, float(window.tk.call("tk", "scaling")) / (96.0 / 72.0))
+            gap = LAYOUT["micro"] if body.winfo_width() < round(480 * ratio) else 8
+            required = max(166, header_actions.winfo_reqwidth() + nav_bar.winfo_reqwidth() + gap)
             if required != nav_minimum:
                 nav_minimum = required
                 body.grid_columnconfigure(0, minsize=required)
