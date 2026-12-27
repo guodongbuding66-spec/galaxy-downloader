@@ -10,6 +10,7 @@ import asyncio
 import json
 from pathlib import Path
 from platform_directory_late_layout import run_late_layout
+from platform_mark_visibility import visible_marks, painted_pixels
 from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
 
@@ -109,7 +110,11 @@ async def run(args):
                     heading=p.locator('#platform-directory-heading')
                     def loc(name):return p.locator(SELECTORS[name]) if name in ('open','close') else root.locator(SELECTORS[name])
                     async def snap(tag):
-                        name=prefix+'-'+tag+'.png';await p.screenshot(path=str(args.evidence/name));shots.append(name)
+                        name=prefix+'-'+tag+'.png'
+                        marks = await visible_marks(p) if tag in ('workspace-open','featured') else []
+                        bitmap = await p.screenshot(path=str(args.evidence/name))
+                        if marks: await painted_pixels(p,bitmap,marks)
+                        shots.append(name)
                     async def center(el):
                         await el.evaluate("e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})")
                         await p.wait_for_timeout(100)
