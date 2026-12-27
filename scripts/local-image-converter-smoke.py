@@ -26,6 +26,21 @@ async def check_disclosure(page,locale,gif_fragment,screens=None):
     expected=DISCLOSURE_COPY[locale]
     spec=page.locator('[data-image-source-pane] details[data-image-specs]')
     opener=spec.locator('summary')
+    chevron=opener.locator('[data-image-specs-chevron]')
+    async def angle(expected_angle):
+        # Tailwind v4 can use the CSS rotate property rather than a transform
+        # matrix. Verify the actual computed visible indicator in either form.
+        await page.wait_for_function("""wanted=>{
+            const e=document.querySelector('[data-image-specs-chevron]');if(!e)return false;
+            const s=getComputedStyle(e),m=s.transform==='none'?new DOMMatrix():new DOMMatrix(s.transform);
+            const value=(s.rotate==='none'?0:parseFloat(s.rotate)||0)+Math.atan2(m.b,m.a)*180/Math.PI;
+            return Math.abs(value-wanted)<.2
+        }""",arg=expected_angle)
+        return await chevron.evaluate("""e=>{const s=getComputedStyle(e),m=s.transform==='none'?new DOMMatrix():new DOMMatrix(s.transform);
+            const value=(s.rotate==='none'?0:parseFloat(s.rotate)||0)+Math.atan2(m.b,m.a)*180/Math.PI;
+            const duration=Math.max(...s.transitionDuration.split(',').map(v=>v.trim().endsWith('ms')?parseFloat(v):parseFloat(v)*1000));
+            return {angle:value,durationMs:duration,transition:s.transitionProperty}
+        }""")
     await expect(spec).to_have_count(1)
     await expect(opener).to_have_text(expected['summary'])
     await expect(opener).to_be_visible()
@@ -40,16 +55,22 @@ async def check_disclosure(page,locale,gif_fragment,screens=None):
     assert g['w']>=44 and g['h']>=44 and g['inside'] and g['hit'],(locale,g)
     await opener.focus()
     await expect(opener).to_be_focused()
+    closed_state=await angle(0)
+    assert 90<=closed_state['durationMs']<=110,closed_state
     if screens:await page.screenshot(path=str(screens/(locale+'-format-closed.png')))
     await opener.press('Enter')
     assert await spec.evaluate("e=>e.open")
     await expect(opener).to_be_focused()
     await expect(page.get_by_text(gif_fragment,exact=False)).to_be_visible()
+    open_state=await angle(90)
+    assert 90<=open_state['durationMs']<=110,open_state
     await opener.press('Enter')
     assert await spec.evaluate("e=>!e.open")
     await expect(opener).to_be_focused()
+    await angle(0)
     await opener.click()
     assert await spec.evaluate("e=>e.open")
+    await angle(90)
     paragraphs=spec.locator('div > p')
     await expect(paragraphs).to_have_count(2)
     await expect(paragraphs.nth(0)).to_have_text(expected['intro'])
@@ -75,8 +96,21 @@ async def check_disclosure(page,locale,gif_fragment,screens=None):
     await opener.press('Enter')
     assert await spec.evaluate("e=>!e.open")
     await expect(opener).to_be_focused()
+    await angle(0)
+    await page.emulate_media(reduced_motion='reduce')
+    await opener.press('Enter')
+    reduced_open=await angle(90)
+    assert reduced_open['transition']=='none' or reduced_open['durationMs']<=.02,reduced_open
+    await opener.press('Enter')
+    reduced_closed=await angle(0)
+    assert reduced_closed['transition']=='none' or reduced_closed['durationMs']<=.02,reduced_closed
+    assert await spec.evaluate("e=>!e.open")
+    await expect(opener).to_be_focused()
+    await page.emulate_media(reduced_motion='no-preference')
     print(json.dumps({'formatDisclosure':locale,'width':320,'label':expected['summary'],'target':g,
-                       'nativeKeyboardAndClick':True,'bothFullParagraphs':True,'noTextOverflow':True},ensure_ascii=False),flush=True)
+                       'nativeKeyboardAndClick':True,'bothFullParagraphs':True,'noTextOverflow':True,
+                       'indicator':{'normalClosed':closed_state,'normalOpen':open_state,'reducedOpen':reduced_open,'reducedClosed':reduced_closed}},
+                       ensure_ascii=False),flush=True)
 
 
 async def run(origin, chromium, screens=None):

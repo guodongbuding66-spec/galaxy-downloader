@@ -313,9 +313,9 @@ export function LocalImageConverter() {
                     </li>)}
                 </ol>
             </section>}
-            <details data-image-specs className="border-y text-[13px] leading-5 text-muted-foreground">
-                <summary className="group flex min-h-11 cursor-pointer list-none items-center gap-2 py-2 font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                    <ChevronRight aria-hidden="true" className="size-4 shrink-0 group-open:rotate-90"/>{w.specs}
+            <details data-image-specs className="group/specs border-y text-[13px] leading-5 text-muted-foreground">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 py-2 font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                    <ChevronRight data-image-specs-chevron aria-hidden="true" className="size-4 shrink-0 transition-transform duration-100 group-open/specs:rotate-90 motion-reduce:transition-none"/>{w.specs}
                 </summary>
                 <div className="space-y-2 pb-3"><p>{c.intro}</p><p data-image-tiff-scope>{tiffCopy.scope}</p></div>
             </details>
