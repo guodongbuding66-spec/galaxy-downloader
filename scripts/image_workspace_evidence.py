@@ -10,7 +10,7 @@ LOCALES={'en':[(1366,'light'),(320,'dark')],'zh':[(1366,'dark'),(320,'light')],
          'zh-tw':[(1366,'light'),(390,'dark')],'ja':[(1366,'dark'),(320,'light')],
          'es':[(1366,'light'),(320,'dark')],'ru':[(1366,'dark'),(320,'light')]}
 SHOTS=['01-empty','02-eight','03-pressed','04-working','05-saved']
-KEYS={'responsive_columns','usable_width','initial_action_disabled','technical_details_reachable',
+KEYS={'responsive_columns','usable_width','initial_action_disabled','local_picker_label','native_keyboard_picker_focus','technical_details_reachable',
       'queue_does_not_bury_desktop_settings','keyboard_row_reorder','focus_stays_with_moved_file',
       'press_no_reflow','short_normal_motion','reduced_motion','cancel_no_save',
       'eight_outputs_in_queue_order','save_44px','save_five_hits','saved_pixels','zip_members',
@@ -44,6 +44,7 @@ def verify_folder(root: Path):
         names=set([FILES[0],'galaxy-images.zip','receipt.json']+[x+'.png' for x in SHOTS])
         req({k.name for k in f.iterdir()}==names,'Unexpected profile inventory')
         receipt=json.loads((f/'receipt.json').read_text());req(receipt['checks']==row['checks'] and receipt['screens']==row['screens'] and receipt['blocked']==[] and receipt['errors']==[],'Browser rejected work or raised an error')
+        req(all(v in [['pagead2.googlesyndication.com','/pagead/js/adsbygoogle.js'],['www.googletagmanager.com','/gtag/js']] for v in receipt['shellServicesBlocked']),'Unexpected blocked service')
         imgs=dict(row['screens']);req(len(row['screens'])==len(SHOTS) and set(imgs)=={x+'.png' for x in SHOTS},'Wrong screenshots')
         for name,h in imgs.items():
             raw=(f/name).read_bytes();req(h==digest(raw),'Wrong screenshot hash')

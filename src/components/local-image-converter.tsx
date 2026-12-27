@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type MouseEvent } from 'react'
 import { useAppLocale } from '@/i18n/client'
-import { Files, SlidersHorizontal, ArrowDownToLine, ArrowDown, ChevronRight, Download } from 'lucide-react'
+import { FolderOpen, Files, SlidersHorizontal, ArrowDownToLine, ArrowDown, ChevronRight, Download } from 'lucide-react'
 import { IMAGE_WORKSPACE_COPY } from '@/lib/image-workspace-copy'
 import { IMAGE_COPY } from '@/lib/image-converter-copy'
 import { IMAGE_LAYOUT_COPY } from '@/lib/image-layout-copy'
@@ -28,6 +28,7 @@ export function LocalImageConverter() {
     const locale = useAppLocale()
     const c = IMAGE_COPY[locale]
     const w = IMAGE_WORKSPACE_COPY[locale]
+    const settingsHeading = useRef<HTMLHeadingElement>(null)
     const l = IMAGE_LAYOUT_COPY[locale]
     const t = IMAGE_TARGET_COPY[locale]
     const q = IMAGE_QUEUE_COPY[locale]
@@ -279,8 +280,9 @@ export function LocalImageConverter() {
             <h2 id="image-source-heading" className={sectionTitle}><Files aria-hidden="true" className={glyph}/>{w.input}</h2>
             <div data-image-file-drop data-active={dragActive||undefined}
                 className={'min-w-0 space-y-2 rounded-lg border border-dashed p-4 transition-colors duration-100 motion-reduce:transition-none '+(dragActive?'border-primary bg-accent':'border-border bg-muted/30')}>
-                <label className="grid min-w-0 gap-2 text-sm font-medium">{c.input}
-                    <input ref={inputRef} className={cls + ' block w-full min-w-0 bg-background text-sm file:me-3 file:font-medium'} type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/tiff" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
+                <label data-image-picker-label className="relative inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-md border bg-background px-3 py-2 text-sm font-medium transition-colors duration-100 hover:bg-muted has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-50 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring motion-reduce:transition-none">
+                    <FolderOpen aria-hidden="true" className="size-4 shrink-0"/><span data-image-picker-text>{c.input}</span>
+                    <input ref={inputRef} className="absolute inset-0 block h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed" type="file" accept=".png,.jpg,.jpeg,.webp,.bmp,.gif,.tif,.tiff,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/tiff" multiple disabled={!ready || busy} aria-describedby="image-file-drop-hint" onChange={e => { select(e.target.files??[],appendPicker); e.target.value = '' }}/>
                 </label>
                 <p id="image-file-drop-hint" className="break-words text-[13px] leading-5 text-muted-foreground">{dragActive?q.active:l.dropHint}</p>
                 <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -289,7 +291,13 @@ export function LocalImageConverter() {
                 </label>
             </div>
             <p className="text-[13px] leading-5 text-muted-foreground">{c.limits}</p>
-            {files.length > 0 && <a data-image-settings-jump href="#image-settings-heading" className={secondary+' justify-self-start lg:hidden'}><ArrowDown aria-hidden="true" className="size-4"/>{w.jump}</a>}
+            {files.length > 0 && <button type="button" data-image-settings-jump aria-controls="image-settings-heading" className={secondary+' justify-self-start lg:hidden'}
+                onClick={()=>{
+                    const heading=settingsHeading.current
+                    if (!heading) return
+                    heading.focus({preventScroll:true})
+                    heading.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'})
+                }}><ArrowDown aria-hidden="true" className="size-4"/>{w.jump}</button>}
             {queueMessage && <p role={queueMessage === 'orderChanged' ? 'status' : 'alert'} className="text-[13px] leading-5 text-muted-foreground">{l[queueMessage]}</p>}
             {removedName&&<p role="status" className="break-all text-[13px] leading-5 text-muted-foreground">{q.removed}: {removedName}</p>}
             {files.length > 0 && <section aria-label={l.queueTitle} className="min-w-0 space-y-1">
@@ -314,7 +322,7 @@ export function LocalImageConverter() {
         </section>
         <div className="grid min-w-0 content-start gap-5">
         <section data-image-settings-pane aria-labelledby="image-settings-heading" className="grid min-w-0 gap-4 rounded-lg border bg-card p-4 sm:p-5">
-            <h2 id="image-settings-heading" tabIndex={-1} className={sectionTitle+' scroll-mt-20 focus-visible:outline-2 focus-visible:outline-ring'}><SlidersHorizontal aria-hidden="true" className={glyph}/>{w.options}</h2>
+            <h2 ref={settingsHeading} id="image-settings-heading" tabIndex={-1} className={sectionTitle+' scroll-mt-20 focus-visible:outline-2 focus-visible:outline-ring'}><SlidersHorizontal aria-hidden="true" className={glyph}/>{w.options}</h2>
             <label className="grid min-w-0 gap-1.5 text-sm font-medium">{c.format}
                 <select className={cls+' bg-background'} value={format} disabled={!ready || busy} onChange={e=>{clearOutputs();setFormat(e.target.value as ImageFormat)}}>{FORMATS.map(f=><option key={f} value={f}>{f.slice(6).toUpperCase()}</option>)}</select>
             </label>

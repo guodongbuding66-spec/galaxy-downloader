@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import zipfile
+from urllib.parse import urlsplit
 from importlib import import_module
 
 _png = import_module("local-image-layout-smoke")
@@ -14,6 +15,8 @@ from playwright.async_api import async_playwright, expect
 CASES = [('en',1366,'light'),('en',320,'dark'),('zh',1366,'dark'),('zh',320,'light'),
          ('zh-tw',1366,'light'),('zh-tw',390,'dark'),('ja',1366,'dark'),('ja',320,'light'),
          ('es',1366,'light'),('es',320,'dark'),('ru',1366,'dark'),('ru',320,'light')]
+
+PICKER={'en':'Choose images','zh':'选择图片','zh-tw':'選擇圖片','ja':'画像を選択','es':'Elegir imágenes','ru':'Выбрать изображения'}
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 def raw_png(i):
@@ -43,11 +46,14 @@ async def run(a):
                 prefix=profile_id((locale,width,theme)); path=a.evidence/prefix;path.mkdir()
                 ctx=await browser.new_context(viewport={'width':width,'height':844},color_scheme=theme,accept_downloads=True,service_workers='block')
                 await ctx.add_init_script("localStorage.setItem('theme',"+json.dumps(theme)+")")
-                blocked=[];errors=[];checks={};shots=[]
+                blocked=[]; shell_services=[];errors=[];checks={};shots=[]
                 async def owned(r):
                     if r.request.url.startswith(a.origin+'/') and r.request.method=='GET' and '/api/' not in r.request.url:
                         return await r.continue_()
                     if r.request.url.startswith(('blob:','data:')):return await r.continue_()
+                    u=urlsplit(r.request.url)
+                    if r.request.method=='GET' and (u.hostname,u.path) in {('pagead2.googlesyndication.com','/pagead/js/adsbygoogle.js'),('www.googletagmanager.com','/gtag/js')}:
+                        shell_services.append([u.hostname,u.path]);return await r.abort()
                     blocked.append([r.request.method,r.request.url]); await r.abort()
                 await ctx.route('**/*',owned)
                 page=await ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
@@ -75,6 +81,11 @@ async def run(a):
                     check('responsive_columns',s0['x']>=q0['x']+q0['w'] and abs(s0['y']-q0['y'])<2 if width>=1024 else s0['y']>=q0['y']+q0['h']-1)
                     check('usable_width',(await dims(main))['w']>=(1100 if width>=1024 else width-2))
                     check('initial_action_disabled',await start.is_disabled())
+                    label=main.locator('[data-image-picker-label]')
+                    check('local_picker_label',await label.locator('[data-image-picker-text]').inner_text()==PICKER[locale] and await inp.get_attribute('type')=='file' and await inp.evaluate("e=>getComputedStyle(e).opacity==='0'&&e.labels?.[0]?.textContent.trim()!==''"))
+                    await inp.focus()
+                    check('native_keyboard_picker_focus',await inp.evaluate("e=>document.activeElement===e&&e.parentElement.matches(':focus-within')"))
+
                     specs=main.locator('[data-image-specs]');await specs.locator('summary').press('Enter')
                     check('technical_details_reachable',await specs.locator('[data-image-tiff-scope]').is_visible())
                     await specs.locator('summary').press('Enter')
@@ -139,7 +150,7 @@ async def run(a):
                     out.append(dict(profile=prefix,checks=checks,screens=shots,queue=ordered,sha256={ordered[0]:sha(blob),'galaxy-images.zip':sha(z)},settingsBefore=s0,settingsAfter=s1))
                     print(prefix,len(checks),'passed',flush=True)
                 finally:
-                    (path/'receipt.json').write_text(json.dumps(dict(checks=checks,screens=shots,errors=errors,blocked=blocked),ensure_ascii=False,indent=2));await ctx.close()
+                    (path/'receipt.json').write_text(json.dumps(dict(checks=checks,screens=shots,errors=errors,blocked=blocked,shellServicesBlocked=shell_services),ensure_ascii=False,indent=2));await ctx.close()
         finally: await browser.close()
     (a.evidence/'report.json').write_text(json.dumps(out,ensure_ascii=False,indent=2))
 
