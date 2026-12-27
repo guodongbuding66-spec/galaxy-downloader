@@ -12,6 +12,7 @@ on:
       - 'local-engine/desktop_appearance.py'
       - 'scripts/test-native-media-library-layout.py'
       - 'scripts/test-native-library-visual-priority.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-media-library-row-intent.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
@@ -28,6 +29,7 @@ on:
       - 'local-engine/desktop_appearance.py'
       - 'scripts/test-native-media-library-layout.py'
       - 'scripts/test-native-library-visual-priority.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
       - 'scripts/test-native-media-library-row-intent.py'
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/native_test_runtime.py'
@@ -122,6 +124,29 @@ jobs:
               xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-library-visual-priority.py --geometry 994x688 --scale "${{ matrix.scale }}" --theme "$theme" --out "${{ runner.temp }}/media-library/priority-medium-$theme"
             else
               xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-library-visual-priority.py --geometry 1120x690 --scale "${{ matrix.scale }}" --theme "$theme" --out "${{ runner.temp }}/media-library/priority-wide-$theme"
+            fi
+            port=$((port+1))
+          done
+      - name: Actual stable library filter IDs and explicit status tone
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          port=18265
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            if [ "${{ matrix.profile }}" = 200 ]; then
+              xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-media-library-stable-filters.py --geometry 770x520 --tk-scale "${{ matrix.scale }}" --appearance "$theme" --screens "${{ runner.temp }}/media-library/stable-compact-$theme"
+              port=$((port+1))
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-media-library-stable-filters.py --geometry 994x688 --tk-scale "${{ matrix.scale }}" --appearance "$theme" --screens "${{ runner.temp }}/media-library/stable-medium-$theme"
+            else
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-stable-filters.py --geometry 1120x690 --tk-scale "${{ matrix.scale }}" --appearance "$theme" --screens "${{ runner.temp }}/media-library/stable-wide-$theme"
             fi
             port=$((port+1))
           done

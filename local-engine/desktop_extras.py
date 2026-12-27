@@ -30,19 +30,19 @@ STATE_LABELS = {
 
 
 
-def _open_path(path: Path, *, select_file: bool = False) -> None:
+def _open_path(path: Path, *, select_file: bool = False) -> subprocess.Popen | None:
+    """Issue the same OS handoff; expose its existing launcher when available."""
     target = path
     if select_file and path.exists() and path.is_file():
         if sys.platform == "win32":
-            subprocess.Popen(["explorer", "/select,", str(path)])
-            return
+            return subprocess.Popen(["explorer", "/select,", str(path)])
         target = path.parent
     if sys.platform == "win32":
         os.startfile(str(target))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(target)])
-    else:
-        subprocess.Popen(["xdg-open", str(target)])
+        return None
+    if sys.platform == "darwin":
+        return subprocess.Popen(["open", str(target)])
+    return subprocess.Popen(["xdg-open", str(target)])
 
 
 def _current_file(window) -> Path | None:

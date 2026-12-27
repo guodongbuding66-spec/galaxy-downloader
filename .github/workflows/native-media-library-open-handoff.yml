@@ -1,0 +1,77 @@
+name: Native Media Library Open Handoff
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/desktop_library.py'
+      - 'local-engine/desktop_extras.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'local-engine/desktop_ui.py'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/test-native-visual-quality.py'
+      - 'scripts/test-native-dialog-accessibility.py'
+      - 'scripts/test-native-media-library-open-handoff.py'
+      - '.github/workflows/native-media-library-open-handoff.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/desktop_library.py'
+      - 'local-engine/desktop_extras.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'local-engine/desktop_ui.py'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/test-native-visual-quality.py'
+      - 'scripts/test-native-dialog-accessibility.py'
+      - 'scripts/test-native-media-library-open-handoff.py'
+      - '.github/workflows/native-media-library-open-handoff.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  handoff-fixtures:
+    name: real-ui-controlled-launcher-${{ matrix.profile }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {profile: '800-light-200', screen: '800x600', theme: light, scale: '2.6667', reduced: '1'}
+          - {profile: '800-dark-200', screen: '800x600', theme: dark, scale: '2.6667', reduced: '1'}
+          - {profile: '1024-light-100', screen: '1024x768', theme: light, scale: '1.3333', reduced: '0'}
+          - {profile: '1440-dark-100', screen: '1440x960', theme: dark, scale: '1.3333', reduced: '0'}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6 ffmpeg
+      - name: Real native UI and bounded controlled OS-launch receipts
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1
+          GALAXY_LOCAL_BRIDGE_PORT: '18269'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          # Runner desktop associations are deliberately not changed.
+          # The controlled receipts exercise the same native user controls
+          # and Tk message box without spawning an external player.
+          xvfb-run -a -s '-screen 0 ${{ matrix.screen }}x24' python scripts/test-native-media-library-open-handoff.py --out "${{ runner.temp }}/native-open-handoff" --theme "${{ matrix.theme }}" --scale "${{ matrix.scale }}" --reduced "${{ matrix.reduced }}" --mode fixture
+      - name: Upload original actual native UI evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-open-handoff-${{ matrix.profile }}
+          path: ${{ runner.temp }}/native-open-handoff/
+          if-no-files-found: warn
+          retention-days: 7

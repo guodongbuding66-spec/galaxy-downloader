@@ -3,6 +3,7 @@ from __future__ import annotations
 import tkinter as tk
 import tkinter.font as tkfont
 import unicodedata
+from time import monotonic
 from tkinter import messagebox, ttk
 from typing import Any
 
@@ -18,8 +19,54 @@ from media_library import (
     sync_media_library,
 )
 
-MEDIA_FILTERS = {"全部": None, "视频": "video", "音频": "audio", "图片": "image", "其他": "other"}
 MEDIA_LABELS = {"video": "视频", "audio": "音频", "image": "图片", "other": "其他"}
+_MEDIA_TYPE_IDS = (None, "video", "audio", "image", "other")
+_MEDIA_TYPE_LABELS = {None: "全部", **MEDIA_LABELS}
+# Keep the existing public Chinese label mapping for compatibility. The UI
+# keeps the selected canonical ID separately, never using a missing label as all.
+MEDIA_FILTERS = {_MEDIA_TYPE_LABELS[key]: key for key in _MEDIA_TYPE_IDS}
+_AVAILABILITY_IDS = ("all", "available", "missing")
+_AVAILABILITY_LABELS = {"all": "全部文件", "available": "本地可用", "missing": "文件缺失"}
+
+
+class _LibraryFilterChoice:
+    """Keep a stable filter ID; the readonly combobox projects labels by index."""
+
+    def __init__(self, variable: tk.StringVar, selector: ttk.Combobox, ids: tuple):
+        self.variable = variable
+        self.selector = selector
+        self.ids = ids
+        self.id = ids[0]
+        self._labels = self._option_labels()
+        self._updating = False
+
+    def _option_labels(self) -> tuple[str, ...]:
+        return tuple(str(value) for value in self.selector.cget("values"))
+
+    def bind(self, on_change) -> None:
+        def display_changed(*_args) -> None:
+            if self._updating:
+                return
+            labels = self._option_labels()
+            valid_projection = len(labels) == len(self.ids) and len(set(labels)) == len(labels)
+            if valid_projection:
+                self._labels = labels
+            # Tk may still report the old current() index during a variable
+            # trace. Match the written display value to the actual projection.
+            value = self.variable.get()
+            if not valid_projection or value not in labels:
+                self._updating = True
+                try:
+                    if not valid_projection:
+                        self.selector.configure(values=self._labels)
+                    self.variable.set(self._labels[self.ids.index(self.id)])
+                finally:
+                    self._updating = False
+                return
+            self.id = self.ids[labels.index(value)]
+            on_change()
+
+        self.variable.trace_add("write", display_changed)
 
 
 def _window_exists(window: tk.Misc | None) -> bool:
@@ -142,6 +189,7 @@ def _show_media_library(window, engine_module) -> None:
     title = ui._label(header, "媒体库", size="title", weight="bold", bg=ui.BG)
     title.grid(row=0, column=0, sticky="nw")
     summary_var = tk.StringVar(value="同步中…")
+    summary_failed = False
     # The summary and any error remain readable without an unbounded label
     # expanding over the search filters or the fixed operation controls.
     summary_box = tk.Frame(header, bg=ui.BG)
@@ -170,13 +218,18 @@ def _show_media_library(window, engine_module) -> None:
 
     def render_summary(*_args):
         value = summary_var.get()
-        summary_text.configure(state="normal", fg=ui.DANGER if "不可用" in value else ui.CYAN)
+        summary_text.configure(state="normal", fg=ui.DANGER if summary_failed else ui.CYAN)
         summary_text.delete("1.0", "end")
         summary_text.insert("end", value, "summary")
         summary_text.configure(state="disabled")
         summary_text.yview_moveto(0)
     summary_var.trace_add("write", render_summary)
     render_summary()
+
+    def set_summary(value: str, *, failed: bool = False) -> None:
+        nonlocal summary_failed
+        summary_failed = failed
+        summary_var.set(value)
 
     def next_control(event):
         event.widget.tk_focusNext().focus_set()
@@ -202,20 +255,22 @@ def _show_media_library(window, engine_module) -> None:
     filters.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["inline"]))
     filters.grid_columnconfigure(1, weight=1)
     search_var = tk.StringVar()
-    type_var = tk.StringVar(value="全部")
-    availability_var = tk.StringVar(value="全部文件")
+    type_var = tk.StringVar(value=_MEDIA_TYPE_LABELS[_MEDIA_TYPE_IDS[0]])
+    availability_var = tk.StringVar(value=_AVAILABILITY_LABELS[_AVAILABILITY_IDS[0]])
     ui._label(filters, "搜索", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=0)
     search_entry = ui._entry(filters, search_var, 1)
     search_entry.configure(bg=ui.PANEL, selectbackground=ui.COLOR["button_primary"],
                            selectforeground=ui.COLOR["button_primary_text"])
     search_entry.grid(row=0, column=1, sticky="ew", padx=(LAYOUT["inline"], LAYOUT["content"]), ipady=LAYOUT["inline"])
     ui._label(filters, "类型", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=2)
-    type_combo = ttk.Combobox(filters, textvariable=type_var, values=tuple(MEDIA_FILTERS),
+    type_combo = ttk.Combobox(filters, textvariable=type_var, values=tuple(_MEDIA_TYPE_LABELS[key] for key in _MEDIA_TYPE_IDS),
                               width=6, state="readonly", style="Galaxy.TCombobox")
     type_combo.grid(row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["inline"]))
-    availability_combo = ttk.Combobox(filters, textvariable=availability_var, values=("全部文件", "本地可用", "文件缺失"),
+    availability_combo = ttk.Combobox(filters, textvariable=availability_var, values=tuple(_AVAILABILITY_LABELS[key] for key in _AVAILABILITY_IDS),
                                       width=8, state="readonly", style="Galaxy.TCombobox")
     availability_combo.grid(row=0, column=4, padx=(0, LAYOUT["inline"]))
+    type_choice = _LibraryFilterChoice(type_var, type_combo, _MEDIA_TYPE_IDS)
+    availability_choice = _LibraryFilterChoice(availability_var, availability_combo, _AVAILABILITY_IDS)
     count_var = tk.StringVar(value="0 项")
     ui._label(filters, variable=count_var, size="body_sm", color=ui.SUBTLE, bg=ui.BG).grid(row=0, column=5)
 
@@ -425,7 +480,7 @@ def _show_media_library(window, engine_module) -> None:
             except Exception as exc:  # noqa: BLE001
                 messagebox.showwarning(engine_module.APP_NAME, f"媒体库同步失败：\n{exc}", parent=dialog)
         query = search_var.get().strip()
-        media_type = MEDIA_FILTERS.get(type_var.get())
+        media_type = type_choice.id
         try:
             items = search_media_items(engine_module, query, limit=500) if query else list_media_items(engine_module, limit=500, media_type=media_type)
             if query and media_type:
@@ -436,11 +491,11 @@ def _show_media_library(window, engine_module) -> None:
             summary = None
             # Keep the concise localized status readable. An explicit sync
             # still reports the original technical error in its warning.
-            summary_var.set("媒体库不可用 · 无法读取本地记录")
-        availability = availability_var.get()
-        if availability == "本地可用":
+            set_summary("媒体库不可用 · 无法读取本地记录", failed=True)
+        availability = availability_choice.id
+        if availability == "available":
             items = [item for item in items if item.get("available")]
-        elif availability == "文件缺失":
+        elif availability == "missing":
             items = [item for item in items if not item.get("available")]
 
         for iid in tree.get_children():
@@ -463,15 +518,15 @@ def _show_media_library(window, engine_module) -> None:
             ))
         count_var.set(f"{len(items)} 项")
         if summary is not None:
-            summary_var.set(f"共 {summary.total} · 可用 {summary.available} · 缺失 {summary.missing} · 视频 {summary.video} · 音频 {summary.audio}")
+            set_summary(f"共 {summary.total} · 可用 {summary.available} · 缺失 {summary.missing} · 视频 {summary.video} · 音频 {summary.audio}")
         library_has_rows = bool(items)
         empty_reason = "error" if summary is None else (
-            "rows" if items else ("filter" if query or media_type or availability != "全部文件" else "empty")
+            "rows" if items else ("filter" if query or media_type or availability != "all" else "empty")
         )
         if summary is None:
             set_empty_state("媒体库暂时不可用。请重新同步。", failed=True)
         elif not items:
-            if query or media_type or availability != "全部文件":
+            if query or media_type or availability != "all":
                 set_empty_state("没有符合当前筛选的媒体。请调整关键词或筛选条件。")
             else:
                 set_empty_state("暂无媒体。下载完成后可在这里查看，也可重新同步。")
@@ -495,15 +550,88 @@ def _show_media_library(window, engine_module) -> None:
         selection_changed()
         apply_adaptive_layout()
 
+    # Observe only this media library's explicit Open File requests.
+    # An OS launcher receipt is not a player or a playback result. A quick
+    # nonzero exit is a genuine handoff failure; zero or an ongoing process
+    # must never be presented as evidence that media played successfully.
+    handoff_after = None
+    handoff_generation = 0
+    handoff_prompt_active = False
+
+    def cancel_handoff_observation() -> None:
+        nonlocal handoff_after, handoff_generation
+        handoff_generation += 1
+        pending, handoff_after = handoff_after, None
+        if pending is not None:
+            try:
+                dialog.after_cancel(pending)
+            except tk.TclError:
+                pass
+
+    def show_handoff_failure(exit_code: int | None = None) -> None:
+        nonlocal handoff_prompt_active
+        if handoff_prompt_active or not _window_exists(dialog) or not dialog.winfo_viewable():
+            return
+        suffix = f"（退出码 {exit_code}）" if exit_code is not None else ""
+        handoff_prompt_active = True
+        try:
+            # Do not expose the OS launcher's stderr, command, or local path.
+            # Keep the existing explicit Locate File alternative available.
+            messagebox.showerror(
+                engine_module.APP_NAME,
+                f"无法打开文件{suffix}。\n系统交接未完成，请检查默认应用，\n或点击“定位文件”手动打开。",
+                parent=dialog,
+            )
+        finally:
+            handoff_prompt_active = False
+
+    def observe_handoff(launcher) -> None:
+        nonlocal handoff_after
+        poll = getattr(launcher, "poll", None)
+        if not callable(poll):
+            # For example, Windows os.startfile has no process receipt.
+            return
+        generation = handoff_generation
+        deadline = monotonic() + 2.5
+
+        def check_launch():
+            nonlocal handoff_after
+            handoff_after = None
+            if generation != handoff_generation or not _window_exists(dialog) or monotonic() >= deadline:
+                return
+            try:
+                result = poll()
+            except Exception:
+                # No trustworthy exit receipt is available. Do not invent an
+                # error or attempt another external launch.
+                return
+            if result is None:
+                handoff_after = dialog.after(80, check_launch)
+            elif isinstance(result, int) and result != 0:
+                show_handoff_failure(result)
+
+        handoff_after = dialog.after(80, check_launch)
+
+    def on_library_destroy(event):
+        if event.widget is dialog:
+            cancel_handoff_observation()
+
+    dialog.bind("<Destroy>", on_library_destroy, add="+")
+
     def open_item(item) -> None:
+        # A newer explicit click replaces the previous observation. It
+        # never launches automatically, and a burst cannot stack old prompts.
+        cancel_handoff_observation()
         path = resolve_media_item_path(engine_module, item.get("id")) if item else None
         if path is None:
             messagebox.showinfo(engine_module.APP_NAME, "这个媒体文件已不可用。点击“重新同步”可刷新状态。", parent=dialog)
             return
         try:
-            extras._open_path(path)
-        except Exception as exc:  # noqa: BLE001
-            messagebox.showerror(engine_module.APP_NAME, f"无法打开文件：\n{exc}", parent=dialog)
+            launcher = extras._open_path(path)
+        except Exception:  # noqa: BLE001
+            show_handoff_failure()
+        else:
+            observe_handoff(launcher)
 
     def open_selected() -> None:
         open_item(selected())
@@ -728,10 +856,11 @@ def _show_media_library(window, engine_module) -> None:
     tree.bind("<Double-1>", row_double_click)
     tree.bind("<Return>", row_enter)
     search_var.trace_add("write", lambda *_args: refresh())
-    type_var.trace_add("write", lambda *_args: refresh())
-    availability_var.trace_add("write", lambda *_args: refresh())
+    type_choice.bind(refresh)
+    availability_choice.bind(refresh)
 
     def close() -> None:
+        cancel_handoff_observation()
         try:
             focused = dialog.focus_displayof()
             owned_focus = focused is not None and focused.winfo_toplevel() is dialog
