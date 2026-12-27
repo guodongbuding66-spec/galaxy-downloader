@@ -344,7 +344,9 @@ def _show_settings(window, engine_module) -> None:
     heading = tk.Frame(shell, bg=ui.BG)
     heading.pack(fill="x")
     ui._label(heading, "工作台设置", size="title_sm", weight="bold", bg=ui.BG).pack(side="left")
-    ui.ActionButton(heading, text="外观", command=lambda: show_appearance_dialog(dialog), kind="secondary", compact=True).pack(side="right")
+    appearance_button = ui.ActionButton(heading, text="外观", kind="secondary", compact=True,
+                                        command=lambda: show_appearance_dialog(dialog, opener=appearance_button))
+    appearance_button.pack(side="right")
     # Keep the primary header and footer fixed; explanatory copy belongs
     # inside the same single scroll surface as the controls.
     from desktop_native_v17 import _scroll_surface

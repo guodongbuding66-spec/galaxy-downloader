@@ -75,7 +75,7 @@ def save_mode(mode: str, path: Path | None = None) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def show_appearance_dialog(parent) -> None:
+def show_appearance_dialog(parent, *, opener=None) -> None:
     import tkinter as tk
     import tkinter.font as tkfont
     import desktop_ui as ui
@@ -85,7 +85,7 @@ def show_appearance_dialog(parent) -> None:
     if existing is not None and existing.winfo_exists():
         existing.deiconify()
         existing.lift()
-        existing.focus_set()
+        existing._focus_appearance_choice()
         return
     dialog = tk.Toplevel(parent)
     parent._appearance_window = dialog
@@ -121,12 +121,17 @@ def show_appearance_dialog(parent) -> None:
                        size="body_sm", color=ui.MUTED, bg=ui.BG, wraplength=width, justify="left", anchor="w")
     status.pack(fill="x", pady=(LAYOUT["section"], LAYOUT["inline"]))
     footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x")
+    footer.pack(side="bottom", fill="x")
 
     def close(_event=None):
         parent._appearance_window = None
         dialog.destroy()
-        parent.focus_set()
+        # Mouse activation does not necessarily give focus to a Tk button.
+        # Resume from the actual opener, not the toplevel's first tab stop.
+        if opener is not None and opener.winfo_exists() and opener.winfo_viewable():
+            opener.focus_set()
+        else:
+            parent.focus_set()
         return "break"
 
     def save():
@@ -144,8 +149,17 @@ def show_appearance_dialog(parent) -> None:
     dialog.bind("<Escape>", close)
     dialog.protocol("WM_DELETE_WINDOW", close)
     dialog.update_idletasks()
+    # A shorter save confirmation must not shrink the window out from under
+    # the pointer or move its action buttons. Keep the measured initial size
+    # as a minimum so a longer message can still expand naturally.
+    dialog.minsize(dialog.winfo_reqwidth(), dialog.winfo_reqheight())
     # Center without moving a chosen native window (including multiple screens).
     x = max(0, parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_reqwidth()) // 2)
     y = max(0, parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_reqheight()) // 2)
     dialog.geometry(f"+{x}+{y}")
-    radios[MODES.index(choice.get())].focus_set()
+
+    def focus_choice():
+        radios[MODES.index(choice.get())].focus_set()
+
+    dialog._focus_appearance_choice = focus_choice
+    focus_choice()
