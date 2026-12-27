@@ -17,6 +17,10 @@ on:
       - 'local-engine/desktop_hooks.py'
       - 'local-engine/pause_resume_policy.py'
       - 'local-engine/resume_bridge.py'
+      - 'local-engine/entrypoint.py'
+      - 'local-engine/job_scheduler.py'
+      - 'local-engine/native_media_output.py'
+      - 'scripts/test-native-pause-persistence-failure.py'
       - 'scripts/test-native-task-count-coherence.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_design_tokens.py'
@@ -53,6 +57,10 @@ on:
       - 'local-engine/desktop_hooks.py'
       - 'local-engine/pause_resume_policy.py'
       - 'local-engine/resume_bridge.py'
+      - 'local-engine/entrypoint.py'
+      - 'local-engine/job_scheduler.py'
+      - 'local-engine/native_media_output.py'
+      - 'scripts/test-native-pause-persistence-failure.py'
       - 'scripts/test-native-task-count-coherence.py'
       - 'local-engine/desktop_ui.py'
       - 'local-engine/desktop_design_tokens.py'
@@ -301,6 +309,21 @@ jobs:
             xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-task-count-coherence.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --theme dark --scale 2.6667 --geometry 790x570 --out "${{ runner.temp }}/task-center/task-count-coherence"
           else
             xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-task-count-coherence.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --theme light --scale 1.3333 --geometry 1366x900 --out "${{ runner.temp }}/task-center/task-count-coherence"
+          fi
+      - name: Actual recovery-storage failure, same-task recovery and graceful close
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18266'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-pause-persistence-failure.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --theme dark --scale 2.6667 --geometry 790x570 --out "${{ runner.temp }}/task-center/pause-persistence-failure"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-pause-persistence-failure.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --theme light --scale 1.3333 --geometry 1366x900 --out "${{ runner.temp }}/task-center/pause-persistence-failure"
           fi
       - name: Upload original screenshots and layout reports
         if: always()

@@ -75,6 +75,8 @@ def main():
    {'id':'r60-native-continue','state':'interrupted','sourceHost':'owned.fixture.invalid','label':'Owned interrupted continue','videoQuality':'best','progress':42,'resumeMode':'continue'},
    {'id':'r60-native-restart','state':'interrupted','sourceHost':'owned.fixture.invalid','label':'Owned interrupted restart','videoQuality':'best','progress':10,'resumeMode':'restart'},
   ]
+  # The synthetic records and their complete-read capability share one snapshot.
+  app.get_resume_state_snapshot=lambda:(app.get_resume_jobs(),False)
   history=dict(id='r60-history',state='failed',sourceHost='owned.fixture.invalid',sourceUrl='https://owned.fixture.invalid/first',videoQuality='best',finishedAt='2026-12-26T00:00:00Z',fileName='Owned history refresh',detail='Owned history first detail',failureAdvice='Owned history first advice',failureLabel='Owned failure',retryable=True,smartRetryable=True)
   task_center.load_history=lambda _engine:[dict(history)]
   task_center._standard_retry=lambda _window,_engine,item,_parent:boundary.append(['retry',item['id']])

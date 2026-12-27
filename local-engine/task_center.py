@@ -20,6 +20,7 @@ from desktop_hooks import register_after_build_ui_hook, register_desktop_present
 from failure_policy import smart_retry_payload
 from desktop_task_identity import task_ui_metrics_ready, task_ui_run, task_ui_run_still_owned, task_ui_terminal
 from job_history import _redacted_source_url, history_generation, load_history
+from job_scheduler import media_worker_slot_busy
 from local_task_provider import perform_local_task_action
 
 FILTERS = {
@@ -203,7 +204,14 @@ def _resume_rows(window, engine_module=None) -> list[dict[str, Any]]:
     if not callable(getter):
         return []
     try:
-        records = list(getter())
+        snapshot = getattr(window, "get_resume_state_snapshot", None)
+        if callable(snapshot):
+            records, read_blocked = snapshot()
+        else:
+            records, read_blocked = list(getter()), False
+        # Every row carries this exact read's capability; a later status
+        # poll cannot re-enable a stale partial record selection.
+        window._task_center_resume_read_error = bool(read_blocked)
     except Exception:
         return []
     rows: list[dict[str, Any]] = []
@@ -228,12 +236,14 @@ def _resume_rows(window, engine_module=None) -> list[dict[str, Any]]:
                 "kind": "resume",
                 "state": state,
                 "jobId": str(record.get("id") or ""),
+                "recoveryReadBlocked": bool(read_blocked),
                 "sourceHost": str(record.get("sourceHost") or ""),
                 "sourceUrl": "",
                 "videoQuality": str(record.get("videoQuality") or "—"),
                 "when": f"{progress:.1f}%",
                 "label": str(record.get("label") or record.get("sourceHost") or "未完成任务")[:220],
-                "detail": f"已保留本机进度 {progress:.1f}%" + (f" · {downloaded}" if downloaded else ""),
+                "detail": (f"已保留本机进度 {progress:.1f}%" + (f" · {downloaded}" if downloaded else "")
+                           + (f"\n{record['recoveryStorageWarning']}" if record.get("recoveryStorageWarning") else "")),
                 "advice": (
                     "继续时尝试复用 yt-dlp 的 .part/fragment；取决于源站允许的检查点，不保证精确字节续传。"
                     if continue_mode
@@ -1204,19 +1214,22 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             provider_can_pause = bool(provider and "pause" in provider_actions)
             pause_event = getattr(window, "pause_event", None)
             can_pause = provider_can_pause or bool(one and one.get("kind") == "active" and getattr(window, "running", False))
-            if not provider_can_pause and pause_event is not None and pause_event.is_set():
-                can_pause = False
+            if not provider_can_pause:
+                close_state = getattr(window, "close_pause_state", None)
+                if (pause_event is not None and pause_event.is_set()) or (callable(close_state) and close_state() != "active"):
+                    can_pause = False
             active_pause_button.configure(text="暂停任务" if provider_can_pause else "暂停当前")
             active_pause_button.state(["!disabled"] if can_pause else ["disabled"])
+        recovery_storage_ready = not bool(resume and resume.get("recoveryReadBlocked"))
         if resume_button is not None:
             provider_can_resume = bool(provider and "resume" in provider_actions)
-            can_resume = provider_can_resume or bool(resume and not bool(getattr(window, "running", False)))
+            can_resume = provider_can_resume or bool(resume and recovery_storage_ready and not media_worker_slot_busy(window))
             resume_button.configure(text="从头下载" if selected_aria2_restart()
                                     else "重新开始" if resume and resume.get("recoveryLabel") == "重新开始"
                                     else "继续任务")
             resume_button.state(["!disabled"] if can_resume else ["disabled"])
         if discard_resume_button is not None:
-            discard_resume_button.state(["!disabled"] if resume and not bool(getattr(window, "running", False)) else ["disabled"])
+            discard_resume_button.state(["!disabled"] if resume and recovery_storage_ready and not media_worker_slot_busy(window) else ["disabled"])
         if details_button is not None:
             details_button.state(["!disabled"] if one and one.get("kind") == "active" else ["disabled"])
         if copy_button is not None:
@@ -1276,7 +1289,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             else:
                 message = "选择任务查看完整名称、时间和可用操作。"
             detail_var.set(message)
-            advice_var.set("")
+            from pause_resume_policy import RECOVERY_READ_WARNING
+            advice_var.set(RECOVERY_READ_WARNING if getattr(window, "_task_center_resume_read_error", False) else "")
             render_details()
             return
         detail = str(one.get("detail") or "").strip()
@@ -1310,7 +1324,11 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         failure = str(one.get("failureLabel") or "").strip()
         if one.get("kind") == "resume":
             failure = str(one.get("recoveryLabel") or failure).strip()
-        advice_var.set((f"{failure}：" if failure else "") + advice if advice else "")
+        message = (f"{failure}：" if failure else "") + advice if advice else ""
+        if one.get("kind") == "resume" and not recovery_storage_ready:
+            from pause_resume_policy import RECOVERY_READ_WARNING
+            message = (message + "\n" if message else "") + RECOVERY_READ_WARNING
+        advice_var.set(message)
         render_details()
 
     def refresh(force: bool = False) -> None:
@@ -1526,8 +1544,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         rows = selected_rows()
         pause = getattr(window, "pause_active_job", None)
         if len(rows) == 1 and rows[0].get("kind") == "active" and callable(pause):
-            if pause():
-                window.set_status("Pausing", "正在保存可恢复状态并停止到安全检查点…")
+            accepted = pause()
+            if not accepted:
+                error = getattr(window, "pause_storage_error", lambda: "")()
+                if error:
+                    messagebox.showwarning(engine_module.APP_NAME, error, parent=dialog)
+            # Pause policy is the sole publisher of the real action/terminal
+            # state. A second Pausing write here could overwrite completion.
             refresh(force=True)
 
     def resume_selected() -> None:
@@ -1549,7 +1572,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if job_id and resume(job_id):
                 refresh(force=True)
             elif job_id:
-                messagebox.showwarning(engine_module.APP_NAME, "当前无法继续这个任务。请检查网络、来源地址或其他正在运行的下载；恢复记录会保留，可稍后重试。", parent=dialog)
+                messagebox.showwarning(engine_module.APP_NAME, "当前无法继续这个任务。请检查本机存储、网络、来源地址或其他正在运行的下载；恢复记录会保留，可稍后重试。", parent=dialog)
 
     def discard_resume_selected() -> None:
         if not refresh_selection() or not is_enabled(discard_resume_button):
@@ -1573,8 +1596,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if not refresh_selection(wanted) or not is_enabled(discard_resume_button):
             return
         row = selected_resume()
-        if row and str(row.get("jobId") or "") == job_id and discard(job_id):
-            refresh(force=True)
+        if row and str(row.get("jobId") or "") == job_id:
+            if discard(job_id):
+                refresh(force=True)
+            else:
+                messagebox.showwarning(engine_module.APP_NAME,
+                                       "未能删除恢复记录；原记录仍保留，请稍后重试。",
+                                       parent=dialog)
 
     def move_queue(edge: str) -> None:
         if not refresh_selection():

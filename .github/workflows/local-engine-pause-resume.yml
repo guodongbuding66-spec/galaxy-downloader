@@ -17,6 +17,9 @@ on:
       - 'src/components/downloader/LocalEngineDownloadCard.tsx'
       - 'tests/local-engine-bridge-error.test.ts'
       - 'scripts/test-local-pause-resume.py'
+      - 'scripts/test-local-pause-persistence-failure.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/desktop_tray.py'
       - 'scripts/test-local-engine-policy.py'
       - '.github/workflows/local-engine-pause-resume.yml'
   push:
@@ -36,6 +39,9 @@ on:
       - 'src/components/downloader/LocalEngineDownloadCard.tsx'
       - 'tests/local-engine-bridge-error.test.ts'
       - 'scripts/test-local-pause-resume.py'
+      - 'scripts/test-local-pause-persistence-failure.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/desktop_tray.py'
       - 'scripts/test-local-engine-policy.py'
       - '.github/workflows/local-engine-pause-resume.yml'
 
@@ -64,10 +70,14 @@ jobs:
             local-engine/pause_resume_policy.py \
             local-engine/resume_bridge.py \
             local-engine/task_center.py \
-            scripts/test-local-pause-resume.py
+            scripts/test-local-pause-resume.py \
+            scripts/test-local-pause-persistence-failure.py
 
       - name: Run pause resume lifecycle tests
         run: python scripts/test-local-pause-resume.py
+
+      - name: Fault-injected durable pause, terminal and recovery acceptance
+        run: python scripts/test-local-pause-persistence-failure.py --out "${{ runner.temp }}/pause-persistence"
 
       - name: Run embedded packaged lifecycle self-test
         shell: python

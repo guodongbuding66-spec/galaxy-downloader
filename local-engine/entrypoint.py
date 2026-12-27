@@ -262,7 +262,39 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
     if getattr(window, "_galaxy_close_pending", False):
         return
 
+    # Determine the real owner phase before claiming close ownership or
+    # touching independent waiting/parser work. Even the pending-close flag
+    # can cause the scheduler to clear a queue during worker finalization.
+    pause_for_exit = getattr(window, "pause_for_exit", None)
+    close_state = getattr(window, "close_pause_state", None)
+    wait_for_media = media_worker_slot_busy(window) and not window.running
+    legacy_cancel = False
+    if window.running:
+        if callable(pause_for_exit):
+            state = close_state() if callable(close_state) else "active"
+            if state == "settling":
+                wait_for_media = True
+            else:
+                accepted = bool(pause_for_exit())
+                state = close_state() if callable(close_state) else ("settling" if not window.running else "active")
+                wait_for_media = accepted or state in {"settling", "idle"}
+                if not wait_for_media:
+                    error = getattr(window, "pause_storage_error", lambda: "")()
+                    from tkinter import messagebox
+                    messagebox.showwarning(engine.APP_NAME,
+                        (error or "当前下载尚未确认安全暂停，请稍后重试。") + "\n本次关闭已取消，等待队列及其他任务保持原状。",
+                        parent=window)
+                    return
+        else:
+            # Compatibility only for engines with no pause/recovery policy.
+            legacy_cancel = True
     setattr(window, "_galaxy_close_pending", True)
+    retry_resume_cleanup = getattr(window, "retry_terminal_resume_cleanup", None)
+    if callable(retry_resume_cleanup):
+        try:
+            retry_resume_cleanup()
+        except Exception:
+            pass
     parse_token = getattr(window, "_quick_parse_token", None)
     if parse_token is not None:
         parse_token.set()
@@ -282,19 +314,17 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
         return
 
     original_parser_deadline = time.monotonic() + ORIGINAL_IMAGE_PARSE_CLOSE_GRACE_SECONDS
-    pausing_for_exit = False
-    if window.running:
-        pause_for_exit = getattr(window, "pause_for_exit", None)
-        if callable(pause_for_exit):
-            pausing_for_exit = bool(pause_for_exit())
-        if not pausing_for_exit:
-            window.cancel_event.set()
+    if window.running and legacy_cancel:
+        window.cancel_event.set()
     if image_active:
         cancel_image_download_job()
     if cleanup_active:
         cancel_active_media_cleanup(window)
-    if pausing_for_exit:
-        window.set_status("Pausing", "Saving resumable download state before exit")
+    if wait_for_media:
+        # An already committed pause or genuine terminal worker owns its
+        # state until the full outer slot releases. Do not cancel again or
+        # overwrite its completed/failed/paused output receipt.
+        pass
     elif window.running or image_active or cleanup_active:
         window.set_status("Cancelling", "Waiting for local downloads to stop safely before exit")
     elif original_parser_active:
@@ -309,6 +339,14 @@ def _graceful_close_app(window: engine.EngineWindow) -> None:
                 or (_original_image_parser_active(window) and time.monotonic() < original_parser_deadline)):
             window.after(100, finish_when_idle)
             return
+        # A media finalizer may only have encountered its terminal
+        # cleanup fault after close admission. Retry exact known cleanup
+        # once the complete slot is idle, without removing unknown versions.
+        if callable(retry_resume_cleanup):
+            try:
+                retry_resume_cleanup()
+            except Exception:
+                pass
         # A noncooperative system DNS call may outlive the bounded grace.
         # Its token is already cancelled and Tk will never admit its result.
         _original_close_app(window)
