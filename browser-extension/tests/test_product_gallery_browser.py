@@ -373,7 +373,8 @@ def main(self_test=False):
                     expect(options.locator("#status")).to_have_text("设置已保存。")
                     page,cdp,errors=open_candidate_browser(context,options,"ignored")
                     click_node(page,cdp,shadow_node(cdp,CANDIDATE_HOST,".toolbar button:last-child"))
-                    text=status(page,cdp,"提交失败 10")
+                    text=status(page,cdp,"停止提交")
+                    assert "提交失败 1" in text and "未提交 9 项" in text, text
                     assert not mode_records(options,"ignored") and not fixture.full_requests("ignored") and not errors
                     page.screenshot(path=str(ARTIFACTS/"ignored.png"));page.close()
                     log("ignored-domain permission policy survives explicit click",status=text)

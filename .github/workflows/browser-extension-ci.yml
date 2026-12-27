@@ -118,10 +118,10 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.12'
-      - name: Install real Chromium and isolated TLS fixture tools
+      - name: Install real Chromium and isolated TLS/media fixture tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y openssl libnss3-tools
+          sudo apt-get install -y openssl libnss3-tools ffmpeg
           python -m pip install playwright==1.51.0
           python -m playwright install --with-deps chromium
       - name: Verify unpacked MV3 product capture, exact bytes and access-policy stops
@@ -130,6 +130,19 @@ jobs:
         run: python browser-extension/tests/test_candidate_submission_browser.py
       - name: Verify hover and observed-source admission in Chromium
         run: python browser-extension/tests/test_observed_submission_browser.py
+      - name: Verify accepted-save lifecycle and structured gallery retry in Chromium adapter
+        # Actual browser UI plus controlled extension/engine API receipts.
+        # This is additional to (not a replacement for) real MV3/WASM gates.
+        env:
+          NO_PROXY: 127.0.0.1,localhost,fixture.douyin.com
+          no_proxy: 127.0.0.1,localhost,fixture.douyin.com
+        run: |
+          command -v ffmpeg openssl certutil
+          chromium_path="$(python -c 'from playwright.sync_api import sync_playwright; p = sync_playwright().start(); print(p.chromium.executable_path); p.stop()')"
+          test -x "$chromium_path"
+          python -B browser-extension/tests/test_download_lifecycle_adapter_browser.py \
+            --source . --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse 'HEAD^{tree}')" \
+            --chromium "$chromium_path" --out artifacts/extension-product/download-lifecycle-adapter
       - name: Upload real product-capture smoke evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

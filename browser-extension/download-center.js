@@ -32,10 +32,24 @@ async function refresh() {
   if(!list.children.length){const row=document.createElement("li");row.textContent="暂无下载任务";list.append(row);}
   if (version === refreshVersion) $("download-list").replaceChildren(list);
 }
+// Submission, history storage and presentation are separate outcomes.
+// A browser-accepted ID is never converted back into a submission failure
+// just because a subsequent history read/write or download query fails.
+async function refreshAccepted(statusId,message) {
+  say(statusId,message);
+  try { await refresh(); }
+  catch { say(statusId,message+" 下载中心暂未刷新，请查看浏览器下载列表确认实际状态。"); }
+}
 $("direct-form").addEventListener("submit",async e=>{
   e.preventDefault();const btn=e.submitter;btn.disabled=true;
-  try{const url=httpUrl($("direct-url").value);const id=await api.downloads.download({url:url.href,filename:directFilename(url.href),saveAs:true,conflictAction:"uniquify"});const saved=await remember(id);say("download-status",saved?"已提交给浏览器，实际完成状态见下方。":"已开始下载，但历史记录未保存。请查看浏览器下载列表。");await refresh();}
-  catch(error){say("download-status",String(error.message||error));}finally{btn.disabled=false;}
+  try {
+    const url=httpUrl($("direct-url").value);
+    const id=await api.downloads.download({url:url.href,filename:directFilename(url.href),saveAs:true,conflictAction:"uniquify"});
+    say("download-status","已提交给浏览器，正在记录历史。");
+    const saved=await remember(id);
+    await refreshAccepted("download-status",saved?"已提交给浏览器，实际完成状态以浏览器下载记录为准。":"已提交给浏览器，但历史记录未保存。请查看浏览器下载列表。");
+  } catch(error) { say("download-status",String(error.message||error)); }
+  finally { btn.disabled=false; }
 });
 $("history-refresh").addEventListener("click",()=>refresh().catch(e=>say("download-status",String(e.message||e))));
 const onDownloadChange=()=>refresh().catch(()=>{});
@@ -57,7 +71,10 @@ async function detect() {
     ready=true;say("engine-state","已打包 · 按需启动");$("media-run").disabled=false;
   }catch{say("engine-state","未打包");say("media-status","当前为轻量版。请使用 build-enhanced.mjs 构建内置 FFmpeg 版本，或使用桌面引擎。");}
 }
-$("media-cancel").addEventListener("click",()=>{controller?.abort();ffmpeg?.terminate();ffmpeg=null;say("media-status","正在取消…");});
+$("media-cancel").addEventListener("click",()=>{
+  if($("media-cancel").disabled||!controller)return;
+  controller.abort();ffmpeg?.terminate();ffmpeg=null;say("media-status","正在取消…");
+});
 $("media-form").addEventListener("submit",async e=>{
   e.preventDefault();if(busy||!ready)return;busy=true;
   $("media-run").disabled=true;$("media-cancel").disabled=false;$("media-progress").hidden=false;$("media-progress").removeAttribute("value");
@@ -86,15 +103,30 @@ $("media-form").addEventListener("submit",async e=>{
     if(code!==0)throw Error("FFmpeg 处理失败（退出码 "+code+"）");
     const result=await engine.readFile(output);check();if(!(result instanceof Uint8Array)||!result.length)throw Error("输出为空");
     const blobUrl=URL.createObjectURL(new Blob([result],{type:format==="png"?"image/png":(format==="mp4"||stream)?"video/mp4":format==="mp3"?"audio/mpeg":"audio/wav"}));
-    try{
-      const id=await api.downloads.download({url:blobUrl,filename:output,saveAs:true,conflictAction:"uniquify"});
-      // Browser has accepted the blob; retain until transfer finishes or page closes.
-      const release=delta=>{if(delta.id===id&&["complete","interrupted"].includes(delta.state?.current)){URL.revokeObjectURL(blobUrl);api.downloads.onChanged.removeListener(release);}};
+    // Once handed to saveAs the browser owns the pending save. Processing
+    // cancellation cannot undo a save dialog or a download ID not yet known.
+    $("media-cancel").disabled=true;
+    say("media-status","媒体处理完成，等待浏览器确认保存。请在浏览器保存对话框或下载列表中取消。");
+    let id;
+    try { id=await api.downloads.download({url:blobUrl,filename:output,saveAs:true,conflictAction:"uniquify"}); }
+    catch(error) { URL.revokeObjectURL(blobUrl);throw error; }
+    // The browser has accepted the blob. Retain it until a terminal receipt
+    // (or page closure), even if its immediate status query/history fails.
+    let released=false, observationUnavailable=false;
+    const release=delta=>{
+      if(released||delta.id!==id||!["complete","interrupted"].includes(delta.state?.current))return;
+      released=true;URL.revokeObjectURL(blobUrl);api.downloads.onChanged.removeListener(release);
+    };
+    say("media-status","处理完成，已提交保存任务，正在记录历史。");
+    try {
       api.downloads.onChanged.addListener(release);
       const [item]=await api.downloads.search({id});
       if(item&&["complete","interrupted"].includes(item.state))release({id,state:{current:item.state}});
-      const saved=await remember(id);$("media-progress").value=1;say("media-status",saved?"处理完成，已提交保存任务。":"已提交保存任务，但历史记录未保存。请查看浏览器下载列表。");await refresh();
-    }catch(error){URL.revokeObjectURL(blobUrl);throw error;}
+    } catch { observationUnavailable=true; }
+    const saved=await remember(id);
+    $("media-progress").value=1;
+    const message=saved?"处理完成，已提交保存任务。":"已提交保存任务，但历史记录未保存。请查看浏览器下载列表。";
+    await refreshAccepted("media-status",message+(observationUnavailable?" 暂无法直接确认浏览器下载状态。":""));
   }catch(error){say("media-status",current.signal.aborted?"任务已取消。":String(error.message||error));}
   finally{if(engine&&ffmpeg===engine){engine.terminate();ffmpeg=null;}controller=null;busy=false;$("media-run").disabled=!ready;$("media-cancel").disabled=true;$("media-progress").hidden=true;}
 });

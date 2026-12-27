@@ -35,6 +35,9 @@
   const selectedIds = new Set();
   let submitting = false;
   let refreshVersion = 0;
+  // Volatile receipt state only for this exact current identified gallery.
+  // It is not download completion or permission to reuse sources elsewhere.
+  let postSubmission = null;
 
   function matchesFilter(candidate) {
     if (activeFilter === "all") return true;
@@ -317,25 +320,93 @@
   }
   async function downloadPostImages() {
     if (submitting) return;
-    const product=Boolean(globalThis.GalaxyPostAssets?.productId(location.href));
-    const post=globalThis.GalaxyPostAssets?.fromPage(document,location.href);
-    if(!post?.images?.length){setStatus(product?"未能确认当前可见的公开商品图集。请确认商品页正常显示后重试；未下载任何图片。":"未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
-    const page=location.href;submitting=true;updateSelectionUi();
-    let accepted=0,failed=0,changed=false,unavailable=false;
-    const limit=Math.min(20,post.images.length);
-    try{
-      for(const [index,url] of post.images.entries()){
-        if(location.href!==page){changed=true;break;}
-        if(index>=limit)break;
-        if(product&&!globalThis.GalaxyPostAssets?.confirmProductImage(document,location.href,post.pageProductId,url)){
-          unavailable=true;break;
+    const page = location.href;
+    const product = Boolean(globalThis.GalaxyPostAssets?.productId(page));
+    const post = globalThis.GalaxyPostAssets?.galleryFromPage(document, page);
+    if (!post?.images?.length) {
+      setStatus(product ? "未能确认当前可见的公开商品图集。请确认商品页正常显示后重试；未下载任何图片。" : "未能确认当前正常显示的作品图集。请确认页面正常显示后重试；本次未提交新图片。", "warn");
+      return;
+    }
+    const images = [...new Set(post.images)];
+    const platform = post.platform || "";
+    const productId = product ? post.pageProductId : "";
+    if (!postSubmission || postSubmission.page !== page || postSubmission.platform !== platform || postSubmission.productId !== productId) {
+      postSubmission = { page, platform, productId, accepted: new Set(), failed: new Set(), unconfirmed: new Set() };
+    }
+    const receipt = postSubmission;
+    const pending = () => {
+      const remaining = images.filter(url => !receipt.accepted.has(url) && !receipt.unconfirmed.has(url));
+      // A batch of definitive failures must not starve never-attempted
+      // sources after item 20. A later explicit click prioritizes untried
+      // current sources, then known failures, still with the same cap.
+      return [...remaining.filter(url => !receipt.failed.has(url)), ...remaining.filter(url => receipt.failed.has(url))];
+    };
+    const acceptedCount = () => images.filter(url => receipt.accepted.has(url)).length;
+    const unknownCount = () => images.filter(url => receipt.unconfirmed.has(url)).length;
+    const prefix = product ? "公开商品图集" : "作品原图候选";
+    const currentPending = pending();
+    if (!currentPending.length) {
+      const unknown = unknownCount();
+      setStatus(prefix+ "：当前图集已确认提交 "+acceptedCount()+" 项"+(unknown ? "，另有 "+unknown+" 项回执未确认，不重复提交；请在浏览器下载列表核实。" : "；请在下载中心确认完成状态。")+
+        " 如需手动重新下载，可在图片分类选择。水印状态未验证。", unknown ? "warn" : "success");
+      return;
+    }
+    submitting = true;
+    updateSelectionUi();
+    let accepted = 0, failed = 0, unconfirmed = 0, changed = false, unavailable = false, rejected = false;
+    try {
+      for (const url of currentPending.slice(0,20)) {
+        if (location.href !== page || postSubmission !== receipt) {changed=true;break;}
+        // Preserve the current product proof for every explicit retry and
+        // never substitute a different URL or bypass an access challenge.
+        if (product) {
+          if (!globalThis.GalaxyPostAssets?.confirmProductImage(document,location.href,post.pageProductId,url)) {
+            unavailable=true;break;
+          }
+        } else {
+          // The same address can display changed hydration data. Re-read
+          // the current identified work using the existing parser; never
+          // submit a remaining URL solely from the earlier snapshot.
+          const current = globalThis.GalaxyPostAssets?.galleryFromPage(document,location.href);
+          if (!current?.images?.includes(url) || (current.platform || "") !== platform) {
+            unavailable=true;break;
+          }
         }
-        try{const response=await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,...(product?{pageProductId:post.pageProductId}:{}),candidate:{url,mediaKind:"image",source:"meta-media",label:product?`Product ${post.pageProductId} · ${index+1}`:"Post original candidate"},saveAs:false});if(response?.ok)accepted++;else failed++;}catch{failed++;}
+        const index = images.indexOf(url);
+        try {
+          const response = await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,...(product?{pageProductId:post.pageProductId}:{}),candidate:{url,mediaKind:"image",source:"meta-media",label:product?"Product "+post.pageProductId+" · "+(index+1):"Post original candidate"},saveAs:false});
+          if (response?.ok === true && Number.isSafeInteger(response.downloadId) && response.downloadId >= 0) {receipt.failed.delete(url);receipt.accepted.add(url);accepted++;}
+          else if (response?.ok === false) {
+            receipt.failed.add(url);failed++;
+            // These exact background refusals cover stale page/source,
+            // saved exclusion policy, product proof and submission busy.
+            // Stop this round; permissions and source checks are unchanged.
+            if ([
+              "候选来源已失效，请刷新当前页面的候选后重试。",
+              "This observed element is not an allowed direct-download source.",
+              "The current product page could not be verified.",
+              "正在提交下载任务，请等待本次回执。",
+            ].includes(response.error)) {rejected=true;break;}
+          } else {receipt.failed.delete(url);receipt.unconfirmed.add(url);unconfirmed++;}
+        } catch {
+          // A disconnected message port could have lost an accepted receipt.
+          // Don't automatically repeat an uncertain browser submission.
+          receipt.failed.delete(url);receipt.unconfirmed.add(url);unconfirmed++;
+        }
       }
-      changed ||= location.href!==page;
-      const omitted=post.images.length-accepted-failed;
-      setStatus((product?"公开商品图集":"作品原图候选")+"：已提交 "+accepted+"，提交失败 "+failed+(omitted>0?"，未提交 "+omitted+" 项":"")+(changed?"；页面已切换，停止提交。":unavailable?"；当前公开商品或访问状态无法确认，停止提交。":"；请在下载中心确认完成状态。")+" 水印状态未验证。",failed||omitted||changed||unavailable?"warn":"success");
-    }finally{submitting=false;updateSelectionUi();}
+      changed ||= location.href !== page || postSubmission !== receipt;
+      const omitted = currentPending.length-accepted-failed-unconfirmed;
+      const remaining = pending().length;
+      const unknown = unknownCount();
+      setStatus(prefix+"：已提交 "+accepted+"，提交失败 "+failed+
+        (unconfirmed ? "，回执未确认 "+unconfirmed : "")+
+        (omitted>0 ? "，未提交 "+omitted+" 项" : "")+
+        "；当前图集累计已确认提交 "+acceptedCount()+" 项"+
+        (remaining ? "，仍待提交 "+remaining+" 项（确认当前页面正常后点击继续）" : "")+
+        (unknown ? "；"+unknown+" 项回执未确认，请查看浏览器下载列表，避免重复提交" : "")+
+        (changed?"；页面已切换，停止提交。":unavailable?(product?"；当前公开商品或访问状态无法确认，停止提交。":"；当前作品图集或访问状态无法确认，停止提交。"):rejected?"；当前来源、访问规则或提交状态拒绝，停止提交。":"；请在下载中心确认完成状态。")+
+        " 水印状态未验证。",failed||omitted||unconfirmed||unknown||changed||unavailable||rejected?"warn":"success");
+    } finally {submitting=false;updateSelectionUi();}
   }
   function renderCaption() {
     captionPanel.replaceChildren();
@@ -465,6 +536,7 @@
     }
     if (message?.type === "galaxy:page-reset") {
       selectedIds.clear();
+      postSubmission = null;
       if(postImagesButton)updatePostButton();
       if(captionPanel){captionPanel.hidden=true;captionPanel.replaceChildren();}
       candidates = [];

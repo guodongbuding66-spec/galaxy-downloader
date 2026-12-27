@@ -1148,6 +1148,60 @@ def _reset_media_preferences(window, engine_module) -> None:
     window._preset_status_var.set("已恢复并保存标准默认设置。")
 
 
+_DIAGNOSTICS_COPY_FEEDBACK_MS = 1800
+
+
+def _show_diagnostics_copy_feedback(window) -> None:
+    """A local action receipt must not replace the current transfer status."""
+    button = getattr(window, "_copy_diag_button", None)
+    if button is None or not button.winfo_exists():
+        return
+    previous = getattr(button, "_galaxy_diagnostics_copy_feedback", None)
+    original = str(button.cget("text"))
+    if previous is not None:
+        if original == previous[2]:
+            original = previous[1]
+        try:
+            button.after_cancel(previous[3])
+        except tk.TclError:
+            pass
+
+    # The two existing navigation captions get same-length feedback. Keep
+    # the native command, icon, focus, style and measured target unchanged.
+    notice = "复制成功" if len(original) <= 4 else "诊断复制成功"
+    token = object()
+    button.configure(text=notice)
+
+    def restore():
+        current = getattr(button, "_galaxy_diagnostics_copy_feedback", None)
+        if current is None or current[0] is not token:
+            return
+        button._galaxy_diagnostics_copy_feedback = None
+        try:
+            if button.winfo_exists() and str(button.cget("text")) == notice:
+                button.configure(text=original)
+        except tk.TclError:
+            pass
+
+    timer = button.after(_DIAGNOSTICS_COPY_FEEDBACK_MS, restore)
+    button._galaxy_diagnostics_copy_feedback = (token, original, notice, timer)
+    if not getattr(button, "_galaxy_diagnostics_copy_cleanup_bound", False):
+        button._galaxy_diagnostics_copy_cleanup_bound = True
+
+        def dispose(event):
+            if event.widget is not button:
+                return
+            pending = getattr(button, "_galaxy_diagnostics_copy_feedback", None)
+            button._galaxy_diagnostics_copy_feedback = None
+            if pending is not None:
+                try:
+                    button.after_cancel(pending[3])
+                except tk.TclError:
+                    pass
+
+        button.bind("<Destroy>", dispose, add="+")
+
+
 def _copy_diagnostics(window, engine_module) -> None:
     try:
         queue_length = len(getattr(window, "pending_jobs", []))
@@ -1166,7 +1220,7 @@ def _copy_diagnostics(window, engine_module) -> None:
         window.clipboard_clear()
         window.clipboard_append(text)
         window.update_idletasks()
-        window.set_status(window.status_var.get(), "诊断信息已复制到剪贴板。")
+        _show_diagnostics_copy_feedback(window)
     except tk.TclError:
         pass
 

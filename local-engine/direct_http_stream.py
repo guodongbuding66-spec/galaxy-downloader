@@ -8,6 +8,7 @@ private staging directory; this transport writes one exclusive file there.
 from __future__ import annotations
 
 from http.client import HTTPException, IncompleteRead
+import os
 import re
 import shutil
 import socket
@@ -271,7 +272,8 @@ class SingleHttpResponseTransfer:
                     if shutil.disk_usage(self.stage).free < 2*_CHUNK:
                         raise Aria2TransferError("磁盘空间不足，保留本次暂存。")
                     next_space_check=received+8*1024*1024
-                handle.write(chunk)
+                if handle.write(chunk) != len(chunk):
+                    raise Aria2TransferError("单流下载未完整写入本地文件；保留本次暂存，未发布文件。")
                 now=time.monotonic()
                 if now>=next_update:
                     rate=received/max(.001,now-started)
@@ -284,6 +286,11 @@ class SingleHttpResponseTransfer:
             if total is not None and received != total:
                 return 2, "单流响应中断，未达到声明文件长度，已保留暂存。"
             handle.flush()
+            # Received network bytes are not proof that the local file
+            # has all of them. Match the actual flushed length even for a
+            # complete chunked response without a declared total.
+            if os.fstat(handle.fileno()).st_size != received:
+                raise Aria2TransferError("本地实际文件长度与完整接收字节不一致；保留暂存，未发布文件。")
         return 0, ""
 
     def run(self) -> tuple[int, str]:

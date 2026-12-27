@@ -210,5 +210,14 @@
     }
     return extract(page,payloads);
   }
-  globalThis.GalaxyPostAssets=Object.freeze({extract,fromPage,productId,confirmProductImage});
+  function galleryFromPage(doc,page){
+    // A current, identified structured record is not sufficient when the
+    // visitor can no longer see a normal public page. Preserve the existing
+    // caption parser and product-specific proof, and apply the same visible
+    // access guard only to automatic structured-gallery submissions.
+    if(productId(page))return productFromPage(doc,page);
+    if(visibleAccessBlocked(doc))return null;
+    return fromPage(doc,page);
+  }
+  globalThis.GalaxyPostAssets=Object.freeze({extract,fromPage,productId,confirmProductImage,galleryFromPage});
 })();

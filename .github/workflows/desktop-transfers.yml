@@ -31,6 +31,7 @@ on:
       - 'scripts/test-native-recovery-dns.py'
       - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
+      - 'scripts/test-local-direct-http-pause-write-integrity.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
       - 'scripts/test-native-verified-http-ranges.py'
@@ -80,6 +81,7 @@ on:
       - 'scripts/test-native-recovery-dns.py'
       - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
+      - 'scripts/test-local-direct-http-pause-write-integrity.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
       - 'scripts/test-native-verified-http-ranges.py'
@@ -139,6 +141,18 @@ jobs:
         run: python scripts/test-local-direct-http-stream.py
       - name: Strong HTTP version, byte span and coverage gates
         run: python scripts/test-local-verified-http-ranges.py
+      - name: Actual loopback pause-origin changes and direct write integrity
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: >-
+          python scripts/test-local-direct-http-pause-write-integrity.py
+          --source .
+          --expect-commit "${{ github.sha }}"
+          --out "${{ runner.temp }}/galaxy-native-screens/pause-write-integrity"
       - name: Actual OS no-replace publication and session output guards
         run: python scripts/test-local-aria2-output.py
       - run: python scripts/test-local-desktop-transfers.py
@@ -194,5 +208,13 @@ jobs:
         with:
           name: galaxy-native-transfer-screens
           path: ${{ runner.temp }}/galaxy-native-screens/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload Windows direct HTTP loopback evidence
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-native-direct-http-integrity-Windows
+          path: ${{ runner.temp }}/galaxy-native-screens/pause-write-integrity/report.json
           if-no-files-found: warn
           retention-days: 7
