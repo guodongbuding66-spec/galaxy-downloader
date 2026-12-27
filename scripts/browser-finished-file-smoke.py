@@ -83,6 +83,26 @@ def require_failure_feedback(feedback):
     assert len(feedback['retryHits'])==5 and all(v is True for v in feedback['retryHits']), feedback
 
 
+def require_initial_engine_probes(fault, requests):
+    # Only actual pinned public core assets are expected after intentionally
+    # denying every local engine asset. This fixture aborts these requests,
+    # as its ordinary success gate does. They are not retry media requests.
+    hosts=('cdn.jsdelivr.net','cdn.jsdmirror.com')
+    single=tuple(f'https://{host}/npm/@ffmpeg/core@0.12.9/dist/esm/' for host in hosts)
+    multi=tuple(f'https://{host}/npm/@ffmpeg/core-mt@0.12.9/dist/esm/' for host in hosts)
+    allowed={base+name for base in single+multi for name in ('ffmpeg-core.js','ffmpeg-core.wasm')}
+    allowed.update(base+'ffmpeg-core.worker.js' for base in multi)
+    assert len(requests)==len(set(requests)) and set(requests)<=allowed, requests
+    if fault=='engine-error':
+        # A cancelled parallel sibling need not have reached interception,
+        # but both configured single-thread candidates must have been tried.
+        assert all(any(url.startswith(base) for url in requests) for base in single), requests
+        mt=tuple(any(url.startswith(base) for url in requests) for base in multi)
+        assert mt[0]==mt[1], requests
+    else:
+        assert fault=='media-error' and not requests, requests
+
+
 async def measure_failure_feedback(page, start, inline, expected, diagnostics):
     await inline.scroll_into_view_if_needed()
     await start.scroll_into_view_if_needed()
@@ -247,6 +267,7 @@ async def smoke(args):
                                     await page.wait_for_timeout(150)
                                 feedback=await measure_failure_feedback(page,start,inline,expected,diagnostics+('Controlled media failure','EngineStartupError','Final media export failed:'))
                                 require_failure_feedback(feedback)
+                                if width=='320':assert feedback['retryHeight']>=44,feedback
                                 feedbacks[width]=feedback
                                 assert not downloads and not errors
                                 assert (await inline.inner_text()).strip()==expected
@@ -254,13 +275,17 @@ async def smoke(args):
                                     name=f'mux-{case}-{locale}-{width}.png'
                                     await page.screenshot(path=evidence_dir/name,animations='disabled')
                                     feedbacks[width]['screenshot']=name
+                            external_before=list(external_core)
+                            require_initial_engine_probes(fault,external_before)
                             row={'case':fault,'locale':locale,'message':expected,'retryEnabled':True,'downloads':len(downloads),
-                                 'faultDiagnosticCount':len(diagnostic_errors),'feedback':feedbacks}
+                                 'faultDiagnosticCount':len(diagnostic_errors),'feedback':feedbacks,
+                                 'initialBlockedCoreAssets':external_before}
                             # Independently prove that actually using the retry
                             # after restoring the controlled failure works, for
                             # each fault type (English keyboard activation).
                             if locale=='en':
                                 await page.set_viewport_size(original_viewport)
+                                core_offset,media_offset,worker_offset=len(cores),len(media),len(workers)
                                 fault=None
                                 async with page.expect_download(timeout=100000) as saved:
                                     await start.focus()
@@ -277,12 +302,25 @@ async def smoke(args):
                                 cmd('ffmpeg','-nostdin','-v','error','-xerror','-i',str(output),'-f','null','-')
                                 await page.get_by_text('100%',exact=True).wait_for(timeout=4000)
                                 await start.wait_for(state='visible',timeout=4000)
-                                assert len(downloads)==1 and not errors and not external_core and len(diagnostic_errors)==1
+                                # Both attempts have distinct network scopes:
+                                # an intentionally failed engine may have tried
+                                # public fallback assets before this retry, but
+                                # the restored local engine must not add any.
+                                recovery={'downloads':len(downloads),'pageErrors':list(errors),'diagnosticCount':len(diagnostic_errors),
+                                          'externalCoreBefore':external_before,'externalCoreAfter':list(external_core),
+                                          'localCoreRequests':cores[core_offset:],'mediaRequests':media[media_offset:],
+                                          'newWorkers':workers[worker_offset:]}
+                                assert len(downloads)==1 and not errors and len(diagnostic_errors)==1,recovery
+                                assert external_core==external_before,recovery
+                                assert {'/ffmpeg-core/ffmpeg-core.js','/ffmpeg-core/ffmpeg-core.wasm.part-0','/ffmpeg-core/ffmpeg-core.wasm.part-1'}<=set(cores[core_offset:]),recovery
+                                assert {kind for kind,method in media[media_offset:] if method=='GET'}=={'audio','video'},recovery
+                                assert any('mux-worker' in urlsplit(url).path and urlsplit(url).netloc==site.netloc for url in workers[worker_offset:]),recovery
                                 assert not await page.locator('[data-browser-export-error]').count()
                                 assert await start.get_attribute('aria-describedby') is None
                                 assert await start.is_enabled() and not await stop.is_visible()
                                 row['successfulRetry']={'bytes':output.stat().st_size,'sha256':hashlib.sha256(output.read_bytes()).hexdigest(),
-                                                        'fullDecode':True,'tracks':['h264 96x96','aac mono 16000Hz'],'downloads':len(downloads)}
+                                                        'fullDecode':True,'tracks':['h264 96x96','aac mono 16000Hz'],'downloads':len(downloads),
+                                                        'recoveryNetwork':recovery}
                                 if evidence_dir:
                                     retry_name=f'mux-{case}-{locale}-recovered'
                                     await page.screenshot(path=evidence_dir/(retry_name+'.png'),animations='disabled')
