@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import tkinter.font as tkfont
+import unicodedata
 from tkinter import messagebox, ttk
 from typing import Any
 
@@ -62,6 +63,52 @@ def _format_time(value: object) -> str:
     return text.replace("T", " ").replace("Z", " UTC")[:22] if text else "—"
 
 
+def _display_title(value: str, width: int, measure) -> str:
+    """Fit a one-line title without sacrificing its distinguishing suffix.
+
+    This is only a Treeview display projection. The complete source string
+    remains in the item's original metadata and its hidden raw-title cell.
+    """
+    text = str(value).replace("\r", " ").replace("\n", " ")
+    if measure(text) <= width:
+        return text
+    mark = "…"
+    budget = width - measure(mark)
+    if budget <= 0:
+        return mark if width >= measure(mark) else ""
+    # Preserve combining marks and joined emoji with their preceding base
+    # when distributing prefix/suffix space. Full original text is retained.
+    clusters: list[str] = []
+    for char in text:
+        if clusters and (unicodedata.category(char).startswith("M") or char == "\u200d"
+                         or clusters[-1].endswith("\u200d") or "\U0001f3fb" <= char <= "\U0001f3ff"):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+
+    def fit(sequence, allowance, *, suffix=False):
+        low, high = 0, len(sequence)
+        while low < high:
+            middle = (low + high + 1) // 2
+            part = sequence[-middle:] if suffix else sequence[:middle]
+            if measure("".join(part)) <= allowance:
+                low = middle
+            else:
+                high = middle - 1
+        return low
+
+    trailing = fit(clusters, budget // 2, suffix=True)
+    end = "".join(clusters[-trailing:]) if trailing else ""
+    remaining = clusters[:-trailing] if trailing else clusters
+    leading = fit(remaining, budget - measure(end))
+    result = "".join(remaining[:leading]) + mark + end
+    # Kerning and complex-script measurement need not be strictly additive.
+    while leading and measure(result) > width:
+        leading -= 1
+        result = "".join(remaining[:leading]) + mark + end
+    return result
+
+
 def _selected_item(tree: ttk.Treeview, items: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     selection = tree.selection()
     return items.get(selection[0]) if selection else None
@@ -74,6 +121,10 @@ def _show_media_library(window, engine_module) -> None:
         existing.lift()
         return
 
+    try:
+        previous_owner_focus = window.focus_get()
+    except (KeyError, tk.TclError):
+        previous_owner_focus = None
     dialog = tk.Toplevel(window)
     window._media_library_window = dialog
     dialog.title("媒体库 · Galaxy Local Engine")
@@ -185,7 +236,9 @@ def _show_media_library(window, engine_module) -> None:
     style.map("Galaxy.Library.Treeview", background=[("selected", ui.COLOR["selection_fill"])],
               foreground=[("selected", ui.COLOR["selection_text"])])
 
-    columns = ("time", "type", "source", "quality", "duration", "size", "state", "title")
+    # Keep the complete title as a hidden final value. Only the visible
+    # title column uses a font-measured display projection.
+    columns = ("time", "type", "source", "quality", "duration", "size", "state", "title", "raw_title")
     tree = ttk.Treeview(card, columns=columns, show="headings", style="Galaxy.Library.Treeview", selectmode="browse")
     # Keep the stored row schema intact. Give the actual identity and file
     # availability visual precedence over secondary technical metadata.
@@ -227,6 +280,32 @@ def _show_media_library(window, engine_module) -> None:
     vertical.grid(row=0, column=1, sticky="ns")
     horizontal.grid(row=1, column=0, sticky="ew")
     last_tree_width = None
+    last_projection_width = None
+    projection_pending = None
+
+    def projected_title(raw: str) -> str:
+        width = max(1, int(tree.column("title", "width")) - 16)
+        return _display_title(raw, width, cell_metrics.measure)
+
+    def update_title_projections():
+        nonlocal last_projection_width, projection_pending
+        projection_pending = None
+        if not tree.winfo_exists():
+            return
+        width = int(tree.column("title", "width"))
+        if width == last_projection_width:
+            return
+        last_projection_width = width
+        for iid in tree.get_children():
+            raw = tree.set(iid, "raw_title")
+            projected = projected_title(raw)
+            if tree.set(iid, "title") != projected:
+                tree.set(iid, "title", projected)
+
+    def schedule_title_projections(_event=None):
+        nonlocal projection_pending
+        if projection_pending is None:
+            projection_pending = dialog.after_idle(update_title_projections)
 
     def fit_tree(event):
         nonlocal last_tree_width
@@ -234,7 +313,7 @@ def _show_media_library(window, engine_module) -> None:
             return
         last_tree_width = event.width
         available = max(0, event.width - 4)
-        other_width = sum(int(tree.column(key, "width")) for key in columns if key != "title")
+        other_width = sum(int(tree.column(key, "width")) for key in tree.cget("displaycolumns") if key != "title")
         minimum = int(tree.column("title", "minwidth"))
         state_type_width = sum(int(tree.column(key, "width")) for key in ("state", "type"))
         ratio = max(1.0, float(dialog.tk.call("tk", "scaling"))/(96.0/72.0))
@@ -247,7 +326,11 @@ def _show_media_library(window, engine_module) -> None:
         # than a sliver of the following metadata column.
         preferred = remaining if remaining >= round(250*ratio) else identity_budget
         tree.column("title", width=max(minimum, preferred))
+        schedule_title_projections()
     tree.bind("<Configure>", fit_tree, add="+")
+    # Tk heading separator dragging changes column width (not the Treeview
+    # widget width). Recalculate the projection after the native drag.
+    tree.bind("<ButtonRelease-1>", schedule_title_projections, add="+")
 
     empty_label = ui._label(card, "", size="body_sm", color=ui.MUTED, bg=ui.PANEL,
                             anchor="center", justify="center", wraplength=620)
@@ -284,7 +367,10 @@ def _show_media_library(window, engine_module) -> None:
     ui._label(details, "逗号分隔 · 最多 20 个", size="caption", color=ui.SUBTLE, bg=ui.BG).grid(
         row=0, column=2, padx=(0, LAYOUT["inline"]))
 
-    compact_layout = None
+    compact_layout = False
+    library_has_rows = False
+    empty_reason = "empty"
+
     def fit_vertical(event):
         nonlocal compact_layout
         if event.widget is not dialog:
@@ -293,7 +379,7 @@ def _show_media_library(window, engine_module) -> None:
         if compact != compact_layout:
             compact_layout = compact
             title.configure(font=font("title_sm" if compact else "title", bold=True))
-    dialog.bind("<Configure>", fit_vertical, add="+")
+            apply_adaptive_layout()
 
     item_by_iid: dict[str, dict[str, Any]] = {}
     open_button: ui.ActionButton | None = None
@@ -330,6 +416,7 @@ def _show_media_library(window, engine_module) -> None:
         tags_entry.configure(state="normal" if item else "disabled", takefocus=bool(item))
 
     def refresh(*_args, sync: bool = False) -> None:
+        nonlocal library_has_rows, empty_reason
         current = selected()
         selected_id = str(current.get("id") or "") if current else ""
         if sync:
@@ -362,6 +449,7 @@ def _show_media_library(window, engine_module) -> None:
         for index, item in enumerate(items):
             iid = str(index)
             item_by_iid[iid] = item
+            raw_title = str(item.get("title") or item.get("fileName") or "—")
             tree.insert("", "end", iid=iid, values=(
                 _format_time(item.get("finishedAt")),
                 MEDIA_LABELS.get(str(item.get("mediaType")), str(item.get("mediaType") or "—")),
@@ -370,11 +458,16 @@ def _show_media_library(window, engine_module) -> None:
                 _format_duration(item.get("durationSeconds")),
                 _format_bytes(item.get("sizeBytes")),
                 "可用" if item.get("available") else "缺失",
-                item.get("title") or item.get("fileName") or "—",
+                projected_title(raw_title),
+                raw_title,
             ))
         count_var.set(f"{len(items)} 项")
         if summary is not None:
             summary_var.set(f"共 {summary.total} · 可用 {summary.available} · 缺失 {summary.missing} · 视频 {summary.video} · 音频 {summary.audio}")
+        library_has_rows = bool(items)
+        empty_reason = "error" if summary is None else (
+            "rows" if items else ("filter" if query or media_type or availability != "全部文件" else "empty")
+        )
         if summary is None:
             set_empty_state("媒体库暂时不可用。请重新同步。", failed=True)
         elif not items:
@@ -400,6 +493,7 @@ def _show_media_library(window, engine_module) -> None:
         if selected_rows:
             tree.see(selected_rows[0])
         selection_changed()
+        apply_adaptive_layout()
 
     def open_item(item) -> None:
         path = resolve_media_item_path(engine_module, item.get("id")) if item else None
@@ -469,6 +563,11 @@ def _show_media_library(window, engine_module) -> None:
             if getattr(current, "_galaxy_item_id", None) == item_id:
                 current.deiconify()
                 current.lift()
+                text = getattr(current, "_galaxy_title_text", None)
+                if _window_exists(text):
+                    # Reopening is an explicit activation of this modeless
+                    # child. Keep Escape and keyboard reading in the child.
+                    text.focus_set()
                 return
             current.destroy()
         detail = tk.Toplevel(dialog)
@@ -500,6 +599,7 @@ def _show_media_library(window, engine_module) -> None:
         filename = str(item.get("fileName") or "—")
         text.insert("1.0", f"{title_value}\n\n文件名：{filename}\n文件状态：{'可用' if item.get('available') else '缺失'}")
         text.configure(state="disabled")
+        detail._galaxy_title_text = text
         text.bind("<Tab>", next_control)
         text.bind("<Shift-Tab>", previous_control)
         text.bind("<ISO_Left_Tab>", previous_control)
@@ -559,13 +659,22 @@ def _show_media_library(window, engine_module) -> None:
         width = event.width if event is not None else footer.winfo_width()
         if width < 10:
             return
-        sizes = tuple((button.winfo_reqwidth(), button.winfo_reqheight()) for button in actions)
-        signature = (width, sizes)
+        visible_actions = actions[:1] if compact_layout and not library_has_rows else actions
+        sizes = tuple((button.winfo_reqwidth(), button.winfo_reqheight()) for button in visible_actions)
+        signature = (width, tuple(str(button) for button in visible_actions), sizes)
         if signature == action_signature:
             return
         action_signature = signature
+        for action in actions:
+            if action not in visible_actions:
+                action.place_forget()
         gap = LAYOUT["micro"]
         height = max(value[1] for value in sizes)
+        if len(visible_actions) == 1:
+            required = sizes[0][0]
+            sync_button.place(x=max(0, width-required), y=0, width=required, height=height)
+            footer.configure(height=height)
+            return
         right_width = sum(value[0] for value in sizes[1:]) + (len(sizes)-2) * gap
         if sizes[0][0] + gap + right_width <= width:
             sync_button.place(x=0, y=0, width=sizes[0][0], height=height)
@@ -583,12 +692,36 @@ def _show_media_library(window, engine_module) -> None:
                 x += required + gap
             footer.configure(height=y+height)
 
+    def apply_adaptive_layout():
+        # On a small, high-DPI populated window give the list its space back.
+        # The full indexing explanation remains visible in ordinary and empty
+        # views; no functional control or font size is reduced.
+        if compact_layout and library_has_rows:
+            introduction.grid_remove()
+        else:
+            introduction.grid()
+        if compact_layout and not library_has_rows:
+            try:
+                focused = dialog.focus_get()
+            except (KeyError, tk.TclError):
+                focused = None
+            if focused is not None and (focused is details or str(focused).startswith(str(details) + ".")):
+                search_entry.focus_set()
+            details.pack_forget()
+        elif details.winfo_manager() != "pack":
+            details.pack(before=card, side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
+        # No record can yet be opened: make the real recovery command
+        # primary, but don't pretend re-sync can clear an active filter.
+        sync_button.set_kind("primary" if empty_reason in {"empty", "error"} else "ghost")
+        fit_footer()
+
     def disabled_outline(event):
         if str(event.widget.cget("state")) == "disabled":
             event.widget.configure(highlightbackground=ui.COLOR["button_disabled"])
     for action in (*actions, save_tags_button):
         action.bind("<FocusOut>", disabled_outline, add="+")
     footer.bind("<Configure>", fit_footer, add="+")
+    dialog.bind("<Configure>", fit_vertical, add="+")
     fit_footer()
 
     tree.bind("<<TreeviewSelect>>", selection_changed)
@@ -599,8 +732,20 @@ def _show_media_library(window, engine_module) -> None:
     availability_var.trace_add("write", lambda *_args: refresh())
 
     def close() -> None:
+        try:
+            focused = dialog.focus_displayof()
+            owned_focus = focused is not None and focused.winfo_toplevel() is dialog
+        except (KeyError, tk.TclError):
+            owned_focus = False
+        if projection_pending is not None:
+            dialog.after_cancel(projection_pending)
         window._media_library_window = None
         dialog.destroy()
+        if owned_focus:
+            opener = getattr(window, "_media_library_button", None)
+            target = opener if _window_exists(opener) and opener.winfo_viewable() else previous_owner_focus
+            if _window_exists(target) and target.winfo_viewable():
+                target.focus_set()
 
     dialog.protocol("WM_DELETE_WINDOW", close)
     refresh(sync=True)

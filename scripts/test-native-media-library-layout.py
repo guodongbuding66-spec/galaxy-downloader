@@ -119,7 +119,12 @@ def main():
         def audit():
             result=[]
             assert len(buttons())==6,buttons()
+            compact=dialog.winfo_height()<620 and float(dialog.tk.call("tk","scaling"))>1.8
+            populated=bool(tree.get_children())
             for label,w in buttons().items():
+                if compact and not populated and label!="重新同步":
+                    assert not w.winfo_ismapped() and str(w.cget("state"))=="disabled",(label,"compact empty action")
+                    continue
                 x,y,r,b=bounds(w)
                 assert w.winfo_ismapped() and w.winfo_height()>=44 and w.winfo_width()>=w.winfo_reqwidth(),(label,bounds(w))
                 parent=w.master
@@ -136,9 +141,18 @@ def main():
                     b=second["bounds"]
                     assert max(a[0],b[0])>=min(a[2],b[2]) or max(a[1],b[1])>=min(a[3],b[3]),("overlap",first,second)
             for label in (w for w in descendants(dialog) if isinstance(w,tk.Label) and str(w.cget("text") or "").strip()):
-                assert label.winfo_ismapped() and label.winfo_width()>=label.winfo_reqwidth() and label.winfo_height()>=label.winfo_reqheight(),("label clipped",label.cget("text"))
+                text=str(label.cget("text"))
+                hidden=compact and ((populated and text.startswith("仅索引本机下载目录")) or
+                                    (not populated and (text=="标签" or text.startswith("逗号分隔"))))
+                if hidden:
+                    assert not label.winfo_ismapped(),("compact hidden guidance",text)
+                    continue
+                assert label.winfo_ismapped() and label.winfo_width()>=label.winfo_reqwidth() and label.winfo_height()>=label.winfo_reqheight(),("label clipped",text)
             # Both filters and the tag editor are physical, not just variables.
             for w in (search,type_combo,availability_combo,tags_entry):
+                if compact and not populated and w is tags_entry:
+                    assert not w.winfo_ismapped() and str(w.cget("state"))=="disabled",("compact empty tag editor",str(w))
+                    continue
                 x,y,r,b=bounds(w)
                 assert w.winfo_ismapped() and w.winfo_width()>=w.winfo_reqwidth() and app.winfo_containing((x+r)//2,(y+b)//2) is w,(str(w),bounds(w))
             return result
@@ -233,7 +247,13 @@ def main():
             shot("empty")
             initial=buttons()
             report["firstUse"]={label:{"mapped":bool(w.winfo_ismapped()),"bounds":bounds(w),"reqWidth":w.winfo_reqwidth()} for label,w in initial.items()}
-            assert len(initial)==6 and all(w.winfo_ismapped() and w.winfo_height()>=44 and w.winfo_width()>=w.winfo_reqwidth() for w in initial.values()),("empty library actions unreachable",report["firstUse"])
+            compact_empty=dialog.winfo_height()<620 and float(dialog.tk.call("tk","scaling"))>1.8
+            assert len(initial)==6
+            for label,w in initial.items():
+                if compact_empty and label!="重新同步":
+                    assert not w.winfo_ismapped() and str(w.cget("state"))=="disabled",("compact empty action",label)
+                else:
+                    assert w.winfo_ismapped() and w.winfo_height()>=44 and w.winfo_width()>=w.winfo_reqwidth(),("empty library action unreachable",label,report["firstUse"])
             tree=next(w for w in descendants(dialog) if isinstance(w,ttk.Treeview))
             entries=[w for w in descendants(dialog) if isinstance(w,tk.Entry) and not isinstance(w,ttk.Combobox)]
             assert len(entries)==2

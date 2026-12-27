@@ -378,12 +378,14 @@ def install_desktop_ui(engine_module):
         window._advanced_open = False
         toggle_row = tk.Frame(advanced, bg=PANEL)
         toggle_row.pack(fill="x")
-        window._advanced_toggle_var = tk.StringVar(value="高级下载工作台  ›")
+        from desktop_advanced_layout import CLOSED_TITLE, title_width
+        window._advanced_toggle_var = tk.StringVar(value=CLOSED_TITLE)
         toggle = tk.Button(
             toggle_row,
             textvariable=window._advanced_toggle_var,
             command=lambda: _toggle_advanced(window),
             font=("Segoe UI", 9, "bold"),
+            width=title_width(window, ("Segoe UI", 9, "bold")),
             bg=PANEL,
             fg=TEXT,
             activebackground=PANEL,
@@ -396,6 +398,7 @@ def install_desktop_ui(engine_module):
             pady=LAYOUT["micro"],
         )
         toggle.pack(side="left")
+        window._advanced_toggle_button = toggle
         window._advanced_summary_var = tk.StringVar(value="片段 · 章节 · 字幕/音轨 · SponsorBlock · aria2c")
         _label(toggle_row, variable=window._advanced_summary_var, size=8, color=SUBTLE).pack(side="right")
         window._advanced_panel = tk.Frame(
@@ -883,6 +886,8 @@ def _clear_queue_from_ui(window) -> None:
 
 
 def _build_advanced_panel(window, engine_module) -> None:
+    from desktop_advanced_layout import field_rows, flow_controls, section_columns, wrap_check, wrap_label
+
     panel = window._advanced_panel
     preferences = load_preferences(engine_module)
     sponsor_values = set(preferences.get("sponsorBlockCategories") or [])
@@ -900,12 +905,13 @@ def _build_advanced_panel(window, engine_module) -> None:
 
     presets = tk.Frame(panel, bg=PANEL_2)
     presets.pack(fill="x")
-    _label(presets, "快捷方案", size=8, weight="bold", bg=PANEL_2).pack(
-        side="left", padx=(LAYOUT["none"], LAYOUT["inline"])
-    )
+    _label(presets, "快捷方案", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
+    preset_actions = tk.Frame(presets, bg=PANEL_2)
+    preset_actions.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+    preset_buttons = []
     for key, label in (("standard", "标准"), ("course", "课程/播客"), ("clean", "去赞助"), ("fast", "高速")):
         button = ActionButton(
-            presets,
+            preset_actions,
             text=label,
             command=lambda value=key: _apply_preset(window, engine_module, value),
             kind="ghost",
@@ -913,12 +919,13 @@ def _build_advanced_panel(window, engine_module) -> None:
         )
         if key == "fast" and not aria2c_available(engine_module):
             button.state(["disabled"])
-        button.pack(side="left", padx=(LAYOUT["none"], LAYOUT["micro"]))
+        preset_buttons.append(button)
+    flow_controls(preset_actions, preset_buttons)
 
     window._preset_status_var = tk.StringVar(value="所有高级项默认关闭；快捷方案只修改下面这些默认值。")
-    _label(panel, variable=window._preset_status_var, size=7, color=SUBTLE, bg=PANEL_2).pack(
-        anchor="w", pady=(LAYOUT["inline"], LAYOUT["content"])
-    )
+    preset_status = _label(panel, variable=window._preset_status_var, size=7, color=SUBTLE, bg=PANEL_2)
+    preset_status.pack(anchor="w", pady=(LAYOUT["inline"], LAYOUT["content"]))
+    wrap_label(panel, preset_status)
 
     columns = tk.Frame(panel, bg=PANEL_2)
     columns.pack(fill="x")
@@ -933,94 +940,91 @@ def _build_advanced_panel(window, engine_module) -> None:
     _label(left, "片段与章节", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     segment = tk.Frame(left, bg=PANEL_2)
     segment.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-    _label(segment, "开始", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=0, sticky="w")
-    _entry(segment, window._media_pref_vars["segmentStart"], width=11).grid(
-        row=0, column=1, padx=(LAYOUT["inline"], LAYOUT["content"])
-    )
-    _label(segment, "结束", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=2, sticky="w")
-    _entry(segment, window._media_pref_vars["segmentEnd"], width=11).grid(
-        row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["none"])
-    )
-    _label(left, "例如 01:20 → 03:45；留空表示完整视频。", size=7, color=SUBTLE, bg=PANEL_2).pack(
-        anchor="w", pady=(LAYOUT["micro"], LAYOUT["micro"])
-    )
-    _check(left, "按章节拆分", window._media_pref_vars["splitChapters"]).pack(anchor="w")
+    field_rows(segment, (
+        (_label(segment, "开始", size=7, color=MUTED, bg=PANEL_2),
+         _entry(segment, window._media_pref_vars["segmentStart"], width=11)),
+        (_label(segment, "结束", size=7, color=MUTED, bg=PANEL_2),
+         _entry(segment, window._media_pref_vars["segmentEnd"], width=11)),
+    ), allow_two=True)
+    segment_hint = _label(left, "例如 01:20 → 03:45；留空表示完整视频。", size=7, color=SUBTLE, bg=PANEL_2)
+    segment_hint.pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["micro"]))
+    wrap_label(left, segment_hint)
+    chapters = _check(left, "按章节拆分", window._media_pref_vars["splitChapters"])
+    chapters.pack(anchor="w")
+    wrap_check(left, chapters)
 
     _divider(left, bg=PANEL_2).pack(fill="x", pady=(LAYOUT["content"], LAYOUT["inline"]))
     _label(left, "字幕与音轨", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     subtitle = tk.Frame(left, bg=PANEL_2)
     subtitle.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-    _label(subtitle, "字幕来源", size=7, color=MUTED, bg=PANEL_2).pack(side="left")
-    ttk.Combobox(
-        subtitle,
-        textvariable=window._media_pref_vars["subtitleMode"],
-        values=("manual", "auto", "both"),
-        width=9,
-        state="readonly",
-        style="Galaxy.TCombobox",
-    ).pack(side="left", padx=(LAYOUT["inline"], LAYOUT["none"]))
+    field_rows(subtitle, (
+        (_label(subtitle, "字幕来源", size=7, color=MUTED, bg=PANEL_2),
+         ttk.Combobox(
+             subtitle,
+             textvariable=window._media_pref_vars["subtitleMode"],
+             values=("manual", "auto", "both"),
+             width=9,
+             state="readonly",
+             style="Galaxy.TCombobox",
+         )),
+    ))
     language = tk.Frame(left, bg=PANEL_2)
     language.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-    _label(language, "字幕语言", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=0, sticky="w")
-    _entry(language, window._media_pref_vars["subtitleLanguages"], width=22).grid(
-        row=0, column=1, padx=(LAYOUT["inline"], LAYOUT["none"]), sticky="ew"
-    )
-    _label(language, "音轨语言", size=7, color=MUTED, bg=PANEL_2).grid(
-        row=1, column=0, sticky="w", pady=(LAYOUT["inline"], LAYOUT["none"])
-    )
-    _entry(language, window._media_pref_vars["audioLanguages"], width=22).grid(
-        row=1,
-        column=1,
-        padx=(LAYOUT["inline"], LAYOUT["none"]),
-        pady=(LAYOUT["inline"], LAYOUT["none"]),
-        sticky="ew",
-    )
+    field_rows(language, (
+        (_label(language, "字幕语言", size=7, color=MUTED, bg=PANEL_2),
+         _entry(language, window._media_pref_vars["subtitleLanguages"], width=22)),
+        (_label(language, "音轨语言", size=7, color=MUTED, bg=PANEL_2),
+         _entry(language, window._media_pref_vars["audioLanguages"], width=22)),
+    ))
 
     _label(right, "SponsorBlock", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
-    _label(right, "按分类移除区段，默认全部关闭。", size=7, color=SUBTLE, bg=PANEL_2).pack(
-        anchor="w", pady=(LAYOUT["micro"], LAYOUT["inline"])
-    )
+    sponsor_hint = _label(right, "按分类移除区段，默认全部关闭。", size=7, color=SUBTLE, bg=PANEL_2)
+    sponsor_hint.pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["inline"]))
+    wrap_label(right, sponsor_hint)
     sponsor_grid = tk.Frame(right, bg=PANEL_2)
     sponsor_grid.pack(fill="x")
-    for index, (category, label_text) in enumerate(SPONSOR_LABELS):
-        _check(sponsor_grid, label_text, window._media_pref_vars[f"sb:{category}"]).grid(
-            row=index // 2,
-            column=index % 2,
-            sticky="w",
-            padx=(LAYOUT["none"], LAYOUT["content"]),
-            pady=LAYOUT["micro"],
-        )
+    sponsor_controls = [
+        _check(sponsor_grid, label_text, window._media_pref_vars[f"sb:{category}"])
+        for category, label_text in SPONSOR_LABELS
+    ]
+    flow_controls(sponsor_grid, sponsor_controls, maximum=2)
 
     _divider(right, bg=PANEL_2).pack(fill="x", pady=(LAYOUT["content"], LAYOUT["inline"]))
     _label(right, "下载器", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     aria2 = _check(right, "aria2c 多连接加速（yt-dlp 仍负责解析）", window._media_pref_vars["useAria2c"])
     aria2.pack(anchor="w", pady=(LAYOUT["inline"], LAYOUT["none"]))
+    wrap_check(right, aria2)
     if not aria2c_available(engine_module):
-        aria2.configure(state="disabled", disabledforeground=SUBTLE)
-        _label(
+        aria2.configure(state="disabled", disabledforeground=SUBTLE, takefocus=False)
+        aria2_hint = _label(
             right,
             "未检测到 aria2c；安装后重新启动 Engine 即可启用。",
             size=7,
             color=SUBTLE,
             bg=PANEL_2,
-        ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        )
+        aria2_hint.pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        wrap_label(right, aria2_hint)
 
+    section_columns(columns, left, right)
     buttons = tk.Frame(panel, bg=PANEL_2)
     buttons.pack(fill="x", pady=(LAYOUT["content"], LAYOUT["none"]))
-    ActionButton(
-        buttons,
-        text="恢复默认",
-        command=lambda: _reset_media_preferences(window, engine_module),
-        kind="ghost",
-        compact=True,
-    ).pack(side="left")
-    ActionButton(
-        buttons,
-        text="保存默认设置",
-        command=lambda: _save_media_preferences(window, engine_module),
-        kind="secondary",
-        compact=True,
-    ).pack(side="right")
+    flow_controls(buttons, (
+        ActionButton(
+            buttons,
+            text="恢复默认",
+            command=lambda: _reset_media_preferences(window, engine_module),
+            kind="ghost",
+            compact=True,
+        ),
+        ActionButton(
+            buttons,
+            text="保存默认设置",
+            command=lambda: _save_media_preferences(window, engine_module),
+            kind="secondary",
+            compact=True,
+        ),
+    ))
 
 
 def _entry(master, variable: tk.Variable, width: int) -> tk.Entry:
@@ -1058,13 +1062,23 @@ def _check(master, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
 
 
 def _toggle_advanced(window) -> None:
+    from desktop_advanced_layout import CLOSED_TITLE, OPEN_TITLE
+
     window._advanced_open = not bool(getattr(window, "_advanced_open", False))
     if window._advanced_open:
         window._advanced_panel.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-        window._advanced_toggle_var.set("高级下载工作台  ⌄")
+        window._advanced_toggle_var.set(OPEN_TITLE)
     else:
-        window._advanced_panel.pack_forget()
-        window._advanced_toggle_var.set("高级下载工作台  ›")
+        panel = window._advanced_panel
+        # A native mouse click need not focus its Button. Return an input's
+        # focus to the owning disclosure before hiding the subtree.
+        focus = str(window.tk.call("focus"))
+        path = str(panel)
+        toggle = getattr(window, "_advanced_toggle_button", None)
+        if toggle is not None and (focus == path or focus.startswith(path + ".")):
+            toggle.focus_set()
+        panel.pack_forget()
+        window._advanced_toggle_var.set(CLOSED_TITLE)
 
 
 def _apply_preset(window, engine_module, preset: str) -> None:

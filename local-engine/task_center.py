@@ -29,6 +29,13 @@ FILTERS = {
     "失败": "failed",
     "取消": "cancelled",
 }
+# Display order is explicit and the values remain the existing internal
+# enums (including the empty-string sentinel for all tasks). A localized
+# selector may change labels later without changing the selected state.
+_FILTER_IDS = tuple(FILTERS.values())
+_FILTER_INDEX_BY_ID = {state: index for index, state in enumerate(_FILTER_IDS)}
+_FILTER_LABEL_BY_ID = {state: label for label, state in FILTERS.items()}
+
 STATE_LABELS = {
     "active": "进行中",
     "queued": "等待",
@@ -38,6 +45,17 @@ STATE_LABELS = {
     "failed": "失败",
     "cancelled": "取消",
 }
+
+
+def _initial_filter_id(value: str | None) -> str | None:
+    """Resolve a canonical ID or the legacy Chinese label without guessing."""
+    if value is None:
+        return None
+    if value in _FILTER_INDEX_BY_ID:
+        return value
+    if value in FILTERS:
+        return FILTERS[value]
+    raise ValueError(f"Unknown task center filter: {value!r}")
 
 
 def _window_exists(window: tk.Misc | None) -> bool:
@@ -249,7 +267,8 @@ def _task_rows(window, engine_module) -> list[dict[str, Any]]:
 
 
 def _row_search_text(row: dict[str, Any]) -> str:
-    return " ".join(
+    state = str(row.get("state") or "")
+    fields = [
         str(row.get(key) or "")
         for key in (
             "state",
@@ -263,7 +282,12 @@ def _row_search_text(row: dict[str, Any]) -> str:
             "failureLabel",
             "recoveryLabel",
         )
-    ).lower()
+    ]
+    # Search both the machine state and the labels this view actually shows.
+    # This is a presentation alias only; it never changes any task's state.
+    if state:
+        fields.extend((STATE_LABELS.get(state, ""), _FILTER_LABEL_BY_ID.get(state, "")))
+    return " ".join(fields).lower()
 
 
 SUMMARY_STATES = (
@@ -375,10 +399,11 @@ def _smart_retry(window, engine_module, item: dict[str, Any], parent: tk.Misc) -
 
 
 def _show_task_center(window, engine_module, initial_filter: str | None = None) -> None:
+    requested_filter_id = _initial_filter_id(initial_filter)
     existing = getattr(window, "_task_center_window", None)
     if _window_exists(existing):
-        if initial_filter and hasattr(existing, "_task_center_filter_var"):
-            existing._task_center_filter_var.set(initial_filter)
+        if requested_filter_id is not None:
+            existing._task_center_set_filter_id(requested_filter_id)
         existing.deiconify()
         existing.lift()
         try:
@@ -426,7 +451,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     filters.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["inline"]))
     filters.grid_columnconfigure(1, weight=1)
     query_var = tk.StringVar()
-    filter_var = tk.StringVar(value=initial_filter if initial_filter in FILTERS else "全部")
+    active_filter_id = requested_filter_id if requested_filter_id is not None else ""
+    filter_var = tk.StringVar(value=_FILTER_LABEL_BY_ID[active_filter_id])
+    # The legacy display variable remains available for existing callers.
+    # The controller below keeps the chosen ID independent of that label.
     dialog._task_center_filter_var = filter_var
     ui._label(filters, "搜索", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=0)
     search = ui._entry(filters, query_var, 1)
@@ -434,8 +462,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                      selectforeground=ui.COLOR["button_primary_text"])
     search.grid(row=0, column=1, sticky="ew", padx=(LAYOUT["inline"], LAYOUT["content"]), ipady=LAYOUT["inline"])
     ui._label(filters, "范围", size="body_sm", color=ui.MUTED, bg=ui.BG).grid(row=0, column=2)
-    ttk.Combobox(filters, textvariable=filter_var, values=tuple(FILTERS), width=8, state="readonly",
-                 style="Galaxy.TCombobox").grid(row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["content"]))
+    filter_selector = ttk.Combobox(filters, textvariable=filter_var,
+                                   values=tuple(_FILTER_LABEL_BY_ID[key] for key in _FILTER_IDS),
+                                   width=8, state="readonly", style="Galaxy.TCombobox")
+    filter_selector.grid(row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["content"]))
     count_var = tk.StringVar(value="0 项")
     ui._label(filters, variable=count_var, size="body_sm", weight="bold", color=ui.CYAN, bg=ui.BG).grid(row=0, column=4)
 
@@ -898,7 +928,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         # Derived state is consistent with keyboard navigation. A disabled
         # action must not retain a second blue focus ring while another row
         # selection is active.
-        focused = dialog.focus_get()
+        try:
+            focused = dialog.focus_get()
+        except KeyError:
+            # Tk's combobox popdown is a Tcl-created window, not a Python
+            # child. Its focus is not an action button and must not abort
+            # a refresh or steal the dropdown's native focus.
+            focused = None
         for button in action_widgets:
             enabled = str(button.cget("state")) != "disabled"
             button.configure(takefocus=enabled, highlightcolor=ui.FOCUS if enabled else ui.COLOR["button_disabled"])
@@ -913,7 +949,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if rows:
                 message = f"已选择 {len(rows)} 项。多选时只开放批量队列操作。"
             elif not row_by_iid:
-                message = ("当前筛选无结果。清除搜索或切换范围。" if query_var.get().strip() or FILTERS.get(filter_var.get(), "")
+                message = ("当前筛选无结果。清除搜索或切换范围。" if query_var.get().strip() or active_filter_id
                            else "暂无任务。提交任务后可在此查看进度和历史。")
             else:
                 message = "选择任务查看完整名称、时间和可用操作。"
@@ -942,7 +978,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             pause_button.configure(text="继续队列" if bool(getattr(window, "queue_paused", False)) else "完成后暂停")
 
         query = query_var.get().strip().lower()
-        filter_key = FILTERS.get(filter_var.get(), "")
+        filter_key = active_filter_id
         visible = [row for row in rows if _matches_filter(row, filter_key, query)]
         # A zero-result view must communicate the empty state in the results
         # area itself. It has no focus target and never covers a real row.
@@ -1288,7 +1324,51 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     tree.bind("<Button-1>", remember_pointer_press, add="+")
     tree.bind("<Double-1>", activate_selected)
     query_var.trace_add("write", lambda *_args: refresh(force=True))
-    filter_var.trace_add("write", lambda *_args: refresh(force=True))
+
+    updating_filter = False
+
+    def set_filter_id(filter_id: str) -> bool:
+        nonlocal active_filter_id, updating_filter
+        index = _FILTER_INDEX_BY_ID.get(filter_id)
+        if index is None:
+            return False
+        updating_filter = True
+        try:
+            filter_selector.current(index)
+        finally:
+            updating_filter = False
+        active_filter_id = filter_id
+        refresh(force=True)
+        return True
+
+    def filter_display_changed(*_args) -> None:
+        nonlocal active_filter_id, updating_filter
+        if updating_filter:
+            return
+        # During a Tcl variable trace, Combobox.current() can still refer
+        # to the previous value. Resolve the written text to the widget's
+        # actual option index (not to a translated business-state string).
+        labels = tuple(str(value) for value in filter_selector.cget("values"))
+        try:
+            index = labels.index(filter_var.get())
+        except ValueError:
+            index = -1
+        if not 0 <= index < len(_FILTER_IDS):
+            # A legacy writer can still set the display variable directly.
+            # Restore the last valid option; invalid text never widens the
+            # result to all tasks.
+            updating_filter = True
+            try:
+                filter_var.set(labels[_FILTER_INDEX_BY_ID[active_filter_id]])
+            finally:
+                updating_filter = False
+            return
+        active_filter_id = _FILTER_IDS[index]
+        refresh(force=True)
+
+    dialog._task_center_set_filter_id = set_filter_id
+    dialog._task_center_get_filter_id = lambda: active_filter_id
+    filter_var.trace_add("write", filter_display_changed)
 
     pending_tick = None
     disposed = False
@@ -1333,7 +1413,7 @@ def install_task_center(engine_module):
         window_cls, "history", "task-center", lambda window: _show_task_center(window, engine_module), order=150
     )
     register_desktop_presenter(
-        window_cls, "queue", "task-center", lambda window: _show_task_center(window, engine_module, "等待"), order=150
+        window_cls, "queue", "task-center", lambda window: _show_task_center(window, engine_module, "queued"), order=150
     )
 
     def history_button_hook(window, _module, history_count: int, _text: str) -> str:
@@ -1378,6 +1458,16 @@ def run_task_center_self_test() -> None:
     assert _matches_filter(row, "completed", "") is False
     assert _matches_filter(row, "failed", "network") is False
     assert _matches_filter(row, "failed", "503") is True
+    assert _matches_filter(row, "failed", "失败") is True
+    assert _matches_filter(row, "failed", "failed") is True
+    assert _initial_filter_id("等待") == _initial_filter_id("queued") == "queued"
+    assert _initial_filter_id("全部") == _initial_filter_id("") == ""
+    try:
+        _initial_filter_id("unknown-filter")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unknown task center filter accepted")
     assert "example.com" in _row_search_text(row)
     resume = {"state": "paused", "sourceHost": "video.example", "failureLabel": "断点续传"}
     assert _matches_filter(resume, "paused", "") is True

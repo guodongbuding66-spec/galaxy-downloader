@@ -1192,29 +1192,27 @@ def install_native_desktop_v17(engine_module, ui_module):
         window._advanced_open = False
         toggle_row = tk.Frame(advanced, bg=ui.PANEL)
         toggle_row.pack(fill="x")
-        window._advanced_toggle_var = tk.StringVar(value="高级下载设置  ›")
+        from desktop_advanced_layout import CLOSED_TITLE, title_width
+        window._advanced_toggle_var = tk.StringVar(value=CLOSED_TITLE)
         toggle_font = font("body", bold=True)
-        toggle_line_height = int(tkfont.Font(master=window, font=toggle_font).metrics("linespace"))
-        toggle = tk.Button(
+        toggle = ui.ActionButton(
             toggle_row,
-            textvariable=window._advanced_toggle_var,
+            text=CLOSED_TITLE,
             command=lambda: ui._toggle_advanced(window),
-            font=toggle_font,
-            bg=ui.PANEL,
-            fg=ui.TEXT,
-            activebackground=ui.PANEL,
-            activeforeground=ui.ACCENT_HOVER,
-            relief="flat",
-            bd=0,
-            highlightthickness=2,
-            highlightbackground=ui.PANEL,
-            highlightcolor=ui.FOCUS,
-            cursor="hand2",
-            padx=6,
-            pady=target_padding(toggle_line_height),
-            takefocus=True,
+            kind="ghost",
+            width=title_width(window, toggle_font),
         )
+        # The shared native button owns keyboard/click feedback. Keep this
+        # disclosure visually aligned with its parent rather than a tile.
+        toggle._base = ui.PANEL
+        toggle._hover = ui.PANEL_2
+        toggle._outline = ui.PANEL
+        toggle.configure(textvariable=window._advanced_toggle_var, font=toggle_font,
+                         bg=ui.PANEL, fg=ui.TEXT, activebackground=ui.PANEL_2,
+                         activeforeground=ui.TEXT, highlightbackground=ui.PANEL, padx=6,
+                         anchor="w")
         toggle.pack(side="left")
+        window._advanced_toggle_button = toggle
         window._advanced_summary_var = tk.StringVar(value="片段 · 章节 · 字幕/音轨 · SponsorBlock · aria2c")
         advanced_summary = _label(advanced, variable=window._advanced_summary_var, size="body_sm",
                                   color=ui.SUBTLE, wraplength=620, justify="left", anchor="w")
@@ -1397,6 +1395,8 @@ def install_native_desktop_v17(engine_module, ui_module):
         window.after_idle(reflow)
 
         run_after_build_ui_hooks(window)
+        from desktop_advanced_layout import reflow_hook_cards
+        reflow_hook_cards(window._advanced_panel)
         _flatten_navigation(window, header_actions)
         _arrange_buttons(header_actions, columns=1, leading=nav_title, compact=True)
         # At large DPI the fixed 166px rail used to squeeze the native
