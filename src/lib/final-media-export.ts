@@ -10,6 +10,8 @@ import {
   importAes128Key,
   parseHlsMediaPlaylist,
   pickBestVariant,
+  HlsAudioRenditionError,
+  type HlsAudioRendition,
   type ByteRange,
   type HlsSegment,
 } from '@/lib/hls-browser-download';
@@ -36,6 +38,7 @@ export interface FinalMediaProgress {
 }
 
 export interface FinalMediaInput {
+  allowHlsExternalAudio?: boolean;
   title: string;
   videoUrl: string;
   audioUrl?: string | null;
@@ -68,6 +71,7 @@ export async function assertPrimaryVideoFile(file: File, declaredContentType: st
 }
 
 interface RemoteFileResult {
+  hlsAudio?: HlsAudioRendition;
   file: File;
   contentType: string;
 }
@@ -259,6 +263,7 @@ async function fetchText(url: string, signal?: AbortSignal): Promise<{ text: str
 }
 
 async function resolveHlsMediaPlaylist(initialText: string, initialUrl: string, signal?: AbortSignal) {
+  let hlsAudio: HlsAudioRendition | undefined;
   let playlistText = initialText;
   let playlistUrl = initialUrl;
 
@@ -267,8 +272,14 @@ async function resolveHlsMediaPlaylist(initialText: string, initialUrl: string, 
     if (!variant) {
       return {
         playlistUrl,
-        media: parseHlsMediaPlaylist(playlistText, playlistUrl),
+        hlsAudio, media: parseHlsMediaPlaylist(playlistText, playlistUrl),
       };
+    }
+    if (variant.audio) {
+      // An outer and inner master that disagree do not establish a single
+      // default; do not silently substitute a different track.
+      hlsAudio = hlsAudio && (hlsAudio.kind !== variant.audio.kind || (hlsAudio.kind === 'external' && variant.audio.kind === 'external' && hlsAudio.url !== variant.audio.url))
+        ? { kind: 'undetermined' } : variant.audio;
     }
     const next = await fetchText(variant.url, signal);
     playlistText = next.text;
@@ -280,7 +291,7 @@ async function resolveHlsMediaPlaylist(initialText: string, initialUrl: string, 
   }
   return {
     playlistUrl,
-    media: parseHlsMediaPlaylist(playlistText, playlistUrl),
+    hlsAudio, media: parseHlsMediaPlaylist(playlistText, playlistUrl),
   };
 }
 
@@ -391,7 +402,7 @@ async function createHlsFile({
   const contentType = extension === 'mp4' ? 'video/mp4' : 'video/mp2t';
   const file = new File([joined], `${filenameBase}.${extension}`, { type: contentType });
   onProgress?.({ stage, progress: progressEnd, loaded: total, total });
-  return { file, contentType };
+  return { file, contentType, hlsAudio: resolved.hlsAudio };
 }
 
 async function fetchRemoteFile({
@@ -549,6 +560,7 @@ export async function requireMatchingRelatedMedia(ffmpeg: FFmpeg, video: string,
 export function buildFinalMediaFfmpegArgs({
   videoInput,
   audioInput,
+  requireEmbeddedAudio = false,
   subtitleInput,
   coverInput,
   subtitleLanguage,
@@ -560,6 +572,7 @@ export function buildFinalMediaFfmpegArgs({
 }: {
   videoInput: string;
   audioInput?: string | null;
+  requireEmbeddedAudio?: boolean;
   subtitleInput?: string | null;
   coverInput?: string | null;
   subtitleLanguage?: string | null;
@@ -585,7 +598,7 @@ export function buildFinalMediaFfmpegArgs({
   if (audioIndex !== null) {
     args.push('-map', `${audioIndex}:a:0`);
   } else {
-    args.push('-map', '0:a:0?');
+    args.push('-map', requireEmbeddedAudio ? '0:a:0' : '0:a:0?');
   }
   if (subtitleIndex !== null) args.push('-map', `${subtitleIndex}:0`);
   if (coverIndex !== null) args.push('-map', `${coverIndex}:v:0`);
@@ -637,6 +650,10 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
   // This also checks assembled HLS: a text playlist might point at a poster.
   await assertPrimaryVideoFile(video.file, video.contentType, input.signal);
 
+  // Opting out of extra audio must not suppress a declared in-band track.
+  const rendition = input.allowHlsExternalAudio !== false || video.hlsAudio?.kind === 'in-band' ? video.hlsAudio : undefined;
+  if (!input.audioUrl && rendition?.kind === 'undetermined') throw new HlsAudioRenditionError();
+  const inferredAudio = !input.audioUrl && rendition?.kind === 'external' ? rendition.url : undefined;
   const audio = input.audioUrl
     ? await fetchRemoteFile({
         url: input.audioUrl,
@@ -648,7 +665,11 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
         progressEnd: 52,
         onProgress: input.onProgress,
       })
-    : null;
+    : inferredAudio ? await (async () => {
+        const playlist = await fetchText(inferredAudio, input.signal);
+        return createHlsFile({initialPlaylistText:playlist.text, playlistUrl:playlist.finalUrl, filenameBase:safeTitle+'-audio',
+          signal:input.signal, stage:'downloading-audio', progressStart:36, progressEnd:52, onProgress:input.onProgress});
+      })() : null;
 
   const subtitle = input.subtitleUrl
     ? await fetchRemoteFile({
@@ -708,6 +729,7 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
       checkFFmpegExit(await ffmpeg.exec(buildFinalMediaFfmpegArgs({
         videoInput: videoName,
         audioInput: audioName,
+        requireEmbeddedAudio: !audioName && rendition?.kind === 'in-band',
         subtitleInput: subtitleName,
         coverInput: coverName,
         subtitleLanguage: input.subtitleLanguage,

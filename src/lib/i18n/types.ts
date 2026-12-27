@@ -292,6 +292,7 @@ export interface Dictionary {
         downloadCompletedStatus: string;
         rawOutputFormat: string;
         formatMismatchStatus: string;
+        separateAudioStatus: string;
         downloadFailedStatus: string;
         largeVideoBrowserLimitedStatus: string;
         progressLabel: string;

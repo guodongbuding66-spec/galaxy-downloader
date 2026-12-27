@@ -12,3 +12,6 @@ fc5503a8b586d9186de80e7b3ae3e2b477414144001f1d8f36dbfb48a3eb52db  fixtures/video
 bdfaf724bef0be723d3fcac81af72023c451ae60e7be59158fd60a2f8e9d09a5  fixtures/video-source-one-frame-hls.mpegts
 - video-source-one-frame-with-cover.mp4: verified original browser output from R85 (owned one-frame HLS fixture + separately chosen original poster), used only as a tiny real media byte fixture for evidence-contract tests. The screenshots and assertion records in that contract are synthetic, never browser acceptance.
 ef5f92219b009d163d15a08c32f29921eedc07489785988c125f6393d56fdbce  fixtures/video-source-one-frame-with-cover.mp4
+
+- hls-external-silence-48k.mpegts: self-generated silent 48 kHz mono AAC rendition for the standard external-audio HLS regression; contains no music, speech or external media. Generated with `ffmpeg -nostdin -v error -f lavfi -i anullsrc=r=48000:cl=mono -t 1 -c:a aac -muxdelay 0 -muxpreload 0 -pes_payload_size 0 -f mpegts hls-external-silence-48k.mpegts`.
+92237ac6f874a59f3b28c0fbb7d44097a6ec745c19977f4074d4df36d5bf8937  fixtures/hls-external-silence-48k.mpegts

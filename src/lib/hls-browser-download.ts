@@ -1,7 +1,15 @@
 import { parse as parseHls } from 'hls-parser'
+import { isSafePublicHttpUrl } from './public-url'
 import { IncompleteMediaError } from './whole-media-response'
 
+export type HlsAudioRendition = { kind: 'in-band' | 'undetermined' } | { kind: 'external'; url: string }
+
+export class HlsAudioRenditionError extends Error {
+    constructor() { super('Cannot select a complete HLS audio rendition'); this.name = 'HlsAudioRenditionError' }
+}
+
 export interface VariantCandidate {
+    audio?: HlsAudioRendition
     bandwidth: number
     url: string
 }
@@ -32,6 +40,8 @@ interface HlsPlaylistBase {
 }
 
 interface HlsVariant {
+    isIFrameOnly?: boolean
+    audio?: { uri?: string; isDefault?: boolean; autoselect?: boolean }[]
     uri: string
     bandwidth?: number
 }
@@ -96,6 +106,35 @@ export function parsePlaylist(value: string): HlsMasterPlaylist | HlsMediaPlayli
     return parseHls(value) as HlsMasterPlaylist | HlsMediaPlaylist
 }
 
+// The parser drops the group identifier when it cannot resolve the AUDIO
+// reference. Inspect only the selected normal variant; quoted commas (for
+// example in CODECS) are not delimiters. Duplicate matching declarations are
+// conservative: silence cannot be accepted if any of them requires audio.
+function selectedDeclaresAudio(text: string, selected: HlsVariant): boolean {
+    let attrs: string[] | null = null
+    for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim()
+        if (line.startsWith('#EXT-X-STREAM-INF:')) {
+            const rest = line.slice('#EXT-X-STREAM-INF:'.length)
+            attrs = []
+            let quoted = false, start = 0
+            for (let i = 0; i <= rest.length; i++) {
+                if (rest[i] === '"') quoted = !quoted
+                if (i === rest.length || (!quoted && rest[i] === ',')) {
+                    attrs.push(rest.slice(start, i).trim())
+                    start = i + 1
+                }
+            }
+        } else if (attrs && line && !line.startsWith('#')) {
+            const bandwidth = attrs.find(a => /^BANDWIDTH\s*=/.test(a))?.split('=')[1]
+            if (line === selected.uri && Number(bandwidth || 0) === Number(selected.bandwidth || 0) &&
+                attrs.some(a => /^AUDIO(?:\s*=|$)/.test(a))) return true
+            attrs = null
+        }
+    }
+    return false
+}
+
 export function pickBestVariant(playlistText: string, playlistUrl: string): VariantCandidate | null {
     const parsed = parsePlaylist(playlistText)
     if (!parsed.isMasterPlaylist) {
@@ -103,17 +142,29 @@ export function pickBestVariant(playlistText: string, playlistUrl: string): Vari
     }
 
     const variants = (parsed.variants || [])
-        .filter((variant) => typeof variant.uri === 'string' && variant.uri.length > 0)
-        .map((variant) => ({
-            bandwidth: Number(variant.bandwidth || 0),
-            url: new URL(variant.uri, playlistUrl).toString(),
-        }))
-
-    if (variants.length === 0) {
-        return null
+        .filter((variant) => !variant.isIFrameOnly && typeof variant.uri === 'string' && variant.uri.length > 0)
+        .sort((left, right) => Number(right.bandwidth || 0) - Number(left.bandwidth || 0))
+    const best = variants[0]
+    if (!best) return null
+    const result: VariantCandidate = { bandwidth: Number(best.bandwidth || 0), url: new URL(best.uri, playlistUrl).toString() }
+    // hls-parser associates only this variant's AUDIO group. RFC 8216:
+    // DEFAULT=YES is the author's default; an absent URI means in-band.
+    const group = best.audio || []
+    if (group.length) {
+        const defaults = group.filter(r => r.isDefault)
+        const choice = defaults.length === 1 ? defaults[0] : !defaults.length && group.length === 1 ? group[0] : undefined
+        if (!choice) result.audio = {kind:'undetermined'}
+        else if (choice.uri === undefined) result.audio = {kind:'in-band'}
+        else {
+            try {
+                const url = new URL(choice.uri, playlistUrl)
+                result.audio = choice.uri.trim() && isSafePublicHttpUrl(url) ? {kind:'external',url:url.href} : {kind:'undetermined'}
+            } catch { result.audio = {kind:'undetermined'} }
+        }
+    } else if (selectedDeclaresAudio(playlistText, best)) {
+        result.audio = {kind:'undetermined'}
     }
-
-    return variants.sort((left, right) => right.bandwidth - left.bandwidth)[0] || null
+    return result
 }
 
 // hls-parser accepts parseFloat-style prefixes (e.g. "3@8junk") and can

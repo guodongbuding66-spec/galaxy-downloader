@@ -374,3 +374,50 @@ describe('ordinary HLS and child playlists require whole responses', () => {
     expect(output.streams).toEqual([expect.objectContaining({codec_type:'video',codec_name:'h264',width:96,height:64,nb_frames:'8'})]);
   });
 });
+
+describe('external default HLS audio in a single unencrypted source', () => {
+  const host = 'https://owned.example.invalid/';
+  const audio = bytes('hls-external-silence-48k.mpegts'), video = bytes('video-source-real-hls.mpegts');
+  const track = (name: string, isDefault: boolean) => `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="primary",NAME="${name}",DEFAULT=${isDefault?'YES':'NO'},AUTOSELECT=YES,URI="${name}.m3u8"`;
+  const media = (name:string) => '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:1,\n'+name+'\n#EXT-X-ENDLIST\n';
+  function serveRenditions(mode: string) {
+    const group = mode.startsWith('in-band-missing') ? ['#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="primary",NAME="Embedded",DEFAULT=YES,AUTOSELECT=YES'] : mode === 'ambiguous' ? [track('unselected',false), track('default',false)] : [track('unselected',false),track('default',true)];
+    const master = ['#EXTM3U','#EXT-X-VERSION:3',...group,'#EXT-X-STREAM-INF:BANDWIDTH=300000,CODECS="avc1.64000a,mp4a.40.2",AUDIO="primary"','video.m3u8'].join('\n');
+    const seen:string[]=[];
+    vi.stubGlobal('fetch',vi.fn(async (path:string) => {
+      const req = new URL(String(path),host);
+      const resource = req.pathname === '/api/download' ? new URL(req.searchParams.get('url')!) : req;
+      expect(resource.origin).toBe(host.slice(0,-1));
+      const name = resource.pathname.slice(1); seen.push(name);
+      const payload:Record<string,string|Uint8Array<ArrayBuffer>> = {
+        'master.m3u8':master,'video.m3u8':media('video.ts'),'default.m3u8':media('audio.ts'),
+        'video.ts':video,'audio.ts':audio,'explicit.ts':audio,
+      };
+      expect(Object.hasOwn(payload,name)).toBe(true);
+      const data=payload[name];
+      if (name==='default.m3u8' && mode==='denied') return new Response(null,{status:403});
+      if (name==='audio.ts' && mode==='partial') return new Response(audio.slice(0,188),{status:206,headers:{'content-range':'bytes 0-187/'+audio.length}});
+      if (name==='audio.ts' && mode==='missing-track') return new Response(video,{headers:{'content-type':'video/mp2t'}});
+      return new Response(data,{headers:{'content-type':typeof data==='string'?'application/vnd.apple.mpegurl':'video/mp2t'}});
+    }));
+    return seen;
+  }
+  for (const mode of ['complete','explicit','opt-out','denied','partial','missing-track','ambiguous','in-band-missing','in-band-missing-off']) {
+    it(mode+' does not drop audio or substitute an unselected track', async () => {
+      const seen=serveRenditions(mode), input={title:'Owned external default audio',videoUrl:host+'master.m3u8',audioUrl:mode==='explicit'?host+'explicit.ts':undefined,allowHlsExternalAudio:mode!=='opt-out'&&mode!=='in-band-missing-off'};
+      if (mode==='complete'||mode==='explicit'||mode==='opt-out') {
+        await createLocalFirstFinalMediaFile(input);
+        expect(output.files).toHaveLength(1);
+        expect(output.streams).toEqual([
+          expect.objectContaining({codec_type:'video',codec_name:'h264',width:96,height:64,nb_frames:'8'}),
+          ...(mode==='opt-out'?[]:[expect.objectContaining({codec_type:'audio',codec_name:'aac',nb_frames:'49'})]),
+        ]);
+      } else {
+        await expect(createLocalFirstFinalMediaFile(input)).rejects.toThrow();
+        expect(output.files).toHaveLength(0);
+      }
+      const initial=['master.m3u8','video.m3u8','video.ts'];
+      expect(seen).toEqual([...initial,...(mode==='explicit'?['explicit.ts']:(mode==='ambiguous'||mode==='opt-out'||mode.startsWith('in-band-missing'))?[]:mode==='denied'?['default.m3u8']:['default.m3u8','audio.ts'])]);
+    });
+  }
+});

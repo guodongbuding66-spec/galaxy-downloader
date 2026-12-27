@@ -11,7 +11,7 @@ import { useDictionary } from '@/i18n/client'
 import type { ByteRange, HlsOutputExtension, HlsSegment } from '@/lib/hls-browser-download'
 import {
     assertHlsOutputContainer,
-    HlsContainerError,
+    HlsContainerError, HlsAudioRenditionError,
     buildRangeHeader,
     decryptAes128Cbc,
     importAes128Key,
@@ -216,6 +216,9 @@ async function resolvePlaylist(
         if (!bestVariant) {
             break
         }
+        // Raw segment concatenation cannot mux a separate audio rendition.
+        // Do not save a silent video as a complete copy.
+        if (bestVariant.audio && bestVariant.audio.kind !== 'in-band') throw new HlsAudioRenditionError()
         activePlaylistUrl = assertWorkerResourceUrl(bestVariant.url, workerOrigin, false)
         playlistText = await fetchWorkerText(
             activePlaylistUrl,
@@ -456,12 +459,12 @@ export function HlsBrowserDownloadPanel({
             }
 
             setPhase('failed')
-            setStatus(dict.hlsDownload.downloadFailedStatus)
+            setStatus(error instanceof HlsAudioRenditionError ? dict.hlsDownload.separateAudioStatus : dict.hlsDownload.downloadFailedStatus)
             console.error('Browser HLS playlist preparation failed:', error)
         } finally {
             finishTask(controller)
         }
-    }, [dict.hlsDownload.downloadFailedStatus, dict.hlsDownload.idleStatus, dict.hlsDownload.largeVideoBrowserLimitedStatus, dict.hlsDownload.resolvingStatus, finishTask, initialResolvedPlaylistUrl, initialSourceUrl, initialTitle, resetDownloadMetrics, startTask])
+    }, [dict.hlsDownload.downloadFailedStatus, dict.hlsDownload.separateAudioStatus, dict.hlsDownload.idleStatus, dict.hlsDownload.largeVideoBrowserLimitedStatus, dict.hlsDownload.resolvingStatus, finishTask, initialResolvedPlaylistUrl, initialSourceUrl, initialTitle, resetDownloadMetrics, startTask])
 
     useEffect(() => {
         const timer = window.setTimeout(() => {

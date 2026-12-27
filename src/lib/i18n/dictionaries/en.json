@@ -290,6 +290,7 @@
         "downloadingStatus": "Downloading {count} HLS resources in the browser...",
         "downloadCompletedStatus": "Download finished. You can now close this dialog.",
         "rawOutputFormat": "Raw segment output: {format}. No transcoding or container conversion.",
+        "separateAudioStatus": "Raw segments may omit the selected audio track. Nothing was saved. Try final video export or select an audio track explicitly.",
         "formatMismatchStatus": "The segment container is unexpected or unsupported. The save was not completed. Try final video export.",
         "downloadFailedStatus": "Browser-side download failed.",
         "largeVideoBrowserLimitedStatus": "This browser is not suitable for downloading this larger video. Please try Chrome or Edge.",

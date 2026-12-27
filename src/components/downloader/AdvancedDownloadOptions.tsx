@@ -38,6 +38,7 @@ import {
 } from '@/lib/final-media-export-local';
 import type { SubtitleTrack, UnifiedParseResult, VideoQualityOption } from '@/lib/types';
 import { MediaAccessRestrictionError } from '@/lib/media-download-access';
+import { HlsAudioRenditionError } from '@/lib/hls-browser-download';
 import { IncompleteMediaError } from '@/lib/whole-media-response';
 import { EngineStartupError } from '@/lib/ffmpeg';
 import { formatBytes, sanitizeFilename } from '@/lib/utils';
@@ -57,6 +58,7 @@ type Copy = {
     originalAudio: string;
     accessDenied: string;
     incompleteMedia: string;
+    audioRendition: string;
     wrongVideoSource: string;
     durationMismatch: string;
     durationUnverified: string;
@@ -97,6 +99,7 @@ const COPY: Record<string, Copy> = {
         originalAudio: '保留视频原音轨',
         durationUnverified: '无法核实独立视频与音频的时长是否一致。保留两轨完整内容，不自动截短，请检查成品。',
         incompleteMedia: '来源未返回完整的媒体文件，已停止合成。未保存成品。',
+        audioRendition: "此播放列表无法确定唯一的默认音轨，未保存视频。",
         wrongVideoSource: '视频来源返回了图片，不是视频流。已停止合成，未保存视频。',
         durationMismatch: '无法确认视频和音频时长一致。为避免文件被截短，已停止合成，请重新解析。',
         accessDenied: '无法访问媒体或确认访问权限，已停止下载。请检查原链接及权限。',
@@ -118,6 +121,7 @@ const COPY: Record<string, Copy> = {
         originalAudio: '保留影片原始音軌',
         durationUnverified: '無法核實獨立影片與音訊的長度是否一致。保留兩軌完整內容，不自動截短，請檢查成品。',
         incompleteMedia: '來源未傳回完整的媒體檔案，已停止合成。未儲存成品。',
+        audioRendition: "無法從此播放清單確定唯一的預設音軌，未儲存影片。",
         wrongVideoSource: '影片來源傳回了圖片，不是影片串流。已停止合成，未儲存影片。',
         durationMismatch: '無法確認影片和音訊長度一致。為避免檔案被截短，已停止合成，請重新解析。',
         accessDenied: '無法存取媒體或確認存取權限，已停止下載。請確認原始連結及權限。',
@@ -129,6 +133,7 @@ const COPY: Record<string, Copy> = {
         originalAudio: 'Keep original video audio',
         durationUnverified: 'Separate video/audio durations could not be verified. Both complete tracks are retained without trimming; check the finished file.',
         incompleteMedia: 'The source did not return a complete media file. Export stopped; no file was saved.',
+        audioRendition: "This playlist does not identify a single default audio track. No video was saved.",
         wrongVideoSource: 'The video source returned an image instead of a video stream. Export stopped; no video was saved.',
         durationMismatch: 'Video and audio durations could not be matched. Export stopped to prevent truncation. Parse the link again.',
         accessDenied: 'Media access failed or could not be confirmed. Download stopped. Check the original link and its permissions.',
@@ -140,6 +145,7 @@ const COPY: Record<string, Copy> = {
         originalAudio: '元の動画音声を保持',
         durationUnverified: '動画と音声の再生時間を確認できません。両トラックを切り詰めず保持します。完成ファイルを確認してください。',
         incompleteMedia: '完全なメディアファイルを取得できませんでした。生成を中止し、ファイルは保存していません。',
+        audioRendition: "このプレイリストでは既定の音声トラックを一つに決められません。動画は保存されていません。",
         wrongVideoSource: '動画の取得元から動画ではなく画像が返されました。処理を中止し、動画は保存していません。',
         durationMismatch: '動画と音声の再生時間の一致を確認できません。切り詰めを防ぐため生成を停止しました。リンクを再解析してください。',
         accessDenied: 'メディアにアクセスできないか権限を確認できません。ダウンロードを停止しました。元のリンクと権限を確認してください。',
@@ -151,6 +157,7 @@ const COPY: Record<string, Copy> = {
         originalAudio: 'Conservar audio original',
         durationUnverified: 'No se pudieron verificar las duraciones. Se conservan ambas pistas completas sin recortes; revisa el archivo final.',
         incompleteMedia: 'El origen no devolvió un archivo multimedia completo. La exportación se detuvo sin guardar el archivo.',
+        audioRendition: "La lista no identifica una única pista de audio predeterminada. No se guardó el vídeo.",
         wrongVideoSource: 'La fuente de vídeo devolvió una imagen en lugar de un flujo de vídeo. Se detuvo la exportación; no se guardó ningún vídeo.',
         durationMismatch: 'No se pudo verificar que el vídeo y el audio tengan la misma duración. Se detuvo la exportación para evitar recortes. Vuelve a analizar el enlace.',
         accessDenied: 'No se pudo acceder al medio o confirmar el permiso de acceso. Se detuvo la descarga. Comprueba el enlace original y sus permisos.',
@@ -162,6 +169,7 @@ const COPY: Record<string, Copy> = {
         originalAudio: 'Сохранить исходную аудиодорожку',
         durationUnverified: 'Не удалось проверить длительность дорожек. Обе сохраняются полностью без обрезки; проверьте итоговый файл.',
         incompleteMedia: 'Источник не вернул полный медиафайл. Экспорт остановлен, файл не сохранён.',
+        audioRendition: "Невозможно определить единственную аудиодорожку по умолчанию. Видео не сохранено.",
         wrongVideoSource: 'Источник видео вернул изображение вместо видеопотока. Экспорт остановлен, видео не сохранено.',
         durationMismatch: 'Не удалось подтвердить совпадение длительности видео и аудио. Экспорт остановлен во избежание обрезки. Повторите разбор ссылки.',
         accessDenied: 'Не удалось получить доступ к медиа или подтвердить разрешение. Загрузка остановлена. Проверьте исходную ссылку и права доступа.',
@@ -376,6 +384,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 title: sanitizeFilename(result.title || 'media'),
                 videoUrl: video.url,
                 audioUrl: audio.url,
+                allowHlsExternalAudio: keepsOriginalAudio || includeAudio,
                 subtitleUrl: includeSubtitle && selectedSubtitle ? resolveSubtitleUrl(selectedSubtitle) : null,
                 subtitleLanguage: selectedSubtitle?.language || null,
                 subtitleFormat: selectedSubtitle?.format || null,
@@ -393,6 +402,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
             const message = error instanceof EngineStartupError ? copy.engineFailure
                 : error instanceof MediaAccessRestrictionError ? copy.accessDenied
                 : error instanceof VideoSourceTypeError ? copy.wrongVideoSource
+                : error instanceof HlsAudioRenditionError ? copy.audioRendition
                 : error instanceof IncompleteMediaError ? copy.incompleteMedia
                 : error instanceof RelatedMediaDurationError ? copy.durationMismatch : copy.failed;
             setFailure(message);
