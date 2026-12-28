@@ -20,6 +20,7 @@ from media_cleanup import (
     cleanup_visible_overlay,
     probe_media,
 )
+from media_cleanup_output import lexical_output_path
 from media_cleanup_inpainting import inpaint_visible_overlay_image
 from media_cleanup_tracking import (
     cleanup_tracked_visible_overlay,
@@ -137,7 +138,9 @@ def _clean_anchor(value: object, *, mode: str) -> float | None:
 def _clean_output(value: object) -> Path | None:
     if value is None or str(value).strip() == "":
         return None
-    return Path(str(value)).expanduser().resolve()
+    # Preserve the final entry: resolving a dangling output symlink here
+    # would bypass the no-replace guard in every cleanup backend.
+    return lexical_output_path(Path(str(value)))
 
 
 def _status_message(value: object) -> str:
@@ -534,12 +537,19 @@ class MediaCleanupBatchCenter:
                 if executor is None:
                     raise MediaCleanupBatchError("Cleanup Batch Center executor is not configured")
                 result = executor(request, record.cancel_event, report)
-                result_path = Path(result.output_path).resolve()
-                if record.cancel_event.is_set():
+                result_path = lexical_output_path(Path(result.output_path))
+                # A genuine MediaCleanupResult is returned only after both
+                # output and audit committed. A later cancel request cannot
+                # retroactively make that completed output disappear.
+                if record.cancel_event.is_set() and not isinstance(result, MediaCleanupResult):
                     state = CANCELLED
                     result_path = None
             except Exception as exc:
-                if record.cancel_event.is_set() or isinstance(exc, MediaCleanupCancelled):
+                if isinstance(exc, MediaCleanupCancelled):
+                    state = CANCELLED
+                    if getattr(exc, "retained_stage_name", ""):
+                        error_code, error_detail = _error_payload(exc)
+                elif record.cancel_event.is_set() and not isinstance(exc, MediaCleanupError):
                     state = CANCELLED
                 else:
                     state = FAILED
@@ -564,7 +574,7 @@ class MediaCleanupBatchCenter:
         if state == SUCCEEDED:
             record.status_message = "Completed"
         elif state == CANCELLED:
-            record.status_message = "Cancelled"
+            record.status_message = _status_message("Cancelled · " + record.error_detail) if record.error_detail else "Cancelled"
         elif state == FAILED:
             record.status_message = "Failed"
         record.request = None

@@ -41,12 +41,21 @@ def walk(widget):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--screens",type=Path,required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--screens",type=Path,required=True)
+    parser.add_argument("--tk-scale",type=float,default=None)
+    parser.add_argument("--task-geometry",default="1366x860")
+    args=parser.parse_args()
     args.screens.mkdir(parents=True,exist_ok=True)
     binary=shutil.which("aria2c");assert binary,"aria2c required for SHA regression"
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     runtime=tempfile.TemporaryDirectory(prefix="galaxy-r19-fixture-")
     os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
+    if args.tk_scale is not None:
+        original_init = tk.Tk.__init__
+        def scaled(widget, *positional, **keywords):
+            original_init(widget, *positional, **keywords)
+            widget.tk.call("tk", "scaling", args.tk_scale)
+        tk.Tk.__init__ = scaled
     import entrypoint
     from job_history import load_history
     from task_center import _show_task_center
@@ -54,7 +63,7 @@ def main():
     engine=entrypoint.engine
     app=engine.EngineWindow(None);app.geometry("1366x900+10+10");app.update()
     root=engine.default_download_dir()/"aria2-r19";root.mkdir(parents=True,exist_ok=True)
-    requests=defaultdict(list);lock=threading.Lock();phase=defaultdict(int);results=[];sessions=[];errors=[]
+    requests=defaultdict(list);lock=threading.Lock();phase=defaultdict(int);results=[];sessions=[];errors=[];warning_evidence=[]
     stalled=threading.Event();release_stall=threading.Event()
     app.report_callback_exception=lambda *exc:errors.append(str(exc[1]))
 
@@ -158,15 +167,38 @@ def main():
         snap=terminal(s);assert snap.state=="failed" and snap.progress.percent<100 and s.confirmed_output_path() is None,snap
         assert not (s.options.destination/"fixture.bin").exists();return snap
     def offsets(case):return [r["offset"] for r in requests[case]]
-    def ui_labels(dialog):
-        texts=[]
+    def visible_integrity_note(dialog, note):
+        # Require the entire unmodified safety sentence to be visible before
+        # scrolling, not just the requested phrase somewhere in its buffer.
         for w in walk(dialog):
-            if isinstance(w,tk.Label):
-                var=str(w.cget("textvariable"));texts.append(str(app.getvar(var)) if var else str(w.cget("text")))
-        return "\n".join(texts)
+            if not note or not isinstance(w,tk.Text) or not w.winfo_ismapped():
+                continue
+            if not w.get("1.0","end-1c").startswith(note):
+                continue
+            boxes=[w.bbox(f"1.0+{index}c") for index in range(len(note))]
+            if all(box and box[0]>=0 and box[1]>=0 and
+                   box[0]+box[2]<=w.winfo_width() and box[1]+box[3]<=w.winfo_height()
+                   for box in boxes):
+                controls=[control for control in walk(dialog) if isinstance(control,tk.Button)]
+                assert len(controls)==14, "integrity warning must preserve all 14 task controls"
+                row_counts=defaultdict(int)
+                for control in controls:
+                    label=str(control.cget("text"))
+                    x,y=control.winfo_rootx(),control.winfo_rooty()
+                    width,height=control.winfo_width(),control.winfo_height()
+                    assert control.winfo_ismapped() and height>=44 and width>=control.winfo_reqwidth(),label
+                    assert dialog.winfo_rootx()<=x and dialog.winfo_rooty()<=y and x+width<=dialog.winfo_rootx()+dialog.winfo_width() and y+height<=dialog.winfo_rooty()+dialog.winfo_height(),label
+                    for dx in (4,width//2,width-5):
+                        assert app.winfo_containing(x+dx,y+height//2) is control, label
+                    row_counts[y]+=1
+                assert len(row_counts)<=2 and min(row_counts.values())>1,row_counts
+                warning_evidence.append({"note":note,"visibleCharacters":len(note),"detailSize":[w.winfo_width(),w.winfo_height()],
+                                         "actionRowCounts":list(row_counts.values()),"allActionsHit":True})
+                return True
+        return False
     def select(dialog,case):
         tree=next(w for w in walk(dialog) if isinstance(w,ttk.Treeview))
-        def row():return next((r for r in tree.get_children() if "R19 "+case in " ".join(map(str,tree.item(r,"values")))),None)
+        def row():return next((r for r in tree.get_children() if "R19 "+case in " ".join(map(str,task_center_model_values(tree,r)))),None)
         wait(lambda:bool(row()),"task row "+case);tree.see(row());tree.selection_set(row());tree.event_generate("<<TreeviewSelect>>");app.update()
     def click(dialog,label):
         def button():return next((w for w in walk(dialog) if isinstance(w,tk.Button) and w.cget("text")==label and str(w.cget("state"))!="disabled"),None)
@@ -181,10 +213,11 @@ def main():
         for case in ("etag","without-validator","last-modified","unchanged"):
             s,key=new(case,tracked=(case=="etag"));s.start()
             if case=="etag":
-                partial(s);_show_task_center(app,engine);dialog=app._task_center_window;dialog.geometry("1366x860+20+12");dialog.lift();app.update();select(dialog,case)
+                partial(s);_show_task_center(app,engine);dialog=app._task_center_window;dialog.geometry(args.task_geometry+"+20+12");dialog.lift();app.update();select(dialog,case)
                 click(dialog,"暂停任务");wait(lambda:s.state=="paused","real UI pause");s.join(3)
                 stage=s.snapshot().checkpoint_directory;old=(stage/"fixture.bin").read_bytes();assert 0<len(old)<N
-                wait(lambda:"从零重新下载" in ui_labels(dialog),"explicit no-SHA restart note");shot("01-no-sha-paused-warning")
+                assert "从零重新下载" in direct_integrity_note(s.snapshot())
+                wait(lambda:visible_integrity_note(dialog,direct_integrity_note(s.snapshot())),"explicit no-SHA restart note");shot("01-no-sha-paused-warning")
                 phase[case]=1;click(dialog,"从头下载")
             else:
                 stage,old=pause(s);phase[case]=1;assert s.snapshot().restart_required and "从零" in direct_integrity_note(s.snapshot());assert s.resume()
@@ -193,7 +226,8 @@ def main():
             assert s.snapshot().restarts_without_sha==1 and offsets(case)==[0,0] and all(not row["range"] for row in requests[case])
             if case=="etag":
                 rows=[r for r in load_history(engine) if r["id"]==key];assert len(rows)==1 and rows[0]["state"]=="completed" and rows[0]["filePath"]==str(s.options.destination/"fixture.bin")
-                wait(lambda:"已从零重新下载" in ui_labels(dialog),"complete restart note");shot("02-no-sha-restarted-complete");dialog.destroy()
+                assert "已从零重新下载" in direct_integrity_note(s.snapshot())
+                wait(lambda:visible_integrity_note(dialog,direct_integrity_note(s.snapshot())),"complete restart note");shot("02-no-sha-restarted-complete");dialog.destroy()
             result(case,requests=offsets(case),oldPartial=len(old),oldSha=SHA(old),finalSha=SHA(expected),history=bool(key))
         for case in ("sha-ok","sha-changed","sha-bad-range","sha-ignore-range"):
             s,_=new(case,sha=SHA(A),connections=1);s.start();stage,old=pause(s);phase[case]=1;assert s.resume()
@@ -227,10 +261,10 @@ def main():
             s,_=new(case,headers=headers);s.start();rejected(s);assert not requests["cross-target"];result(case,targetRequests=0)
         s,_=new("custom-range",headers=("Range: bytes=0-1023",));s.start();rejected(s);assert not requests["custom-range"];result("custom-range",requests=0)
         s,key=new("cancel-stall",tracked=True);s.start();wait(stalled.is_set,"stalled real response");partial(s)
-        _show_task_center(app,engine);dialog=app._task_center_window;dialog.geometry("1366x860+20+12");dialog.lift();app.update();select(dialog,"cancel-stall")
+        _show_task_center(app,engine);dialog=app._task_center_window;dialog.geometry(args.task_geometry+"+20+12");dialog.lift();app.update();select(dialog,"cancel-stall")
         start=time.monotonic();click(dialog,"取消任务");wait(lambda:s.state=="cancelled","socket-shutdown cancel",timeout=4);elapsed=time.monotonic()-start;s.join(2)
         stage=s.snapshot().checkpoint_directory;assert (stage/"fixture.bin").stat().st_size>0 and not (s.options.destination/"fixture.bin").exists()
-        assert not list(s.options.destination.glob("*.bin"));wait(lambda:"旧暂存不会自动用于续传" in ui_labels(dialog),"cancel retained note");shot("03-cancel-retains-partial");dialog.destroy();release_stall.set()
+        assert not list(s.options.destination.glob("*.bin")) and "旧暂存不会自动用于续传" in direct_integrity_note(s.snapshot());wait(lambda:visible_integrity_note(dialog,direct_integrity_note(s.snapshot())),"cancel retained note");shot("03-cancel-retains-partial");dialog.destroy();release_stall.set()
         assert next(r for r in load_history(engine) if r["id"]==key)["state"]=="cancelled";result("cancel-stalled",elapsed=round(elapsed,3),retained=True)
         s,_=new("disk");s.start();stage,old=pause(s);before=len(requests["disk"])
         with patch("aria2_output_guard.shutil.disk_usage",return_value=shutil._ntuple_diskusage(100,100,0)):
@@ -246,7 +280,8 @@ def main():
         phase["cap"]=1;assert s.retry();exact(s,A)
         assert all(SHA((path/"fixture.bin").read_bytes())==digest for path,digest in retained[1:]);result("retention-cap",cap=MAX_RETAINED_DIRECT_STAGES,stoppedRequests=0,cleanupThenRetry=True)
         assert not errors,errors
-        report={"checks":len(results),"results":results,"source":"real local single-response HTTP, real aria2 with trusted SHA, actual Tk buttons; generated bytes only"}
+        assert len(warning_evidence)==3,warning_evidence
+        report={"checks":len(results),"taskGeometry":args.task_geometry,"tkScale":float(app.tk.call("tk","scaling")),"visibleWarnings":warning_evidence,"results":results,"source":"real local single-response HTTP, real aria2 with trusted SHA, actual Tk buttons; generated bytes only"}
         (args.screens/"resume-integrity-report.json").write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n");print(json.dumps(report,ensure_ascii=False),flush=True)
     finally:
         release_stall.set()

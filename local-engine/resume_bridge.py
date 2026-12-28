@@ -107,6 +107,14 @@ class PauseResumeLocalBridge(StructuredLocalBridge):
             return False, 409, "NO_PAUSABLE_JOB", "There is no active download that can be paused"
         ok, raw_status, raw_code, raw_message = self._invoke_owner(self._pause_active_job)
         if not ok:
+            if raw_code == "CONTROL_REJECTED":
+                # The owner records only a fixed, safe message for a
+                # persistence rejection; never return an OSError/path or
+                # claim a request was accepted.
+                current = self._status_provider()
+                if current.get("pauseStorageError"):
+                    from pause_resume_policy import PAUSE_STORAGE_ERROR
+                    return False, 409, "PAUSE_STATE_NOT_SAVED", PAUSE_STORAGE_ERROR
             return ok, raw_status, raw_code, raw_message
         return True, 202, "PAUSE_REQUESTED", "Active download is stopping at a resumable checkpoint"
 

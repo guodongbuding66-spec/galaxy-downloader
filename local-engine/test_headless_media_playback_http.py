@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from local_download_paths import inspect_download_path
+
 from headless_media_playback_http import (
     HeadlessMediaPlaybackHttpMixin,
     MediaPlaybackTicketRegistry,
@@ -87,12 +89,19 @@ class MediaPlaybackHelpersTests(unittest.TestCase):
         self.assertFalse(registry.valid(token, MEDIA_ID, now=311.0))
 
     def test_playable_source_rejects_non_media(self) -> None:
-        api = SimpleNamespace(context=object())
-        with patch("headless_media_playback_http.resolve_media_item_path", return_value=Path("cover.png")):
-            with self.assertRaises(Exception) as caught:
-                _playable_source(api, MEDIA_ID)
-        self.assertEqual(getattr(caught.exception, "status", None), 415)
-        self.assertEqual(getattr(caught.exception, "code", None), "MEDIA_PLAYBACK_UNSUPPORTED")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            cover = root / "cover.png"
+            cover.write_bytes(b"owned non-media fixture")
+            context = SimpleNamespace(default_download_dir=lambda: root)
+            api = SimpleNamespace(context=context)
+            proof = inspect_download_path(context, cover, capture_read_proof=True).read_proof
+            self.assertIsNotNone(proof)
+            with patch("headless_media_playback_http.resolve_media_item_read_proof", return_value=proof):
+                with self.assertRaises(Exception) as caught:
+                    _playable_source(api, MEDIA_ID)
+            self.assertEqual(getattr(caught.exception, "status", None), 415)
+            self.assertEqual(getattr(caught.exception, "code", None), "MEDIA_PLAYBACK_UNSUPPORTED")
 
 
 class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
@@ -102,6 +111,9 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
         self.root = Path(self.tempdir.name)
         self.video = self.root / "clip.mp4"
         self.video.write_bytes(b"0123456789")
+        context = SimpleNamespace(default_download_dir=lambda: self.root)
+        self.proof = inspect_download_path(context, self.video, capture_read_proof=True).read_proof
+        self.assertIsNotNone(self.proof)
 
     def tearDown(self) -> None:
         _MEDIA_PLAYBACK_TICKETS.clear()
@@ -110,7 +122,7 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
     def _issue_ticket(self) -> dict:
         handler = _Handler()
         handler.path = f"/v1/media/{MEDIA_ID}/playback-ticket"
-        with patch("headless_media_playback_http.resolve_media_item_path", return_value=self.video):
+        with patch("headless_media_playback_http.resolve_media_item_read_proof", return_value=self.proof):
             handler.do_POST()
         self.assertEqual(handler.response[0], 200)
         return handler.response[1]["playback"]
@@ -119,7 +131,7 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
         handler = _Handler()
         handler.authorized = False
         handler.path = f"/v1/media/{MEDIA_ID}/playback-ticket"
-        with patch("headless_media_playback_http.resolve_media_item_path") as resolver:
+        with patch("headless_media_playback_http.resolve_media_item_read_proof") as resolver:
             handler.do_POST()
         self.assertEqual(handler.response, (401, {"ok": False, "error": "unauthorized"}))
         resolver.assert_not_called()
@@ -142,7 +154,7 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
         handler = _Handler()
         handler.headers["Range"] = "bytes=2-5"
         handler.path = f"/v1/media/playback/{ticket}/{MEDIA_ID}"
-        with patch("headless_media_playback_http.resolve_media_item_path", return_value=self.video):
+        with patch("headless_media_playback_http.resolve_media_item_read_proof", return_value=self.proof):
             handler.do_GET()
         self.assertEqual(handler.status, 206)
         self.assertEqual(handler.response_headers["Content-Range"], "bytes 2-5/10")
@@ -156,7 +168,7 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
         ticket = playback["url"].split("/")[4]
         handler = _Handler()
         handler.path = f"/v1/media/playback/{ticket}/{OTHER_MEDIA_ID}"
-        with patch("headless_media_playback_http.resolve_media_item_path") as resolver:
+        with patch("headless_media_playback_http.resolve_media_item_read_proof") as resolver:
             handler.do_GET()
         self.assertEqual(handler.response, (401, {"ok": False, "error": "invalid or expired playback ticket"}))
         resolver.assert_not_called()
@@ -167,7 +179,7 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
         handler = _Handler()
         handler.origin_allowed = False
         handler.path = f"/v1/media/playback/{ticket}/{MEDIA_ID}"
-        with patch("headless_media_playback_http.resolve_media_item_path") as resolver:
+        with patch("headless_media_playback_http.resolve_media_item_read_proof") as resolver:
             handler.do_GET()
         self.assertEqual(handler.response, (401, {"ok": False, "error": "unauthorized"}))
         resolver.assert_not_called()
@@ -178,7 +190,7 @@ class HeadlessMediaPlaybackHttpTests(unittest.TestCase):
         handler = _Handler()
         handler.headers["Range"] = "bytes=99-120"
         handler.path = f"/v1/media/playback/{ticket}/{MEDIA_ID}"
-        with patch("headless_media_playback_http.resolve_media_item_path", return_value=self.video):
+        with patch("headless_media_playback_http.resolve_media_item_read_proof", return_value=self.proof):
             handler.do_GET()
         self.assertEqual(handler.status, 416)
         self.assertEqual(handler.response_headers["Content-Range"], "bytes */10")

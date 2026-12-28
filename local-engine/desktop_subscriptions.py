@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import messagebox, ttk
 from typing import Any
 
 import desktop_ui as ui
 from desktop_hooks import register_after_build_ui_hook, register_desktop_presenter, show_desktop_presenter
+from desktop_design_tokens import LAYOUT, font, target_padding
 from subscription_scheduler import due_subscription_ids, run_auto_check
 from subscriptions import ALLOWED_INTERVALS, add_subscription, check_subscription, delete_subscription, load_subscriptions, update_subscription
 
@@ -33,7 +35,7 @@ def _window_exists(window: tk.Misc | None) -> bool:
 
 def _format_time(value: object) -> str:
     text = str(value or "").strip()
-    return text.replace("T", " ").replace("Z", " UTC")[:22] if text else "未检查"
+    return text.replace("T", " ").replace("Z", " UTC")[:23] if text else "未检查"
 
 
 def _selected(tree: ttk.Treeview, items: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
@@ -44,27 +46,31 @@ def _selected(tree: ttk.Treeview, items: dict[str, dict[str, Any]]) -> dict[str,
 def _edit_subscription_dialog(parent, engine_module, existing: dict[str, Any] | None = None) -> dict[str, Any] | None:
     dialog = tk.Toplevel(parent)
     dialog.title(("编辑" if existing else "新增") + "订阅 · Galaxy Local Engine")
-    dialog.geometry("650x560")
-    dialog.minsize(600, 520)
+    dialog.geometry(f"{min(650, dialog.winfo_screenwidth() - 30)}x{min(560, dialog.winfo_screenheight() - 80)}")
+    dialog.minsize(min(600, dialog.winfo_screenwidth() - 30), min(520, dialog.winfo_screenheight() - 80))
     dialog.configure(bg=ui.BG)
     dialog.transient(parent)
     dialog.grab_set()
 
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
-    shell.pack(fill="both", expand=True)
-    ui._label(shell, "订阅来源", size=15, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(
-        shell,
-        "支持 yt-dlp 可识别的频道、播放列表和用户主页。新增时不会联网；首次检查只建立当前内容基线，不会批量下载旧内容。",
-        size=8,
-        color=ui.MUTED,
-        bg=ui.BG,
-        wraplength=590,
-        justify="left",
-    ).pack(anchor="w", pady=(4, 12))
+    from desktop_native_v17 import _scroll_surface
 
-    card = tk.Frame(shell, bg=ui.PANEL, padx=16, pady=14, highlightthickness=1, highlightbackground=ui.BORDER)
-    card.pack(fill="both", expand=True)
+    shell = tk.Frame(dialog, bg=ui.BG, padx=LAYOUT["section"], pady=LAYOUT["content"])
+    shell.pack(fill="both", expand=True)
+    ui._label(shell, "编辑订阅" if existing else "新增订阅",
+              size="title_sm", weight="bold", bg=ui.BG).pack(anchor="w")
+    # Reserve the action row before the flexible form. A single vertical
+    # viewport lets every field be reached even when DPI doubles.
+    footer = tk.Frame(shell, bg=ui.BG)
+    footer.pack(side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
+    viewport, card = _scroll_surface(shell, bg=ui.PANEL, padding=LAYOUT["content"])
+    viewport.pack(fill="both", expand=True, pady=(LAYOUT["inline"], 0))
+    introduction = ui._label(
+        card,
+        "支持 yt-dlp 可识别的频道、播放列表和用户主页。新增时不会联网；首次检查只建立当前内容基线，不会批量下载旧内容。",
+        size="caption", color=ui.MUTED, anchor="w", justify="left",
+    )
+    introduction.pack(fill="x", pady=(0, LAYOUT["inline"]))
+
     source_var = tk.StringVar(value=str((existing or {}).get("sourceUrl") or ""))
     title_var = tk.StringVar(value=str((existing or {}).get("title") or ""))
     browser_key = str((existing or {}).get("browser") or "none")
@@ -78,11 +84,14 @@ def _edit_subscription_dialog(parent, engine_module, existing: dict[str, Any] | 
     include_audio_var = tk.BooleanVar(value=bool((existing or {}).get("includeAudio", True)))
 
     def label(text: str) -> None:
-        ui._label(card, text, size=8, weight="bold", color=ui.MUTED).pack(anchor="w", pady=(9 if card.winfo_children() else 0, 4))
+        ui._label(card, text, size="body_sm", weight="bold", color=ui.MUTED,
+                  anchor="w", justify="left").pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["micro"]))
 
     def entry(variable: tk.StringVar) -> tk.Entry:
-        widget = tk.Entry(card, textvariable=variable, font=("Segoe UI", 9), bg=ui.BG, fg=ui.TEXT, insertbackground=ui.TEXT, relief="flat", bd=0, highlightthickness=1, highlightbackground=ui.BORDER, highlightcolor=ui.ACCENT)
-        widget.pack(fill="x", ipady=6)
+        widget = ui._entry(card, variable, 1)
+        widget.configure(bg=ui.BG, selectbackground=ui.COLOR["selection_fill"],
+                         selectforeground=ui.COLOR["selection_text"])
+        widget.pack(fill="x", ipady=LAYOUT["inline"])
         return widget
 
     label("频道 / 播放列表 URL")
@@ -90,34 +99,46 @@ def _edit_subscription_dialog(parent, engine_module, existing: dict[str, Any] | 
     label("显示名称（可留空，首次检查后自动读取）")
     entry(title_var)
 
+    label("浏览器登录态")
+    ttk.Combobox(card, textvariable=browser_var, values=tuple(BROWSER_LABELS),
+                 state="readonly", width=1, style="Galaxy.TCombobox").pack(fill="x")
     row = tk.Frame(card, bg=ui.PANEL)
-    row.pack(fill="x", pady=(12, 0))
-    left = tk.Frame(row, bg=ui.PANEL)
-    left.pack(side="left", fill="x", expand=True)
-    right = tk.Frame(row, bg=ui.PANEL)
-    right.pack(side="left", fill="x", expand=True, padx=(18, 0))
-    ui._label(left, "浏览器登录态", size=8, weight="bold", color=ui.MUTED).pack(anchor="w")
-    ttk.Combobox(left, textvariable=browser_var, values=tuple(BROWSER_LABELS), state="readonly", width=22, style="Galaxy.TCombobox").pack(anchor="w", pady=(4, 0))
-    ui._label(right, "自动检查间隔", size=8, weight="bold", color=ui.MUTED).pack(anchor="w")
-    ttk.Combobox(right, textvariable=interval_var, values=tuple(INTERVAL_KEYS), state="readonly", width=12, style="Galaxy.TCombobox").pack(anchor="w", pady=(4, 0))
-
-    quality = tk.Frame(card, bg=ui.PANEL)
-    quality.pack(fill="x", pady=(12, 0))
-    q1 = tk.Frame(quality, bg=ui.PANEL)
-    q1.pack(side="left", fill="x", expand=True)
-    q2 = tk.Frame(quality, bg=ui.PANEL)
-    q2.pack(side="left", fill="x", expand=True, padx=(18, 0))
-    ui._label(q1, "视频画质", size=8, weight="bold", color=ui.MUTED).pack(anchor="w")
-    ttk.Combobox(q1, textvariable=video_var, values=("best", "2160", "1440", "1080", "720", "480"), width=10, style="Galaxy.TCombobox").pack(anchor="w", pady=(4, 0))
-    ui._label(q2, "音频质量", size=8, weight="bold", color=ui.MUTED).pack(anchor="w")
-    ttk.Combobox(q2, textvariable=audio_var, values=("best", "320", "256", "192", "160", "128"), width=10, style="Galaxy.TCombobox").pack(anchor="w", pady=(4, 0))
+    row.pack(fill="x", pady=(LAYOUT["inline"], 0))
+    for column, (name, variable, values, state) in enumerate((
+        ("自动检查间隔", interval_var, tuple(INTERVAL_KEYS), "readonly"),
+        ("视频画质", video_var, ("best", "2160", "1440", "1080", "720", "480"), "normal"),
+        ("音频质量", audio_var, ("best", "320", "256", "192", "160", "128"), "normal"),
+    )):
+        row.grid_columnconfigure(column, weight=1, uniform="subscription-options")
+        group = tk.Frame(row, bg=ui.PANEL)
+        group.grid(row=0, column=column, sticky="nsew", padx=(LAYOUT["inline"] if column else 0, 0))
+        ui._label(group, name, size="body_sm", weight="bold", color=ui.MUTED,
+                  anchor="w").pack(fill="x")
+        ttk.Combobox(group, textvariable=variable, values=values, state=state,
+                     width=1, style="Galaxy.TCombobox").pack(fill="x", pady=(LAYOUT["micro"], 0))
 
     options = tk.Frame(card, bg=ui.PANEL)
-    options.pack(fill="x", pady=(14, 0))
+    options.pack(fill="x", pady=(LAYOUT["inline"], 0))
+    check_metrics = tkfont.Font(master=dialog, font=font("body_sm"))
     for text, variable in (("启用这个订阅", enabled_var), ("发现新内容后自动加入下载队列", auto_var), ("下载视频时包含音频", include_audio_var)):
-        tk.Checkbutton(options, text=text, variable=variable, font=("Segoe UI", 8), bg=ui.PANEL, fg=ui.MUTED, activebackground=ui.PANEL, activeforeground=ui.TEXT, selectcolor=ui.BG, bd=0, highlightthickness=0).pack(anchor="w", pady=2)
+        tk.Checkbutton(options, text=text, variable=variable, font=font("body_sm"), bg=ui.PANEL,
+                       fg=ui.TEXT, activebackground=ui.PANEL, activeforeground=ui.TEXT,
+                       selectcolor=ui.BG, bd=0, highlightthickness=1, highlightbackground=ui.PANEL,
+                       highlightcolor=ui.FOCUS, cursor="hand2", justify="left", anchor="w",
+                       pady=target_padding(check_metrics.metrics("linespace"), compact=True)).pack(fill="x")
 
-    ui._label(card, "自动下载只有在你明确勾选后才会产生后台网络检查；Galaxy 关闭时不会继续轮询。", size=7, color=ui.SUBTLE, wraplength=560, justify="left").pack(anchor="w", pady=(9, 0))
+    note = ui._label(card, "自动下载只有在你明确勾选后才会产生后台网络检查；Galaxy 关闭时不会继续轮询。",
+                     size="caption", color=ui.SUBTLE, anchor="w", justify="left")
+    note.pack(fill="x", pady=(LAYOUT["inline"], 0))
+
+    def wrap_form(event):
+        width = max(1, event.width - 2 * LAYOUT["content"] - LAYOUT["micro"])
+        for widget in (child for child in card.winfo_children() if isinstance(child, tk.Label)):
+            if int(widget.cget("wraplength")) != width:
+                widget.configure(wraplength=width)
+        for child in options.winfo_children():
+            child.configure(wraplength=max(1, width - LAYOUT["page"]))
+    card.bind("<Configure>", wrap_form, add="+")
     result: dict[str, Any] | None = None
 
     def save() -> None:
@@ -139,10 +160,8 @@ def _edit_subscription_dialog(parent, engine_module, existing: dict[str, Any] | 
         }
         dialog.destroy()
 
-    footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(12, 0))
     ui.ActionButton(footer, text="取消", command=dialog.destroy, kind="ghost", compact=True).pack(side="right")
-    ui.ActionButton(footer, text="保存订阅", command=save, kind="primary", compact=True).pack(side="right", padx=(0, 7))
+    ui.ActionButton(footer, text="保存订阅", command=save, kind="primary", compact=True).pack(side="right", padx=(0, LAYOUT["inline"]))
     source_entry.focus_set()
     parent.wait_window(dialog)
     return result
@@ -157,32 +176,126 @@ def _show_subscriptions(window, engine_module) -> None:
     dialog = tk.Toplevel(window)
     window._subscriptions_window = dialog
     dialog.title("订阅与自动下载 · Galaxy Local Engine")
-    dialog.geometry("1020x620")
-    dialog.minsize(820, 480)
+    dialog.geometry(f"{min(1020, dialog.winfo_screenwidth() - 30)}x{min(620, dialog.winfo_screenheight() - 80)}")
+    dialog.minsize(min(820, dialog.winfo_screenwidth() - 30), min(480, dialog.winfo_screenheight() - 80))
     dialog.configure(bg=ui.BG)
     dialog.transient(window)
-    shell = tk.Frame(dialog, bg=ui.BG, padx=20, pady=18)
+    shell = tk.Frame(dialog, bg=ui.BG, padx=LAYOUT["section"], pady=LAYOUT["content"])
     shell.pack(fill="both", expand=True)
-    ui._label(shell, "订阅与自动下载", size=16, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(shell, "频道/播放列表订阅保存在本机。首次检查只建立基线；之后仅处理新条目。自动下载关闭时不会自动联网检查。", size=8, color=ui.MUTED, bg=ui.BG, wraplength=900, justify="left").pack(anchor="w", pady=(4, 12))
-    status_var = tk.StringVar(value="")
-    ui._label(shell, variable=status_var, size=8, weight="bold", color=ui.CYAN, bg=ui.BG).pack(anchor="w", pady=(0, 8))
-    card = tk.Frame(shell, bg=ui.PANEL, padx=12, pady=12, highlightthickness=1, highlightbackground=ui.BORDER)
+    header = tk.Frame(shell, bg=ui.BG)
+    header.pack(fill="x")
+    header.grid_columnconfigure(1, weight=1)
+    ui._label(header, "订阅与自动下载", size="title_sm", weight="bold", bg=ui.BG).grid(row=0, column=0, sticky="w")
+    count_var = tk.StringVar(value="")
+    ui._label(header, variable=count_var, size="body_sm", weight="bold", color=ui.CYAN,
+              bg=ui.BG).grid(row=0, column=1, sticky="e", padx=(LAYOUT["inline"], 0))
+    introduction = ui._label(header, "订阅保存在本机。首次检查仅建立基线；之后仅处理新条目。自动下载关闭时不会自动联网检查。",
+                            size="caption", color=ui.MUTED, bg=ui.BG, anchor="w", justify="left")
+    introduction.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(LAYOUT["micro"], LAYOUT["inline"]))
+
+    def wrap_intro(event):
+        width = max(1, event.width - LAYOUT["micro"])
+        if int(introduction.cget("wraplength")) != width:
+            introduction.configure(wraplength=width)
+    header.bind("<Configure>", wrap_intro, add="+")
+
+    # Fixed footer and bounded feedback precede the expanding list. Long
+    # errors may be read/selected/scrolled without displacing any action.
+    footer = tk.Frame(shell, bg=ui.BG)
+    footer.pack(side="bottom", fill="x", pady=(LAYOUT["inline"], 0))
+    feedback = tk.Frame(shell, bg=ui.BG)
+    feedback.pack(side="bottom", fill="x", pady=(LAYOUT["micro"], 0))
+    feedback.grid_columnconfigure(0, weight=1)
+    status_var = tk.StringVar(value="就绪")
+    status_text = tk.Text(feedback, height=2, width=1, wrap="word", font=font("body_sm"),
+                          bg=ui.BG, fg=ui.MUTED, relief="flat", bd=0, highlightthickness=1,
+                          highlightbackground=ui.BG, highlightcolor=ui.FOCUS,
+                          selectbackground=ui.COLOR["selection_fill"], selectforeground=ui.COLOR["selection_text"],
+                          padx=LAYOUT["micro"], pady=LAYOUT["micro"], takefocus=True, state="disabled")
+    status_scroll = ttk.Scrollbar(feedback, orient="vertical", style="Galaxy.Vertical.TScrollbar", command=status_text.yview)
+    feedback.grid_columnconfigure(1, minsize=status_scroll.winfo_reqwidth())
+    status_text.grid(row=0, column=0, sticky="ew")
+    status_scroll.grid(row=0, column=1, sticky="ns")
+
+    def update_scrollbar(bar, first, last):
+        bar.set(first, last)
+        needed = float(first) > 0 or float(last) < 1
+        if needed and bar.winfo_manager() != "grid":
+            bar.grid()
+        elif not needed and bar.winfo_manager() == "grid":
+            bar.grid_remove()
+
+    status_text.configure(yscrollcommand=lambda first, last: update_scrollbar(status_scroll, first, last))
+
+    def render_status(*_args):
+        value = status_var.get()
+        status_text.configure(state="normal", fg=ui.DANGER if value.startswith("订阅检查失败") else ui.MUTED)
+        status_text.delete("1.0", "end")
+        status_text.insert("end", value)
+        status_text.configure(state="disabled")
+        status_text.yview_moveto(0)
+    status_var.trace_add("write", render_status)
+    render_status()
+
+    def next_control(event):
+        event.widget.tk_focusNext().focus_set()
+        return "break"
+    def previous_control(event):
+        event.widget.tk_focusPrev().focus_set()
+        return "break"
+    status_text.bind("<Tab>", next_control)
+    status_text.bind("<Shift-Tab>", previous_control)
+    status_text.bind("<ISO_Left_Tab>", previous_control)
+
+    def fit_feedback(event):
+        if event.widget is dialog:
+            lines = 1 if event.height < 550 else 2
+            if int(status_text.cget("height")) != lines:
+                status_text.configure(height=lines)
+    dialog.bind("<Configure>", fit_feedback, add="+")
+
+    card = tk.Frame(shell, bg=ui.PANEL, padx=LAYOUT["inline"], pady=LAYOUT["inline"],
+                    highlightthickness=1, highlightbackground=ui.BORDER_SOFT)
     card.pack(fill="both", expand=True)
+    card.grid_rowconfigure(0, weight=1)
+    card.grid_columnconfigure(0, weight=1)
     style = ttk.Style(dialog)
-    style.configure("Galaxy.Subscriptions.Treeview", background=ui.PANEL, fieldbackground=ui.PANEL, foreground=ui.TEXT, rowheight=31, borderwidth=0)
-    style.configure("Galaxy.Subscriptions.Treeview.Heading", background=ui.PANEL_2, foreground=ui.MUTED, relief="flat", font=("Segoe UI", 8, "bold"))
-    style.map("Galaxy.Subscriptions.Treeview", background=[("selected", ui.PANEL_3)], foreground=[("selected", ui.TEXT)])
+    cell_font = font("body_sm")
+    heading_font = font("body_sm", bold=True)
+    cell_metrics = tkfont.Font(master=dialog, font=cell_font)
+    header_metrics = tkfont.Font(master=dialog, font=heading_font)
+    style.configure("Galaxy.Subscriptions.Treeview", background=ui.PANEL, fieldbackground=ui.PANEL,
+                    foreground=ui.TEXT, font=cell_font, rowheight=max(30, cell_metrics.metrics("linespace") + 8), borderwidth=0)
+    style.configure("Galaxy.Subscriptions.Treeview.Heading", background=ui.PANEL_2, foreground=ui.MUTED,
+                    relief="flat", font=heading_font)
+    style.map("Galaxy.Subscriptions.Treeview", background=[("selected", ui.COLOR["selection_fill"])], foreground=[("selected", ui.COLOR["selection_text"])])
     columns = ("title", "source", "enabled", "auto", "interval", "last", "result")
     tree = ttk.Treeview(card, columns=columns, show="headings", style="Galaxy.Subscriptions.Treeview", selectmode="browse")
-    headings = {"title": ("名称", 190), "source": ("来源", 150), "enabled": ("启用", 55), "auto": ("自动下载", 72), "interval": ("间隔", 70), "last": ("最近检查", 150), "result": ("状态", 250)}
+    headings = {"title": ("名称", 190), "source": ("来源", 150), "enabled": ("启用", 60), "auto": ("自动下载", 88),
+                "interval": ("间隔", 90), "last": ("最近检查", 150), "result": ("状态", 230)}
+    fixed_values = {"enabled": ("是", "否"), "auto": ("是", "否"),
+                    "interval": tuple(INTERVAL_LABELS.values()),
+                    "last": ("未检查", "2026-12-26 00:00:00 UTC"),
+                    "result": ("正常", "等待首次检查")}
     for key, (label, width) in headings.items():
+        minimum = max(52, header_metrics.measure(label) + 2 * LAYOUT["inline"],
+                      max((cell_metrics.measure(value) + 2 * LAYOUT["inline"] for value in fixed_values.get(key, ())), default=0))
         tree.heading(key, text=label)
-        tree.column(key, width=width, minwidth=50, stretch=key in {"title", "result"})
-    scrollbar = ttk.Scrollbar(card, orient="vertical", command=tree.yview)
-    tree.configure(yscrollcommand=scrollbar.set)
-    scrollbar.pack(side="right", fill="y")
-    tree.pack(side="left", fill="both", expand=True)
+        tree.column(key, width=max(width, minimum), minwidth=minimum, stretch=False)
+    horizontal_style = "Galaxy.Subscriptions.Horizontal.TScrollbar"
+    style.configure(horizontal_style, troughcolor=ui.PANEL, background=ui.COLOR["scroll_thumb"],
+                    bordercolor=ui.PANEL, lightcolor=ui.COLOR["scroll_thumb"], darkcolor=ui.COLOR["scroll_thumb"],
+                    arrowcolor=ui.MUTED)
+    style.map(horizontal_style, background=[("pressed", ui.COLOR["scroll_thumb_hover"]),
+                                           ("active", ui.COLOR["scroll_thumb_hover"])])
+    vertical = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Galaxy.Vertical.TScrollbar")
+    horizontal = ttk.Scrollbar(card, orient="horizontal", command=tree.xview, style=horizontal_style)
+    card.grid_columnconfigure(1, minsize=vertical.winfo_reqwidth())
+    tree.configure(yscrollcommand=lambda first, last: update_scrollbar(vertical, first, last),
+                   xscrollcommand=lambda first, last: update_scrollbar(horizontal, first, last))
+    tree.grid(row=0, column=0, sticky="nsew")
+    vertical.grid(row=0, column=1, sticky="ns")
+    horizontal.grid(row=1, column=0, sticky="ew")
 
     item_by_iid: dict[str, dict[str, Any]] = {}
     busy = False
@@ -196,9 +309,19 @@ def _show_subscriptions(window, engine_module) -> None:
     def selection_changed(_event=None) -> None:
         item = selected()
         state = ["!disabled"] if item and not busy else ["disabled"]
+        try:
+            focused = dialog.focus_get()
+        except (KeyError, tk.TclError):
+            focused = None  # Tcl-owned combobox popup or departing dialog.
+        enabled = bool(item and not busy)
         for button in (check_button, edit_button, delete_button):
             if button is not None:
                 button.state(state)
+                button.configure(takefocus=enabled, highlightcolor=ui.FOCUS if enabled else ui.COLOR["button_disabled"])
+                if not enabled:
+                    button.configure(highlightbackground=ui.COLOR["button_disabled"])
+                    if focused is button:
+                        tree.focus_set()
 
     def refresh() -> None:
         current = selected()
@@ -222,7 +345,7 @@ def _show_subscriptions(window, engine_module) -> None:
                     break
         if not tree.selection() and tree.get_children():
             tree.selection_set(tree.get_children()[0])
-        status_var.set(f"共 {len(items)} 个订阅 · 自动下载 {sum(1 for item in items if item.get('enabled') and item.get('autoDownload'))} 个")
+        count_var.set(f"共 {len(items)} 个订阅 · 自动下载 {sum(1 for item in items if item.get('enabled') and item.get('autoDownload'))} 个")
         selection_changed()
 
     def add_new() -> None:
@@ -238,7 +361,7 @@ def _show_subscriptions(window, engine_module) -> None:
 
     def edit_selected() -> None:
         item = selected()
-        if not item:
+        if not item or busy:
             return
         values = _edit_subscription_dialog(dialog, engine_module, item)
         if values is None:
@@ -291,8 +414,11 @@ def _show_subscriptions(window, engine_module) -> None:
             def finish() -> None:
                 nonlocal busy
                 busy = False
+                if getattr(window, "_subscriptions_window", None) is not dialog or not _window_exists(dialog):
+                    return  # The check may finish after this particular window closed.
                 refresh()
                 if error:
+                    status_var.set(f"订阅检查失败：{error}")
                     messagebox.showwarning(engine_module.APP_NAME, f"订阅检查失败：\n{error}", parent=dialog)
                 else:
                     status_var.set(message)
@@ -304,16 +430,14 @@ def _show_subscriptions(window, engine_module) -> None:
 
         threading.Thread(target=worker, name="GalaxySubscriptionCheck", daemon=True).start()
 
-    footer = tk.Frame(shell, bg=ui.BG)
-    footer.pack(fill="x", pady=(12, 0))
     ui.ActionButton(footer, text="新增订阅", command=add_new, kind="primary", compact=True).pack(side="left")
     edit_button = ui.ActionButton(footer, text="编辑", command=edit_selected, kind="secondary", compact=True)
-    edit_button.pack(side="left", padx=(7, 0))
+    edit_button.pack(side="left", padx=(LAYOUT["inline"], 0))
     delete_button = ui.ActionButton(footer, text="删除", command=delete_selected, kind="ghost", compact=True)
-    delete_button.pack(side="left", padx=(7, 0))
+    delete_button.pack(side="left", padx=(LAYOUT["inline"], 0))
     check_button = ui.ActionButton(footer, text="立即检查", command=check_selected, kind="secondary", compact=True)
     check_button.pack(side="right")
-    ui.ActionButton(footer, text="刷新", command=refresh, kind="ghost", compact=True).pack(side="right", padx=(0, 7))
+    ui.ActionButton(footer, text="刷新", command=refresh, kind="ghost", compact=True).pack(side="right", padx=(0, LAYOUT["inline"]))
     tree.bind("<<TreeviewSelect>>", selection_changed)
     tree.bind("<Double-1>", lambda _event: edit_selected())
 

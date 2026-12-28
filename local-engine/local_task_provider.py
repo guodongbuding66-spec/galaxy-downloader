@@ -47,6 +47,7 @@ class LocalTaskSnapshot:
     advice: str = ""
     failure_label: str = ""
     actions: tuple[str, ...] = ()
+    recovery_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,7 @@ def _clean_snapshot(snapshot: LocalTaskSnapshot, fallback_label: str) -> LocalTa
         advice=_public_text(snapshot.advice, MAX_ADVICE_CHARS),
         failure_label=_public_text(snapshot.failure_label, MAX_LABEL_CHARS),
         actions=_clean_actions(snapshot.actions),
+        recovery_label=_public_text(snapshot.recovery_label, MAX_LABEL_CHARS),
     )
 
 
@@ -151,6 +153,7 @@ def _task_row(provider: str, snapshot: LocalTaskSnapshot) -> dict[str, object]:
         "detail": snapshot.detail,
         "advice": snapshot.advice,
         "failureLabel": snapshot.failure_label,
+        "recoveryLabel": snapshot.recovery_label,
         "providerName": provider,
         "providerTaskId": snapshot.task_id,
         "providerActions": snapshot.actions,

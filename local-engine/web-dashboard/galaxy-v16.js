@@ -5,35 +5,8 @@
 (() => {
   'use strict';
 
-  const pageMeta = {
-    dashboard: ['快速下载', '粘贴媒体链接，选择质量与登录状态，然后交给本地引擎处理。'],
-    downloads: ['下载队列', '查看当前任务、真实进度与批量控制。'],
-    library: ['媒体库', '检索已完成的本地媒体，并同步文件可用状态。'],
-    transcript: ['字幕与转写', '搜索、整理并导出已索引的字幕与转写内容。'],
-    ai: ['AI 工具', '管理本地 AI 任务、Provider 与提示词。'],
-    subscriptions: ['订阅监控', '持续跟踪频道与播放列表，并按规则筛选新内容。']
-  };
-
-  const title = document.getElementById('viewTitle');
-  const subtitle = document.getElementById('pageSubtitle');
-
-  const syncPageMeta = (key) => {
-    const item = pageMeta[key];
-    if (!item) return;
-    if (title) title.textContent = item[0];
-    if (subtitle) subtitle.textContent = item[1];
-  };
-
-  document.addEventListener('click', (event) => {
-    const nav = event.target.closest('[data-view], [data-ops-view]');
-    if (!nav) return;
-    const key = nav.dataset.view || nav.dataset.opsView;
-    requestAnimationFrame(() => syncPageMeta(key));
-  });
-
   document.body.classList.add('galaxy-first-paint');
   window.setTimeout(() => document.body.classList.remove('galaxy-first-paint'), 700);
-  syncPageMeta('dashboard');
 })();
 ;
 
@@ -201,21 +174,16 @@
     button.click();
   }
 
-  function galleryPageMeta() {
-    const button = document.querySelector('[data-gallery-view="gallery-dl"]');
-    if (!button) return;
-    button.addEventListener('click', () => {
-      window.requestAnimationFrame(() => {
-        if ($('viewTitle')) $('viewTitle').textContent = '原图 / 图集';
-        if ($('pageSubtitle')) $('pageSubtitle').textContent = '批量抓取网页原图、图集，并由受管 gallery-dl 处理归档与续传。';
-      });
-    });
-  }
-
   function installShortcuts() {
     document.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
         event.preventDefault();
+        // The appearance drawer is a modal, not a second navigation surface.
+        // Do not move focus to the quick-download input behind it.
+        if (document.getElementById('skinStudioRoot')?.classList.contains('is-open')) {
+          event.stopImmediatePropagation();
+          return;
+        }
         document.querySelector('[data-view="dashboard"]')?.click();
         window.requestAnimationFrame(() => $('quickSourceUrl')?.focus());
       }
@@ -252,31 +220,14 @@
     if (group.some((node, index) => tail[index] !== node)) nav.append(...group);
   }
 
-  function dynamicPageMeta() {
-    document.addEventListener('click', (event) => {
-      const plugin = event.target.closest('[data-plugin-view="plugins"]');
-      const settings = event.target.closest('[data-settings-view="settings"]');
-      if (plugin) window.requestAnimationFrame(() => {
-        if ($('viewTitle')) $('viewTitle').textContent = '插件';
-        if ($('pageSubtitle')) $('pageSubtitle').textContent = '管理本地插件、能力权限与更新。';
-      });
-      if (settings) window.requestAnimationFrame(() => {
-        if ($('viewTitle')) $('viewTitle').textContent = '设置';
-        if ($('pageSubtitle')) $('pageSubtitle').textContent = '查看本地引擎运行状态、安全配置与可用模块。';
-      });
-    });
-  }
-
   function boot() {
     $('quickDownloadForm')?.addEventListener('submit', submitQuickDownload);
     $('quickPasteButton')?.addEventListener('click', pasteFromClipboard);
     $('quickOpenGallery')?.addEventListener('click', openGallery);
     upgradeGalleryNavigation();
     translateGallerySurface();
-    galleryPageMeta();
     installShortcuts();
     organizeDynamicNavigation();
-    dynamicPageMeta();
     const nav = document.querySelector('.sidebar nav');
     if (nav) new MutationObserver(() => organizeDynamicNavigation()).observe(nav, { childList: true });
   }
@@ -584,6 +535,12 @@
     { id: 'linen', name: '亚麻暗纹', value: 'linear-gradient(135deg, rgba(255,255,255,.025) 25%, transparent 25%) 0 0/18px 18px, linear-gradient(315deg, rgba(255,255,255,.018) 25%, transparent 25%) 0 0/18px 18px, #0e0f10' }
   ];
 
+  // Keep the existing linen shorthand as its durable preset/share value.
+  // The actual wallpaper uses background-image; positions, tile sizes and
+  // the base color in that old shorthand are not valid image layers.
+  const LINEN_BACKGROUND_VALUE = BACKGROUNDS.find(bg=>bg.id==='linen').value;
+  const LINEN_WALLPAPER_IMAGE = 'linear-gradient(135deg, rgba(255,255,255,.025) 25%, transparent 25%), linear-gradient(315deg, rgba(255,255,255,.018) 25%, transparent 25%), linear-gradient(#0e0f10, #0e0f10)';
+  const DEFAULT_VISIBLE_BACKGROUND_OPACITY = 0.18;
   const DEFAULT_STATE = clone(PRESETS[0]);
   DEFAULT_STATE.customName = '我的皮肤';
 
@@ -592,6 +549,11 @@
   let drawer = null;
   let lastFocused = null;
   let saveTimer = null;
+  let wallpaperUploadGeneration = 0;
+
+  // An accepted replacement/undo supersedes pending local image work.
+  // Other live visual-parameter changes and closing the drawer do not.
+  function invalidateWallpaperUpload() { wallpaperUploadGeneration++; }
 
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
   function clamp(value, min, max) { return Math.min(max, Math.max(min, Number(value))); }
@@ -640,7 +602,7 @@
     out.background = {
       type: ['none','gradient','image','url'].includes(bg.type) ? bg.type : 'none',
       value: String(bg.value || '').slice(0, 5500000),
-      opacity: clamp(bg.opacity ?? 0.18, 0, 0.85),
+      opacity: clamp(bg.opacity ?? DEFAULT_VISIBLE_BACKGROUND_OPACITY, 0, 0.85),
       blur: clamp(bg.blur ?? 0, 0, 28),
       zoom: clamp(bg.zoom ?? 100, 80, 180),
       position: ['center','top','bottom','left','right'].includes(bg.position) ? bg.position : 'center'
@@ -658,11 +620,15 @@
       return normalizeState(preset);
     } catch { return normalizeState(DEFAULT_STATE); }
   }
+  function flushPendingSave() {
+    if (saveTimer === null) return;
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); localStorage.setItem(LEGACY_THEME_KEY, state.base); } catch {}
+  }
   function scheduleSave() {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); localStorage.setItem(LEGACY_THEME_KEY, state.base); } catch {}
-    }, 80);
+    saveTimer = setTimeout(flushPendingSave, 80);
   }
   function setVar(name, value) { document.documentElement.style.setProperty(name, value); }
   function fontFamilyValue(kind) {
@@ -722,16 +688,26 @@
     setVar('--gle-font-family', fontFamilyValue(state.fontFamily));
     setVar('--gle-wallpaper-opacity', String(state.background.opacity));
     setVar('--gle-wallpaper-blur', `${state.background.blur}px`);
-    setVar('--gle-wallpaper-size', `${state.background.zoom}%`);
     setVar('--gle-wallpaper-position', state.background.position);
 
-    let bgImage = 'none';
-    if (state.background.type === 'gradient' && state.background.value) bgImage = state.background.value;
-    else if ((state.background.type === 'image' || state.background.type === 'url') && state.background.value) {
+    let bgImage = 'none', bgSize = `${state.background.zoom}%`, bgRepeat = 'no-repeat';
+    if (state.background.type === 'gradient' && state.background.value) {
+      if (state.background.value === LINEN_BACKGROUND_VALUE) {
+        bgImage = LINEN_WALLPAPER_IMAGE;
+        const tile = `${Number((18 * state.background.zoom / 100).toFixed(3))}px`;
+        // Two original 18px texture layers, scaled by the existing zoom,
+        // repeat over a full-size opaque base image. The CSS appends auto
+        // to the last size; ordinary wallpapers retain their old sizing.
+        bgSize = `${tile} ${tile}, ${tile} ${tile}, 100%`;
+        bgRepeat = 'repeat, repeat, no-repeat';
+      } else bgImage = state.background.value;
+    } else if ((state.background.type === 'image' || state.background.type === 'url') && state.background.value) {
       const value = state.background.value.replace(/[\n\r]/g, '');
       bgImage = `url("${value.replace(/"/g, '%22')}")`;
     }
     setVar('--gle-wallpaper-image', bgImage);
+    setVar('--gle-wallpaper-size', bgSize);
+    setVar('--gle-wallpaper-repeat', bgRepeat);
 
     if (persist) scheduleSave();
     syncUi();
@@ -781,27 +757,27 @@
           </div>
         </header>
         <nav class="skin-tabs" aria-label="皮肤设置">
-          <button class="skin-tab is-active" type="button" data-skin-tab="library">主题库</button>
-          <button class="skin-tab" type="button" data-skin-tab="customize">自定义</button>
-          <button class="skin-tab" type="button" data-skin-tab="background">背景</button>
-          <button class="skin-tab" type="button" data-skin-tab="share">导入 / 分享</button>
+          <button class="skin-tab is-active" type="button" data-skin-tab="library" aria-controls="skinPaneLibrary" aria-pressed="true">主题库</button>
+          <button class="skin-tab" type="button" data-skin-tab="customize" aria-controls="skinPaneCustomize" aria-pressed="false">自定义</button>
+          <button class="skin-tab" type="button" data-skin-tab="background" aria-controls="skinPaneBackground" aria-pressed="false">背景</button>
+          <button class="skin-tab" type="button" data-skin-tab="share" aria-controls="skinPaneShare" aria-pressed="false">导入 / 分享</button>
         </nav>
         <div class="skin-scroll">
-          <section class="skin-pane" data-skin-pane="library">
+          <section class="skin-pane" data-skin-pane="library" id="skinPaneLibrary">
             <div class="skin-section-head"><div><h3>精选皮肤</h3><p>一键应用完整视觉方案，可在“自定义”继续微调。</p></div><span class="skin-count">${PRESETS.length} 套</span></div>
             <div class="skin-filter-row" role="group" aria-label="皮肤分类">
-              <button class="skin-filter is-active" data-skin-filter="all" type="button">全部</button>
-              <button class="skin-filter" data-skin-filter="neutral" type="button">中性</button>
-              <button class="skin-filter" data-skin-filter="green" type="button">绿色</button>
-              <button class="skin-filter" data-skin-filter="blue" type="button">蓝灰</button>
-              <button class="skin-filter" data-skin-filter="warm" type="button">暖色</button>
-              <button class="skin-filter" data-skin-filter="purple" type="button">紫灰</button>
-              <button class="skin-filter" data-skin-filter="mono" type="button">黑白</button>
+              <button class="skin-filter is-active" data-skin-filter="all" type="button" aria-pressed="true">全部</button>
+              <button class="skin-filter" data-skin-filter="neutral" type="button" aria-pressed="false">中性</button>
+              <button class="skin-filter" data-skin-filter="green" type="button" aria-pressed="false">绿色</button>
+              <button class="skin-filter" data-skin-filter="blue" type="button" aria-pressed="false">蓝灰</button>
+              <button class="skin-filter" data-skin-filter="warm" type="button" aria-pressed="false">暖色</button>
+              <button class="skin-filter" data-skin-filter="purple" type="button" aria-pressed="false">紫灰</button>
+              <button class="skin-filter" data-skin-filter="mono" type="button" aria-pressed="false">黑白</button>
             </div>
             <div class="skin-library-grid" id="skinLibraryGrid"></div>
           </section>
 
-          <section class="skin-pane is-hidden" data-skin-pane="customize">
+          <section class="skin-pane is-hidden" data-skin-pane="customize" id="skinPaneCustomize">
             <div class="skin-section-head"><div><h3>视觉参数</h3><p>修改颜色、圆角、密度和字体；所有修改即时生效。</p></div><span class="skin-live-dot">实时</span></div>
             <div class="skin-controls-grid">
               ${colorControl('skinAccent','强调色','accent')}
@@ -819,17 +795,17 @@
               ${rangeControl('skinSidebarWidth','侧栏宽度','206','286','2','px')}
             </div>
             <div class="skin-divider"></div>
-            <div class="skin-field-group"><label>信息密度</label><div class="skin-segmented" id="skinDensity"><button type="button" data-value="compact">紧凑</button><button type="button" data-value="standard">标准</button><button type="button" data-value="spacious">宽松</button></div></div>
+            <div class="skin-field-group"><label id="skinDensityLabel">信息密度</label><div class="skin-segmented" id="skinDensity" role="group" aria-labelledby="skinDensityLabel"><button type="button" data-value="compact" aria-pressed="false">紧凑</button><button type="button" data-value="standard" aria-pressed="false">标准</button><button type="button" data-value="spacious" aria-pressed="false">宽松</button></div></div>
             <div class="skin-field-group"><label for="skinFontFamily">界面字体</label><select id="skinFontFamily"><option value="system">系统 UI</option><option value="rounded">现代圆润</option><option value="mono">等宽工作台</option></select></div>
             <div class="skin-contrast-card"><div><strong>可读性检查</strong><span id="skinContrastMeta">—</span></div><span class="skin-contrast-badge" id="skinContrastBadge">—</span></div>
           </section>
 
-          <section class="skin-pane is-hidden" data-skin-pane="background">
+          <section class="skin-pane is-hidden" data-skin-pane="background" id="skinPaneBackground">
             <div class="skin-section-head"><div><h3>工作区背景</h3><p>支持内置氛围、图片上传或远程图片 URL。背景不会修改下载内核。</p></div></div>
             <div class="skin-background-grid" id="skinBackgroundGrid"></div>
             <div class="skin-divider"></div>
-            <div class="skin-upload-zone" id="skinUploadZone" tabindex="0">
-              ${svgIcon('upload')}<div><strong>拖入图片或点击选择</strong><span>JPG / PNG / WebP，自动压缩到适合本地保存的尺寸</span></div>
+            <div class="skin-upload-zone" id="skinUploadZone" tabindex="0" role="button" aria-labelledby="skinUploadTitle" aria-describedby="skinUploadDescription">
+              ${svgIcon('upload')}<div><strong id="skinUploadTitle">拖入图片或点击选择</strong><span id="skinUploadDescription">JPG / PNG / WebP，自动压缩到适合本地保存的尺寸</span></div>
               <input id="skinWallpaperFile" type="file" accept="image/png,image/jpeg,image/webp" hidden>
             </div>
             <div class="skin-field-group"><label for="skinWallpaperUrl">图片 URL</label><div class="skin-inline"><input id="skinWallpaperUrl" type="url" placeholder="https://example.com/background.jpg"><button class="skin-small-button" id="skinApplyUrl" type="button">应用</button></div></div>
@@ -842,7 +818,7 @@
             <button class="skin-secondary-button" id="skinRemoveWallpaper" type="button">移除背景</button>
           </section>
 
-          <section class="skin-pane is-hidden" data-skin-pane="share">
+          <section class="skin-pane is-hidden" data-skin-pane="share" id="skinPaneShare">
             <div class="skin-section-head"><div><h3>导入与分享</h3><p>皮肤是可读 JSON 配置，不修改程序文件，可随时恢复。</p></div></div>
             <div class="skin-field-group"><label for="skinCustomName">皮肤名称</label><input id="skinCustomName" maxlength="80" value="我的皮肤"></div>
             <div class="skin-share-actions"><button class="skin-primary-button" id="skinExportFile" type="button">${svgIcon('download')}导出 .galaxyskin</button><button class="skin-secondary-button" id="skinImportFileButton" type="button">${svgIcon('upload')}导入文件</button><input id="skinImportFile" type="file" accept=".galaxyskin,application/json" hidden></div>
@@ -860,7 +836,7 @@
   }
 
   function colorControl(id, label, key) {
-    return `<label class="skin-color-control"><span>${label}</span><div><input id="${id}" data-skin-color="${key}" type="color"><input class="skin-hex-input" data-skin-hex="${key}" maxlength="7" spellcheck="false"></div></label>`;
+    return `<div class="skin-color-control"><span><label for="${id}">${label}</label></span><div><input id="${id}" data-skin-color="${key}" type="color"><input id="${id}Hex" class="skin-hex-input" data-skin-hex="${key}" aria-label="${label} HEX 十六进制颜色" maxlength="7" spellcheck="false"></div></div>`;
   }
   function rangeControl(id, label, min, max, step, unit) {
     return `<label class="skin-range-control"><span>${label}</span><div><input id="${id}" data-skin-range type="range" min="${min}" max="${max}" step="${step}"><output for="${id}" data-unit="${unit}">—</output></div></label>`;
@@ -876,47 +852,118 @@
   function buildPresetCards(filter = 'all') {
     const grid = document.getElementById('skinLibraryGrid'); if (!grid) return;
     const items = PRESETS.filter(p=>filter==='all'||p.category===filter);
-    grid.innerHTML = items.map(p=>{
-      const colors = [p.canvas,p.surface,p.accent,p.text];
-      return `<button class="skin-preset-card" type="button" data-skin-preset="${p.id}">
-        <span class="skin-preset-preview" style="--p-bg:${p.canvas};--p-surface:${p.surface};--p-accent:${p.accent};--p-text:${p.text}"><i></i><b></b><em></em></span>
-        <span class="skin-preset-copy"><strong>${escapeHtml(p.subtitle)}</strong><small>${escapeHtml(p.name)}</small></span>
-        <span class="skin-palette-dots">${colors.map(c=>`<i style="background:${c}"></i>`).join('')}</span>
-      </button>`;
-    }).join('');
+    grid.innerHTML = items.map(p=>`<button class="skin-preset-card" type="button" data-skin-preset="${p.id}" aria-pressed="false">
+      <span class="skin-preset-preview"><i></i><b></b><em></em></span>
+      <span class="skin-preset-copy"><strong>${escapeHtml(p.subtitle)}</strong><small>${escapeHtml(p.name)}</small></span>
+      <span class="skin-palette-dots"><i></i><i></i><i></i><i></i></span>
+    </button>`).join('');
+    // The strict dashboard CSP rejects HTML style attributes. Apply only
+    // these bundled palette values with CSSOM, including after filter rebuilds.
+    for (const card of grid.querySelectorAll('[data-skin-preset]')) {
+      const preset = items.find(p=>p.id===card.dataset.skinPreset); if (!preset) continue;
+      const colors = [preset.canvas,preset.surface,preset.accent,preset.text];
+      const preview = card.querySelector('.skin-preset-preview');
+      ['--p-bg','--p-surface','--p-accent','--p-text'].forEach((key,index)=>preview.style.setProperty(key,colors[index]));
+      card.querySelectorAll('.skin-palette-dots i').forEach((dot,index)=>{dot.style.backgroundColor=colors[index];});
+    }
     syncUi();
   }
 
   function buildBackgroundCards() {
     const grid = document.getElementById('skinBackgroundGrid'); if (!grid) return;
-    grid.innerHTML = BACKGROUNDS.map(bg=>`<button class="skin-bg-card" type="button" data-skin-background="${bg.id}" title="${bg.name}"><span style="background:${bg.value || '#111315'}"></span><strong>${bg.name}</strong></button>`).join('');
+    grid.innerHTML = BACKGROUNDS.map(bg=>`<button class="skin-bg-card" type="button" data-skin-background="${bg.id}" title="${bg.name}" aria-pressed="false"><span></span><strong>${bg.name}</strong></button>`).join('');
+    for (const card of grid.querySelectorAll('[data-skin-background]')) {
+      const background = BACKGROUNDS.find(bg=>bg.id===card.dataset.skinBackground);
+      if (background) card.querySelector('span').style.background = background.value || '#111315';
+    }
+  }
+
+  // Keep the ordinary keyboard-reachable button groups and their actual
+  // accessible pressed state in sync with the existing visual selection.
+  function setSkinPressed(control, active, className) {
+    control.classList.toggle(className, !!active);
+    control.setAttribute('aria-pressed',String(!!active));
   }
 
   function escapeHtml(text) { return String(text).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+  function bindContinuousSkinEdit(control, readValue, currentValue, applyValue) {
+    let editing = false, pointerId = null, endTimer = null;
+    const end = () => {
+      if (endTimer !== null) clearTimeout(endTimer);
+      endTimer = null; editing = false; pointerId = null;
+    };
+    const endAfterCurrentEvent = () => {
+      if (endTimer !== null) clearTimeout(endTimer);
+      // A native range/color control can emit its final input/change in the
+      // pointer-up event sequence. Preserve the original gesture snapshot
+      // through that sequence, but not into the next user gesture.
+      endTimer = setTimeout(end, 0);
+    };
+    const apply = () => {
+      const next = readValue();
+      if (next === undefined || next === currentValue()) return;
+      if (!editing) { previousState=clone(state); editing=true; }
+      applyValue(next);
+    };
+    control.addEventListener('pointerdown', event=>{end();pointerId=event.pointerId;});
+    // Pointer release can occur outside the control. Only close the gesture
+    // that actually began on this control, not another control's edit.
+    for (const name of ['pointerup','pointercancel']) {
+      window.addEventListener(name,event=>{if(pointerId===event.pointerId)endAfterCurrentEvent();},true);
+    }
+    control.addEventListener('keydown', event=>{if(!event.repeat)end();});
+    control.addEventListener('keyup', endAfterCurrentEvent);
+    control.addEventListener('blur', endAfterCurrentEvent);
+    control.addEventListener('input', apply);
+    control.addEventListener('change', ()=>{apply();end();});
+  }
 
   function bindDrawer() {
     drawer.addEventListener('click', (event) => {
       const close = event.target.closest('[data-skin-close]'); if (close) { closeDrawer(); return; }
       const tab = event.target.closest('[data-skin-tab]'); if (tab) { setTab(tab.dataset.skinTab); return; }
       const filter = event.target.closest('[data-skin-filter]'); if (filter) {
-        drawer.querySelectorAll('[data-skin-filter]').forEach(b=>b.classList.toggle('is-active',b===filter)); buildPresetCards(filter.dataset.skinFilter); return;
+        drawer.querySelectorAll('[data-skin-filter]').forEach(b=>setSkinPressed(b,b===filter,'is-active')); buildPresetCards(filter.dataset.skinFilter); return;
       }
       const presetButton = event.target.closest('[data-skin-preset]'); if (presetButton) {
-        const preset = PRESETS.find(p=>p.id===presetButton.dataset.skinPreset); if (preset) { previousState=clone(state); applyState({...preset,customName:preset.subtitle},{announce:true}); } return;
+        const preset = PRESETS.find(p=>p.id===presetButton.dataset.skinPreset); if (preset) { invalidateWallpaperUpload(); previousState=clone(state); applyState({...preset,customName:preset.subtitle},{announce:true}); } return;
       }
       const bgButton = event.target.closest('[data-skin-background]'); if (bgButton) {
-        const bg = BACKGROUNDS.find(x=>x.id===bgButton.dataset.skinBackground); if (bg) { previousState=clone(state); state.background={...state.background,type:bg.id==='none'?'none':'gradient',value:bg.value}; applyState(state); } return;
+        const bg = BACKGROUNDS.find(x=>x.id===bgButton.dataset.skinBackground);
+        if (bg) {
+          invalidateWallpaperUpload();
+          const old=state.background;
+          // A first built-in choice from an empty zero-opacity background
+          // should be visible. An already active background explicitly set
+          // to zero, ordinary replacement, removal and undo stay unchanged.
+          const opacity=bg.id!=='none'&&old.type==='none'&&old.opacity===0
+            ? DEFAULT_VISIBLE_BACKGROUND_OPACITY : old.opacity;
+          const type=bg.id==='none'?'none':'gradient';
+          if(old.type===type&&old.value===bg.value&&old.opacity===opacity)return;
+          previousState=clone(state);
+          state.background={...old,type,value:bg.value,opacity};
+          // The full preset was modified: do not claim it is still selected.
+          state.id='custom'; state.customName='自定义皮肤'; applyState(state);
+        }
+        return;
       }
       const densityButton = event.target.closest('#skinDensity [data-value]'); if (densityButton) {
-        previousState=clone(state); state.density=densityButton.dataset.value; state.id='custom'; state.customName='自定义皮肤'; applyState(state); return;
+        const next=densityButton.dataset.value;
+        if(['compact','standard','spacious'].includes(next)&&state.density!==next){previousState=clone(state); state.density=next; state.id='custom'; state.customName='自定义皮肤'; applyState(state);} return;
       }
     });
 
-    drawer.querySelectorAll('[data-skin-color]').forEach(input=>input.addEventListener('input',()=>{
-      const key=input.dataset.skinColor; state[key]=safeHex(input.value,state[key]); state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
-    }));
+    drawer.querySelectorAll('[data-skin-color]').forEach(input=>{
+      const key=input.dataset.skinColor;
+      bindContinuousSkinEdit(input,()=>safeHex(input.value,state[key]),()=>state[key],value=>{
+        state[key]=value; state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
+      });
+    });
     drawer.querySelectorAll('[data-skin-hex]').forEach(input=>input.addEventListener('change',()=>{
-      const key=input.dataset.skinHex; if(!isHex(input.value)){input.value=state[key];return;} state[key]=input.value.toUpperCase(); state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
+      const key=input.dataset.skinHex; if(!isHex(input.value)){input.value=state[key];return;}
+      const next=input.value.toUpperCase(); if(next===state[key]){syncColorPair(key);return;}
+      previousState=clone(state); state[key]=next; state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
     }));
 
     const rangeMap = {
@@ -931,14 +978,16 @@
     };
     Object.entries(rangeMap).forEach(([id,[path,parse,format]])=>{
       const el=document.getElementById(id); if(!el)return;
-      el.addEventListener('input',()=>{ setPath(state,path,parse(el.value)); state.id='custom'; state.customName='自定义皮肤'; applyState(state); const out=el.parentElement.querySelector('output'); if(out)out.textContent=format(getPath(state,path)); });
+      bindContinuousSkinEdit(el,()=>{const value=parse(el.value);return Number.isFinite(value)?value:undefined;},()=>getPath(state,path),value=>{
+        setPath(state,path,value); state.id='custom'; state.customName='自定义皮肤'; applyState(state); const out=el.parentElement.querySelector('output'); if(out)out.textContent=format(getPath(state,path));
+      });
     });
 
-    const font=document.getElementById('skinFontFamily'); if(font)font.addEventListener('change',()=>{state.fontFamily=font.value;state.id='custom';state.customName='自定义皮肤';applyState(state);});
-    const pos=document.getElementById('skinWallpaperPosition'); if(pos)pos.addEventListener('change',()=>{state.background.position=pos.value;state.id='custom';applyState(state);});
+    const font=document.getElementById('skinFontFamily'); if(font)font.addEventListener('change',()=>{if(!['system','rounded','mono'].includes(font.value)){font.value=state.fontFamily;return;}if(state.fontFamily===font.value)return;previousState=clone(state);state.fontFamily=font.value;state.id='custom';state.customName='自定义皮肤';applyState(state);});
+    const pos=document.getElementById('skinWallpaperPosition'); if(pos)pos.addEventListener('change',()=>{if(!['center','top','bottom','left','right'].includes(pos.value)){pos.value=state.background.position;return;}if(state.background.position===pos.value)return;previousState=clone(state);state.background.position=pos.value;state.id='custom';applyState(state);});
     const name=document.getElementById('skinCustomName'); if(name)name.addEventListener('input',()=>{state.customName=name.value.trim()||'我的皮肤';scheduleSave();syncShare();});
 
-    const undo=document.getElementById('skinUndoButton'); if(undo)undo.addEventListener('click',()=>{if(previousState){const current=clone(state);applyState(previousState,{announce:true});previousState=current;}else toast('暂无可撤销的皮肤调整');});
+    const undo=document.getElementById('skinUndoButton'); if(undo)undo.addEventListener('click',()=>{invalidateWallpaperUpload();if(previousState){const current=clone(state);applyState(previousState,{announce:true});previousState=current;}else toast('暂无可撤销的皮肤调整');});
     const zone=document.getElementById('skinUploadZone'); const file=document.getElementById('skinWallpaperFile');
     if(zone&&file){
       zone.addEventListener('click',()=>file.click()); zone.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();file.click();}});
@@ -947,8 +996,8 @@
       zone.addEventListener('drop',e=>{const f=e.dataTransfer.files&&e.dataTransfer.files[0]; if(f)handleWallpaperFile(f);});
       file.addEventListener('change',()=>{const f=file.files&&file.files[0];if(f)handleWallpaperFile(f);file.value='';});
     }
-    document.getElementById('skinApplyUrl')?.addEventListener('click',()=>{const input=document.getElementById('skinWallpaperUrl');const value=input.value.trim();if(!/^https:\/\//i.test(value)){toast('请输入 HTTPS 图片地址','error');return;}previousState=clone(state);state.background={...state.background,type:'url',value};state.id='custom';applyState(state);toast('远程背景已应用');});
-    document.getElementById('skinRemoveWallpaper')?.addEventListener('click',()=>{previousState=clone(state);state.background={...state.background,type:'none',value:''};state.id='custom';applyState(state);toast('背景已移除');});
+    document.getElementById('skinApplyUrl')?.addEventListener('click',()=>{const input=document.getElementById('skinWallpaperUrl');const value=input.value.trim();if(!/^https:\/\//i.test(value)){toast('请输入 HTTPS 图片地址','error');return;}invalidateWallpaperUpload();previousState=clone(state);state.background={...state.background,type:'url',value};state.id='custom';applyState(state);toast('远程背景已应用');});
+    document.getElementById('skinRemoveWallpaper')?.addEventListener('click',()=>{invalidateWallpaperUpload();previousState=clone(state);state.background={...state.background,type:'none',value:''};state.id='custom';applyState(state);toast('背景已移除');});
 
     document.getElementById('skinExportFile')?.addEventListener('click',exportFile);
     document.getElementById('skinImportFileButton')?.addEventListener('click',()=>document.getElementById('skinImportFile')?.click());
@@ -956,36 +1005,59 @@
     document.getElementById('skinCopyShare')?.addEventListener('click',copyShare);
     document.getElementById('skinImportStringButton')?.addEventListener('click',()=>{try{importPayload(parseShare(document.getElementById('skinImportString').value.trim()),'分享字符串');}catch(err){setShareStatus(`导入失败：${err.message}`,'error');}});
     document.getElementById('skinImportGithub')?.addEventListener('click',importFromUrl);
-    document.getElementById('skinResetAll')?.addEventListener('click',()=>{previousState=clone(state);applyState({...PRESETS[0],customName:PRESETS[0].subtitle},{announce:true});setShareStatus('已恢复默认皮肤。','ok');});
+    document.getElementById('skinResetAll')?.addEventListener('click',()=>{invalidateWallpaperUpload();previousState=clone(state);applyState({...PRESETS[0],customName:PRESETS[0].subtitle},{announce:true});setShareStatus('已恢复默认皮肤。','ok');});
   }
 
   function setPath(obj,path,value){const parts=path.split('.');let cur=obj;for(let i=0;i<parts.length-1;i++)cur=cur[parts[i]];cur[parts.at(-1)]=value;}
   function getPath(obj,path){return path.split('.').reduce((o,k)=>o?.[k],obj);}
 
   async function handleWallpaperFile(file) {
+    // Selection itself supersedes a prior pending read, including rejected
+    // type/size selections. Late success and failure must both stay silent.
+    const generation = ++wallpaperUploadGeneration;
     if(!/^image\/(png|jpeg|webp)$/i.test(file.type)){toast('仅支持 JPG / PNG / WebP','error');return;}
     if(file.size>18*1024*1024){toast('图片超过 18 MB，请先压缩','error');return;}
     try{
       toast('正在优化背景图片…');
-      const data=await compressImage(file,2560,0.86); previousState=clone(state); state.background={...state.background,type:'image',value:data};state.id='custom';state.customName='自定义皮肤';applyState(state);toast('本地背景已应用','ok');
-    }catch(err){toast(`背景处理失败：${err.message}`,'error');}
+      const data=await compressImage(file,2560,0.86);
+      if(generation!==wallpaperUploadGeneration)return;
+      previousState=clone(state);
+      const old=state.background;
+      const opacity=old.type==='none'&&old.opacity===0 ? DEFAULT_VISIBLE_BACKGROUND_OPACITY : old.opacity;
+      state.background={...old,type:'image',value:data,opacity};
+      state.id='custom';state.customName='自定义皮肤';applyState(state);toast('本地背景已应用','ok');
+    }catch(err){if(generation===wallpaperUploadGeneration)toast(`背景处理失败：${err.message}`,'error');}
   }
 
   function compressImage(file,maxEdge=2560,quality=.86){
     return new Promise((resolve,reject)=>{
-      const img=new Image(); const url=URL.createObjectURL(file);
-      img.onload=()=>{try{let w=img.naturalWidth,h=img.naturalHeight;const scale=Math.min(1,maxEdge/Math.max(w,h));w=Math.max(1,Math.round(w*scale));h=Math.max(1,Math.round(h*scale));const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d',{alpha:false});ctx.drawImage(img,0,0,w,h);URL.revokeObjectURL(url);resolve(canvas.toDataURL('image/jpeg',quality));}catch(e){URL.revokeObjectURL(url);reject(e);}};
-      img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('无法读取图片'));}; img.src=url;
+      // The existing strict img-src allows local data URLs, not blob URLs.
+      // Read only the selected, type/size-checked File; keep decoding and
+      // compression in the browser without modifying CSP or issuing a request.
+      const reader=new FileReader();
+      reader.onerror=reader.onabort=()=>reject(new Error('无法读取图片'));
+      reader.onload=()=>{
+        if(typeof reader.result!=='string'){reject(new Error('无法读取图片'));return;}
+        const img=new Image();
+        img.onload=()=>{try{let w=img.naturalWidth,h=img.naturalHeight;const scale=Math.min(1,maxEdge/Math.max(w,h));w=Math.max(1,Math.round(w*scale));h=Math.max(1,Math.round(h*scale));const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d',{alpha:false});ctx.drawImage(img,0,0,w,h);resolve(canvas.toDataURL('image/jpeg',quality));}catch(e){reject(e);}};
+        img.onerror=()=>reject(new Error('无法读取图片'));
+        img.src=reader.result;
+      };
+      reader.readAsDataURL(file);
     });
   }
 
   function setTab(name) {
-    drawer.querySelectorAll('[data-skin-tab]').forEach(b=>b.classList.toggle('is-active',b.dataset.skinTab===name));
+    drawer.querySelectorAll('[data-skin-tab]').forEach(b=>setSkinPressed(b,b.dataset.skinTab===name,'is-active'));
     drawer.querySelectorAll('[data-skin-pane]').forEach(p=>p.classList.toggle('is-hidden',p.dataset.skinPane!==name));
     if(name==='share')syncShare();
   }
   function openDrawer() {
-    injectDrawer(); lastFocused=document.activeElement; drawer.classList.add('is-open'); drawer.setAttribute('aria-hidden','false'); document.body.classList.add('skin-drawer-open');
+    injectDrawer();
+    // Repeating the shortcut must not replace the real opener with an
+    // element inside the modal or move the user's current modal focus.
+    if (drawer.classList.contains('is-open')) return;
+    lastFocused=document.activeElement; drawer.classList.add('is-open'); drawer.setAttribute('aria-hidden','false'); document.body.classList.add('skin-drawer-open');
     setTimeout(()=>drawer.querySelector('.skin-tab.is-active')?.focus(),20);
   }
   function closeDrawer() {
@@ -1000,13 +1072,13 @@
     ['accent','canvas','surface','text','brand'].forEach(syncColorPair);
     const values={skinRadius:state.radius,skinSurfaceOpacity:Math.round(state.surfaceOpacity*100),skinBlur:state.blur,skinFontScale:Math.round(state.fontScale*100),skinSidebarWidth:state.sidebarWidth,skinWallpaperOpacity:Math.round(state.background.opacity*100),skinWallpaperBlur:state.background.blur,skinWallpaperZoom:state.background.zoom};
     Object.entries(values).forEach(([id,value])=>{const el=document.getElementById(id);if(!el)return;el.value=String(value);const out=el.parentElement.querySelector('output');if(out){const unit=out.dataset.unit||'';out.textContent=`${value}${unit}`;}});
-    drawer.querySelectorAll('#skinDensity [data-value]').forEach(b=>b.classList.toggle('is-active',b.dataset.value===state.density));
+    drawer.querySelectorAll('#skinDensity [data-value]').forEach(b=>setSkinPressed(b,b.dataset.value===state.density,'is-active'));
     const font=document.getElementById('skinFontFamily');if(font)font.value=state.fontFamily;
     const pos=document.getElementById('skinWallpaperPosition');if(pos)pos.value=state.background.position;
     const url=document.getElementById('skinWallpaperUrl');if(url)url.value=state.background.type==='url'?state.background.value:'';
     const name=document.getElementById('skinCustomName');if(name&&document.activeElement!==name)name.value=state.customName||'我的皮肤';
-    drawer.querySelectorAll('[data-skin-preset]').forEach(card=>card.classList.toggle('is-selected',card.dataset.skinPreset===state.id));
-    drawer.querySelectorAll('[data-skin-background]').forEach(card=>{const bg=BACKGROUNDS.find(x=>x.id===card.dataset.skinBackground);const selected=state.background.type==='none'?card.dataset.skinBackground==='none':state.background.type==='gradient'&&bg&&bg.value===state.background.value;card.classList.toggle('is-selected',!!selected);});
+    drawer.querySelectorAll('[data-skin-preset]').forEach(card=>setSkinPressed(card,card.dataset.skinPreset===state.id,'is-selected'));
+    drawer.querySelectorAll('[data-skin-background]').forEach(card=>{const bg=BACKGROUNDS.find(x=>x.id===card.dataset.skinBackground);const selected=state.background.type==='none'?card.dataset.skinBackground==='none':state.background.type==='gradient'&&bg&&bg.value===state.background.value;setSkinPressed(card,selected,'is-selected');});
     const current=document.getElementById('skinCurrentLabel');if(current)current.textContent=`${state.customName || state.subtitle || state.name} · ${BASE_THEME_LABELS[state.base] || state.base}`;
     const ratio=contrast(state.text,state.surface);const badge=document.getElementById('skinContrastBadge');const meta=document.getElementById('skinContrastMeta');if(badge){badge.textContent=ratio>=7?'AAA':ratio>=4.5?'AA':'偏低';badge.dataset.level=ratio>=4.5?'ok':'warn';}if(meta)meta.textContent=`正文 / 面板 ${ratio.toFixed(2)}:1`;
     syncShare();
@@ -1026,7 +1098,7 @@
   async function copyShare(){const value=createShare();try{await navigator.clipboard.writeText(value);setShareStatus('分享字符串已复制。','ok');}catch{const el=document.getElementById('skinShareString');el?.select();setShareStatus('浏览器未允许剪贴板，请手动复制。','warn');}}
   function exportFile(){const payload=serializePayload(true);const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${sanitizeFileName(state.customName||'galaxy-skin')}.galaxyskin`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1000);setShareStatus('皮肤文件已导出。','ok');}
   function sanitizeFileName(name){return String(name).replace(/[\\/:*?"<>|]+/g,'-').trim().slice(0,70)||'galaxy-skin';}
-  function importPayload(payload,source='导入'){if(!payload||typeof payload!=='object')throw new Error('皮肤内容无效');if(payload.schema&&payload.schema!=='galaxy-skin')throw new Error('不支持的皮肤格式');previousState=clone(state);const next=normalizeState(payload);next.id='custom';next.customName=String(payload.customName||payload.subtitle||payload.name||'导入皮肤').slice(0,80);applyState(next,{announce:true});setShareStatus(`${source} 已应用。`,'ok');}
+  function importPayload(payload,source='导入'){if(!payload||typeof payload!=='object')throw new Error('皮肤内容无效');if(payload.schema&&payload.schema!=='galaxy-skin')throw new Error('不支持的皮肤格式');previousState=clone(state);const next=normalizeState(payload);next.id='custom';next.customName=String(payload.customName||payload.subtitle||payload.name||'导入皮肤').slice(0,80);invalidateWallpaperUpload();applyState(next,{announce:true});setShareStatus(`${source} 已应用。`,'ok');}
   function normalizeGithubUrl(raw){try{const u=new URL(raw);if(u.hostname==='github.com'){const m=u.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/);if(m)return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}/${m[4]}`;}return u.toString();}catch{return raw;}}
   async function importFromUrl(){const input=document.getElementById('skinGithubUrl');const raw=input.value.trim();if(!/^https:\/\//i.test(raw)){setShareStatus('请输入 HTTPS 皮肤地址。','error');return;}const url=normalizeGithubUrl(raw);setShareStatus('正在获取远程皮肤…','neutral');try{const r=await fetch(url,{headers:{Accept:'application/json,text/plain;q=0.9,*/*;q=0.1'}});if(!r.ok)throw new Error(`HTTP ${r.status}`);const text=await r.text();if(text.length>6*1024*1024)throw new Error('皮肤文件过大');importPayload(JSON.parse(text),'远程皮肤');}catch(err){setShareStatus(`获取失败：${err.message}`,'error');}}
   function setShareStatus(text,tone='neutral'){const el=document.getElementById('skinShareStatus');if(el){el.textContent=text;el.dataset.tone=tone;}}
@@ -1056,6 +1128,10 @@
 
   function boot() {
     applyState(state,{persist:false}); injectTopButton(); injectDrawer(); bindGlobalKeys(); syncSettingsSummary();
+    // Keep 80ms debounce during live adjustments, but never abandon a
+    // pending local skin write when this document is hidden or navigated.
+    window.addEventListener('pagehide',flushPendingSave);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushPendingSave();});
     const observer=new MutationObserver(()=>{injectTopButton();syncSettingsSummary();}); observer.observe(document.body,{childList:true,subtree:true});
   }
 
@@ -1064,8 +1140,8 @@
     presets: PRESETS.map(clone),
     backgrounds: BACKGROUNDS.map(clone),
     getState: ()=>clone(state),
-    apply: value=>applyState(value,{remember:true}),
-    reset: ()=>applyState({...PRESETS[0],customName:PRESETS[0].subtitle},{remember:true}),
+    apply: value=>{invalidateWallpaperUpload();applyState(value,{remember:true});},
+    reset: ()=>{invalidateWallpaperUpload();applyState({...PRESETS[0],customName:PRESETS[0].subtitle},{remember:true});},
     share: createShare,
     parseShare,
     importPayload,

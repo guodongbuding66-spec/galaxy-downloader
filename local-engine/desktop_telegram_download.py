@@ -231,8 +231,8 @@ def build_telegram_download_tab(notebook: ttk.Notebook, dialog: tk.Misc, engine_
     )
     style.map(
         "GalaxyTelegram.Treeview",
-        background=[("selected", ui.ACCENT)],
-        foreground=[("selected", ui.TEXT)],
+        background=[("selected", ui.COLOR["button_primary"])],
+        foreground=[("selected", ui.COLOR["button_primary_text"])],
     )
 
     columns = ("id", "type", "name", "size", "date", "text")

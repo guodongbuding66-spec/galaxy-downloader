@@ -73,7 +73,7 @@ def main():
     args.screens.mkdir(parents=True,exist_ok=True)
     executable=shutil.which("aria2c")
     assert executable
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     runtime=tempfile.TemporaryDirectory(prefix="galaxy-output-fixture-")
     os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     import entrypoint
@@ -191,7 +191,7 @@ def main():
     def select(dialog,title):
         tree=next(w for w in walk(dialog) if isinstance(w,ttk.Treeview))
         def match():
-            return next((r for r in tree.get_children() if "QA "+title in " ".join(map(str,tree.item(r,"values")))),None)
+            return next((r for r in tree.get_children() if "QA "+title in " ".join(map(str,task_center_model_values(tree,r)))),None)
         wait(lambda:bool(match()),"task visible "+title)
         row=match();tree.see(row);tree.selection_set(row);tree.event_generate("<<TreeviewSelect>>");app.update()
 
@@ -316,7 +316,7 @@ def main():
         assert count("/late")==before and not stage.exists()
         current=[r for r in load_history(engine) if r["id"]==key]
         assert len(current)==1 and current[0]["state"]=="completed" and current[0]["filePath"]==str(final)
-        wait(lambda:any("完成" in str(w.item(i,"values")) and "QA late" in str(w.item(i,"values"))
+        wait(lambda:any("完成" in str(w.item(i,"values")) and "QA late" in str(task_center_model_values(w,i))
                         for w in walk(dialog) if isinstance(w,ttk.Treeview) for i in w.get_children()),"rendered success")
         shot("02-late-conflict-retry-published")
         dialog.destroy()

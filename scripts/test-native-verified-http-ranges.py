@@ -47,7 +47,7 @@ def walk(widget):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--screens",type=Path,required=True);args=parser.parse_args();args.screens.mkdir(parents=True,exist_ok=True)
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     runtime=tempfile.TemporaryDirectory(prefix="galaxy-r20-fixture-");os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     import entrypoint
     from task_center import _show_task_center
@@ -138,6 +138,8 @@ def main():
             app.update()
             if pred():return
             time.sleep(.015)
+        app.update_idletasks()
+        ImageGrab.grab(xdisplay=os.environ.get("DISPLAY")).save(args.screens/"timeout.png")
         raise AssertionError(label)
     def new(case,*,connections=16,attempts=1,headers=(),tracked=False,enable=True,name="fixture.bin"):
         s=Aria2TransferSession(Path("aria2-not-needed-for-native").resolve(),Aria2TransferOptions(origin+case,root/case,name,connections=connections,max_attempts=attempts,headers=headers,enable_strong_etag=enable),retry_base_seconds=0)
@@ -173,7 +175,7 @@ def main():
             assert req["range"] and req["ifMatch"]==TAG and not any(req["start"]<b and req["end"]+1>a for a,b,_ in old),req
     def show(case):
         _show_task_center(app,engine);d=app._task_center_window;d.geometry("1366x860+20+12");d.lift();app.update();tree=next(w for w in walk(d) if isinstance(w,ttk.Treeview))
-        def row():return next((r for r in tree.get_children() if "R20 "+case in " ".join(map(str,tree.item(r,"values")))),None)
+        def row():return next((r for r in tree.get_children() if "R20 "+case in " ".join(map(str,task_center_model_values(tree,r)))),None)
         wait_for(lambda:bool(row()),"actual task row "+case);tree.see(row());tree.selection_set(row());tree.event_generate("<<TreeviewSelect>>");app.update();return d
     def click(dialog,label):
         def button():return next((w for w in walk(dialog) if isinstance(w,tk.Button) and w.cget("text")==label and str(w.cget("state"))!="disabled"),None)
@@ -181,10 +183,21 @@ def main():
         assert app.winfo_containing(b.winfo_rootx()+x,b.winfo_rooty()+y) is b,label
         b.event_generate("<Enter>",x=x,y=y);b.event_generate("<ButtonPress-1>",x=x,y=y);app.update();b.event_generate("<ButtonRelease-1>",x=x,y=y);app.update()
     def labels(d):
+        # Read actual mapped glyphs from the new scrollable detail widget,
+        # not hidden model state or an obsolete Label-only assumption.
         texts=[]
         for w in walk(d):
+            if not w.winfo_ismapped():
+                continue
             if isinstance(w,tk.Label):
                 var=str(w.cget("textvariable"));texts.append(str(app.getvar(var)) if var else str(w.cget("text")))
+            elif isinstance(w,tk.Text):
+                raw=w.get("1.0","end-1c")
+                rendered=[]
+                for index,char in enumerate(raw):
+                    box=w.bbox(f"1.0+{index}c")
+                    rendered.append(char if (box and box[0]>=0 and box[1]>=0 and box[0]+box[2]<=w.winfo_width() and box[1]+box[3]<=w.winfo_height()) else "\n")
+                texts.append("".join(rendered))
         return "\n".join(texts)
     def shot(label):
         app.update_idletasks();app.update();ImageGrab.grab(xdisplay=os.environ.get("DISPLAY")).save(args.screens/(label+".png"))
@@ -226,7 +239,7 @@ def main():
             assert not requests["sink"] and not requests["should-not-fetch"]
             if case=="mid-version":assert s._range_checkpoint.verified_bytes>=PREFIX_BYTES+RANGE_BYTES
             if case=="changed":
-                d=show(case);assert "强 ETag" in labels(d);shot("03-validator-change-rejected");old_path=snap.checkpoint_directory;old_digest=SHA((old_path/"fixture.bin").read_bytes());phase[case]=1;before=len(requests[case]);click(d,"从头重试");done=exact(s,B);assert not done.strong_etag_verified and SHA((old_path/"fixture.bin").read_bytes())==old_digest
+                d=show(case);shot("03-validator-change-rejected");assert "强 ETag" in labels(d);old_path=snap.checkpoint_directory;old_digest=SHA((old_path/"fixture.bin").read_bytes());phase[case]=1;before=len(requests[case]);click(d,"从头重试");done=exact(s,B);assert not done.strong_etag_verified and SHA((old_path/"fixture.bin").read_bytes())==old_digest
                 assert len(requests[case])==before+1 and not requests[case][-1]["range"]
                 d.destroy();row=next(r for r in load_history(engine) if r["id"]==key);assert row["state"]=="completed"
             result(case,rejected=True,requests=row_requests(case),error=snap.error,safeManualSingleRestart=(case=="changed"))

@@ -25,9 +25,16 @@ on:
       - 'scripts/test-local-aria2-transfer.py'
       - 'scripts/test-local-aria2-history.py'
       - 'scripts/test-local-aria2-output.py'
+      - 'scripts/test-local-native-media-output-reparse-siblings.py'
       - 'scripts/test-native-aria2-output-safety.py'
       - 'scripts/test-native-aria2-resume-integrity.py'
+      - 'scripts/test-native-bridge-recovery-projection.py'
+      - 'scripts/test-native-recovery-dns.py'
+      - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
+      - 'scripts/test-local-direct-http-pause-write-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-boundaries.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
       - 'scripts/test-native-verified-http-ranges.py'
@@ -71,9 +78,16 @@ on:
       - 'scripts/test-local-aria2-transfer.py'
       - 'scripts/test-local-aria2-history.py'
       - 'scripts/test-local-aria2-output.py'
+      - 'scripts/test-local-native-media-output-reparse-siblings.py'
       - 'scripts/test-native-aria2-output-safety.py'
       - 'scripts/test-native-aria2-resume-integrity.py'
+      - 'scripts/test-native-bridge-recovery-projection.py'
+      - 'scripts/test-native-recovery-dns.py'
+      - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
+      - 'scripts/test-local-direct-http-pause-write-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-boundaries.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
       - 'scripts/test-native-verified-http-ranges.py'
@@ -133,6 +147,26 @@ jobs:
         run: python scripts/test-local-direct-http-stream.py
       - name: Strong HTTP version, byte span and coverage gates
         run: python scripts/test-local-verified-http-ranges.py
+      - name: Actual loopback pause-origin changes and direct write integrity
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: >-
+          python scripts/test-local-direct-http-pause-write-integrity.py
+          --source .
+          --expect-commit "${{ github.sha }}"
+          --out "${{ runner.temp }}/galaxy-native-screens/pause-write-integrity"
+      - name: Actual single HTTP byte receipt, artifact identity and cancellation
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          python -B scripts/test-local-direct-http-receipt-integrity.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/galaxy-native-screens/single-receipt-integrity"
+          python -B scripts/test-local-direct-http-receipt-boundaries.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/galaxy-native-screens/single-receipt-boundaries"
       - name: Actual OS no-replace publication and session output guards
         run: python scripts/test-local-aria2-output.py
       - run: python scripts/test-local-desktop-transfers.py
@@ -144,6 +178,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y aria2 xvfb xauth python3-tk openssl
+      - name: aria2 reparse attribute refusal on owned filesystem fixtures
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          mkdir -p "${{ runner.temp }}/galaxy-native-screens/reparse-aria2"
+          python -B scripts/test-local-native-media-output-reparse-siblings.py --scope aria2 --source "$GITHUB_WORKSPACE" --expect-commit "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" --expect-tree "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^{tree})" --out "${{ runner.temp }}/galaxy-native-screens/reparse-aria2/report.json"
       - name: Real Tk task controls and aria2 integrity
         if: runner.os == 'Linux'
         env:
@@ -168,6 +209,14 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-output-safety.py --screens "${{ runner.temp }}/galaxy-native-screens/output-safety"
           export GALAXY_LOCAL_BRIDGE_PORT=18191
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-resume-integrity.py --screens "${{ runner.temp }}/galaxy-native-screens/resume-integrity"
+          export GALAXY_LOCAL_BRIDGE_PORT=18195
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-aria2-resume-integrity.py --task-geometry 900x580 --tk-scale 2.6667 --screens "${{ runner.temp }}/galaxy-native-screens/resume-integrity-high-dpi"
+          export GALAXY_LOCAL_BRIDGE_PORT=18196
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-bridge-recovery-projection.py --screens "${{ runner.temp }}/galaxy-native-screens/recovery-projection"
+          export GALAXY_LOCAL_BRIDGE_PORT=18197
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-recovery-dns.py --screens "${{ runner.temp }}/galaxy-native-screens/recovery-dns"
+          export GALAXY_LOCAL_BRIDGE_PORT=18198
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-recovery-dormant.py --screens "${{ runner.temp }}/galaxy-native-screens/recovery-dormant"
           export GALAXY_LOCAL_BRIDGE_PORT=18193
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-http-open-cancel.py --screens "${{ runner.temp }}/galaxy-native-screens/http-open-cancel"
           export GALAXY_LOCAL_BRIDGE_PORT=18192
@@ -180,5 +229,13 @@ jobs:
         with:
           name: galaxy-native-transfer-screens
           path: ${{ runner.temp }}/galaxy-native-screens/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload Windows direct HTTP loopback evidence
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: galaxy-native-direct-http-integrity-Windows
+          path: ${{ runner.temp }}/galaxy-native-screens/pause-write-integrity/report.json
           if-no-files-found: warn
           retention-days: 7

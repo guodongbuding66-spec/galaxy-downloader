@@ -917,6 +917,7 @@
         "shownItems": "{shown}/{total} を表示中",
         "collectionSearchPlaceholder": "タイトルを検索...",
         "collectionNoSearchResults": "一致する合集動画が見つかりません",
+        "collectionDownloadSourceUnavailable": "この項目のダウンロード元を確認できなかったため、ダウンロードは開始されませんでした。元のリンクをもう一度解析してください。",
         "articleVideoList": "記事内動画",
         "articleVideoCount": "全 {count} 本の動画",
         "articleVideoUntitled": "動画 {index}",

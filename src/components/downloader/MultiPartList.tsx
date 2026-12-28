@@ -4,6 +4,7 @@ import type { PageInfo } from '@/lib/types';
 import { formatDuration } from '@/lib/utils';
 
 import { CollectionItemActions, type CollectionPreviewMediaType } from './CollectionItemActions';
+import { scopedRowDownloadUrl } from './collection-download-scope';
 import { canPreviewPageAudio, canPreviewPageVideo } from './media-preview';
 import { LOAD_MORE_BATCH, useChunkedMobileList } from './use-chunked-mobile-list';
 import { replaceTemplate } from './result-card-utils';
@@ -13,15 +14,25 @@ const DEFAULT_VISIBLE_PARTS = 100;
 
 export function MultiPartList({
     pages,
+    sourceUrl,
+    platform,
     currentPage,
     onSelectPage,
 }: {
     pages: PageInfo[];
+    sourceUrl: string;
+    platform: string;
     currentPage?: number;
     onSelectPage?: (page: number, mediaType: CollectionPreviewMediaType) => void;
 }) {
     const dict = useDictionary();
     const { loadingKeys, triggerDownload } = useTemporaryDownloadKeys();
+    const downloadRow = (url: string, page: number, type: CollectionPreviewMediaType, key: string) => {
+        const allowed = scopedRowDownloadUrl(url, { url: sourceUrl, platform, currentPage: page }, 'pages', type);
+        if (!allowed) return false;
+        triggerDownload(allowed, key);
+        return true;
+    };
     const {
         canCollapseMobile,
         collapse,
@@ -76,8 +87,8 @@ export function MultiPartList({
                                     videoLoading={loadingKeys.has(videoKey)}
                                     audioLoading={loadingKeys.has(audioKey)}
                                     onPlay={(mediaType) => onSelectPage?.(page.page, mediaType)}
-                                    onDownloadVideo={(url) => triggerDownload(url, videoKey)}
-                                    onDownloadAudio={(url) => triggerDownload(url, audioKey)}
+                                    onDownloadVideo={(url) => downloadRow(url, page.page, 'video', videoKey)}
+                                    onDownloadAudio={(url) => downloadRow(url, page.page, 'audio', audioKey)}
                                 />
                             </div>
                         );

@@ -923,6 +923,7 @@
         "shownItems": "Показано {shown}/{total}",
         "collectionSearchPlaceholder": "Поиск по названию...",
         "collectionNoSearchResults": "Подходящих видео в подборке не найдено",
+        "collectionDownloadSourceUnavailable": "Не удалось подтвердить источник загрузки этого элемента. Загрузка не начата. Повторно разберите исходную ссылку.",
         "articleVideoList": "Видео статьи",
         "articleVideoCount": "Всего {count} видео",
         "articleVideoUntitled": "Видео {index}",

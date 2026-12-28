@@ -6,6 +6,12 @@ on:
     paths:
       - 'local-engine/headless_api.py'
       - 'local-engine/headless_media_api.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/desktop_library.py'
+      - 'scripts/test-local-media-library-query.py'
+      - 'scripts/test-local-media-library-path-identity.py'
       - 'scripts/test-local-headless-media-api.py'
       - '.github/workflows/headless-media-api.yml'
   push:
@@ -14,6 +20,12 @@ on:
     paths:
       - 'local-engine/headless_api.py'
       - 'local-engine/headless_media_api.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/desktop_library.py'
+      - 'scripts/test-local-media-library-query.py'
+      - 'scripts/test-local-media-library-path-identity.py'
       - 'scripts/test-local-headless-media-api.py'
       - '.github/workflows/headless-media-api.yml'
 
@@ -48,3 +60,22 @@ jobs:
 
       - name: Run media API contract
         run: python scripts/test-local-headless-media-api.py
+
+      - name: Verify bounded compound library queries on real SQLite
+        run: python -B scripts/test-local-media-library-query.py --out "${{ runner.temp }}/media-query-report.json"
+
+
+      - name: Verify historical original paths and library alias refusal
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B scripts/test-local-media-library-path-identity.py --out "${{ runner.temp }}/media-path-identity-report.json"
+
+      - name: Upload original library path proof
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: media-library-path-identity
+          path: ${{ runner.temp }}/media-path-identity-report.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -2,31 +2,50 @@
 
 ## Naming
 
-Runtime code uses semantic names. Galaxy Local Engine V1.7 uses a high-contrast graphite native desktop system with one blue action accent; status colors are semantic only. The native EXE is the canonical product surface.
+Runtime code uses semantic names. Galaxy Local Engine uses high-contrast dark graphite and light-gray native desktop palettes with one restrained blue action accent; status colors are semantic only. The native EXE is the canonical product surface.
 
 ## Color
 
-Canonical native Desktop mapping:
+Canonical native Desktop palette mapping (runtime key, dark, light, existing runtime alias).
 
-| Semantic token | Current value | Existing runtime name |
-| --- | --- | --- |
-| `color.bg` | `#0E1116` | `BG` |
-| `color.surface` | `#141922` | `PANEL` |
-| `color.surface.raised` | `#1A2130` | `PANEL_2` |
-| `color.surface.elevated` | `#202A3A` | `PANEL_3` |
-| `color.border` | `#334052` | `BORDER` |
-| `color.border.subtle` | `#273241` | `BORDER_SOFT` |
-| `color.text.primary` | `#F7F9FC` | `TEXT` |
-| `color.text.secondary` | `#C2CAD6` | `MUTED` |
-| `color.text.subtle` | `#8F9AAA` | `SUBTLE` |
-| `color.accent` | `#4F7DFF` | `ACCENT` |
-| `color.accent.hover` | `#6C94FF` | `ACCENT_HOVER` |
-| `color.info` | `#7AB8E8` | `CYAN` |
-| `color.success` | `#65BE92` | `SUCCESS` |
-| `color.warning` | `#D9A85F` | `WARNING` |
-| `color.danger` | `#E27676` | `DANGER` |
-| `color.danger.hover` | `#EB8989` | `DANGER_HOVER` |
-| `color.focus` | `#8EACFF` | dedicated keyboard focus ring |
+Default mode: `dark`. Light-gray is the supported alternative; the user’s saved choice takes effect on reopening the workbench. Both are first-class surfaces, not separate layouts.
+
+| Runtime semantic key | Dark | Light | Existing runtime alias |
+| --- | --- | --- | --- |
+| `bg` | `#0E1116` | `#E8ECF1` | `BG` |
+| `surface` | `#141922` | `#F8FAFC` | `PANEL` |
+| `surface_raised` | `#1A2130` | `#F0F3F7` | `PANEL_2` |
+| `surface_elevated` | `#202A3A` | `#FFFFFF` | `PANEL_3` |
+| `border` | `#334052` | `#778598` | `BORDER` |
+| `border_subtle` | `#273241` | `#D1D9E4` | `BORDER_SOFT` |
+| `text_primary` | `#F7F9FC` | `#172233` | `TEXT` |
+| `text_secondary` | `#C2CAD6` | `#38475A` | `MUTED` |
+| `text_subtle` | `#8F9AAA` | `#58687A` | `SUBTLE` |
+| `accent` | `#4F7DFF` | `#285BC1` | `ACCENT` |
+| `accent_hover` | `#6C94FF` | `#214DA8` | `ACCENT_HOVER` |
+| `info` | `#7AB8E8` | `#245D91` | `CYAN` |
+| `success` | `#65BE92` | `#1D7751` | `SUCCESS` |
+| `warning` | `#D9A85F` | `#805710` | `WARNING` |
+| `danger` | `#E27676` | `#AD3C46` | `DANGER` |
+| `danger_hover` | `#EB8989` | `#963039` | `DANGER_HOVER` |
+| `focus` | `#8EACFF` | `#2557C5` | `FOCUS` |
+| `danger_contrast` | `#2A1013` | `#FFFFFF` | — |
+| `secondary_hover` | `#273244` | `#E3EAF4` | — |
+| `on_accent` | `#FFFFFF` | `#FFFFFF` | — |
+| `button_primary` | `#285BC1` | `#285BC1` | — |
+| `button_primary_hover` | `#3468C9` | `#214DA8` | — |
+| `button_danger` | `#49252C` | `#FDE9EC` | — |
+| `button_danger_hover` | `#5B2B33` | `#F7DDE1` | — |
+| `button_danger_text` | `#F2B1B7` | `#992D3B` | — |
+| `button_disabled` | `#1A2130` | `#E6EBF1` | — |
+| `scroll_thumb` | `#64758A` | `#708198` | — |
+| `scroll_thumb_hover` | `#8699AF` | `#596A83` | — |
+| `button_primary_text` | `#F7F9FC` | `#FFFFFF` | — |
+| `checkmark` | `#F7F9FC` | `#FFFFFF` | — |
+| `media_preview` | `#111827` | `#111827` | — |
+| `media_preview_text` | `#8F9AAA` | `#AFC1D6` | — |
+| `selection_fill` | `#202A3A` | `#285BC1` | — |
+| `selection_text` | `#F7F9FC` | `#FFFFFF` | — |
 
 Rules:
 - Primary text/body contrast takes priority over brand color.
@@ -65,9 +84,9 @@ Weights are regular and bold. Avoid decorative tracked uppercase labels and unne
 
 ## Control sizing
 
-- Normal button vertical padding: 9 px; compact: 7 px.
-- Minimum practical interaction target: 44 px; primary controls target 46 px where native geometry permits it.
-- Keyboard focus uses a dedicated 2 px visible focus ring; hover/press feedback is not conveyed by motion alone.
+- Base vertical button padding: `button_pad_y = 8` px; compact `button_compact_pad_y = 6` px. Increase padding using the measured line height through `target_padding`; these are base values, not fixed hitbox sizes.
+- Minimum practical interaction target: `target_min = 44` px; primary controls target `target_comfortable = 46` px where native geometry permits it.
+- Keyboard focus uses a dedicated `focus_ring_width = 2` px visible focus ring; hover/press feedback is not conveyed by motion alone.
 - Text/select controls remain keyboard/mouse usable and readable under Windows DPI scaling.
 - Icon-only actions require an accessible label/tooltip and a practical hit target.
 

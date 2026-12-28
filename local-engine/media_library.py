@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
 from job_history import load_history
+from local_download_paths import DownloadPath, DownloadReadProof, inspect_download_path
 from runtime_storage import state_dir as runtime_state_dir
 
 DATABASE_FILENAME = "media-library.sqlite3"
@@ -140,19 +141,6 @@ def _safe_source_url(value: object) -> tuple[str, str]:
     return clean[:900], hostname[:160]
 
 
-def _local_download_path(engine_module, value: object) -> Path | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(raw).expanduser().resolve(strict=False)
-        root = Path(engine_module.default_download_dir()).expanduser().resolve(strict=False)
-        candidate.relative_to(root)
-        return candidate
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
 def _media_type(path: Path) -> str:
     extension = path.suffix.lower()
     if extension in _VIDEO_EXTENSIONS:
@@ -176,15 +164,12 @@ def _history_source(item: dict[str, Any]) -> tuple[str, str]:
 def _item_from_history(engine_module, item: object) -> dict[str, Any] | None:
     if not isinstance(item, dict) or str(item.get("state") or "").lower() != "completed":
         return None
-    path = _local_download_path(engine_module, item.get("filePath"))
-    if path is None:
+    checked = inspect_download_path(engine_module, item.get("filePath"))
+    if checked is None:
         return None
-    exists = path.is_file()
-    try:
-        size_bytes = max(0, int(path.stat().st_size)) if exists else 0
-    except OSError:
-        exists = False
-        size_bytes = 0
+    path = checked.path
+    exists = checked.available
+    size_bytes = checked.size
     file_name = _safe_text(item.get("fileName"), 240) or path.name[:240]
     label = _safe_text(item.get("label"), 300)
     title = label if label and label != file_name else path.stem[:300]
@@ -278,8 +263,8 @@ def sync_media_library(engine_module, history_items: Iterable[object] | None = N
             _upsert(connection, value)
         rows = connection.execute("SELECT file_path FROM media_items").fetchall()
         for row in rows:
-            path = _local_download_path(engine_module, row["file_path"])
-            available = 1 if path is not None and path.is_file() else 0
+            checked = inspect_download_path(engine_module, row["file_path"])
+            available = 1 if checked is not None and checked.available else 0
             connection.execute(
                 "UPDATE media_items SET available=?, updated_at=CURRENT_TIMESTAMP WHERE file_path=?",
                 (available, row["file_path"]),
@@ -312,50 +297,77 @@ def _public_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _query_media_items(
+    engine_module, *, text: str, limit: int, offset: int,
+    media_type: str | None, available: bool | None,
+) -> list[dict[str, Any]]:
+    """Apply all predicates before the bounded result window.
+
+    A deterministic ID tail only resolves ties between equal prior sort
+    keys. It doesn't alter their chronological priority.
+    """
+    predicates = []
+    params: list[object] = []
+    if text:
+        # Bound the normalized query before escaping. Cutting an already
+        # escaped pattern can split a literal wildcard/backslash at the limit.
+        escaped = text[:160].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        predicates.append(
+            "(" + " OR ".join(f"{field} LIKE ? ESCAPE '\\'" for field in
+                              ("title", "file_name", "source_host", "tags_json")) + ")"
+        )
+        params.extend([pattern] * 4)
+    if media_type in {"video", "audio", "image", "other"}:
+        predicates.append("media_type=?")
+        params.append(media_type)
+    if available is not None:
+        predicates.append("available=?")
+        params.append(int(available))
+    where = " WHERE " + " AND ".join(predicates) if predicates else ""
+    params.extend((limit, offset))
+    with _LIBRARY_LOCK, closing(_connect(engine_module)) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM media_items{where} "
+            "ORDER BY finished_at DESC, created_at DESC, id ASC LIMIT ? OFFSET ?",
+            params,
+        ).fetchall()
+    return [_public_row(row) for row in rows]
+
+
 def list_media_items(
     engine_module,
     *,
     limit: int = 100,
     offset: int = 0,
     media_type: str | None = None,
+    available: bool | None = None,
 ) -> list[dict[str, Any]]:
-    safe_limit = max(1, min(int(limit), 500))
-    safe_offset = max(0, int(offset))
-    params: list[object] = []
-    where = ""
-    if media_type in {"video", "audio", "image", "other"}:
-        where = " WHERE media_type=?"
-        params.append(media_type)
-    params.extend((safe_limit, safe_offset))
-    with _LIBRARY_LOCK, closing(_connect(engine_module)) as connection:
-        rows = connection.execute(
-            f"SELECT * FROM media_items{where} ORDER BY finished_at DESC, created_at DESC LIMIT ? OFFSET ?",
-            params,
-        ).fetchall()
-    return [_public_row(row) for row in rows]
+    return _query_media_items(
+        engine_module, text="", limit=max(1, min(int(limit), 500)),
+        offset=max(0, int(offset)), media_type=media_type, available=available,
+    )
 
 
-def search_media_items(engine_module, query: object, *, limit: int = 100) -> list[dict[str, Any]]:
+def search_media_items(
+    engine_module, query: object, *, limit: int = 100, offset: int = 0,
+    media_type: str | None = None, available: bool | None = None,
+) -> list[dict[str, Any]]:
     text = " ".join(str(query or "").split()).strip()
     if not text:
-        return list_media_items(engine_module, limit=limit)
-    safe_limit = max(1, min(int(limit), 200))
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")[:160]
-    pattern = f"%{escaped}%"
-    with _LIBRARY_LOCK, closing(_connect(engine_module)) as connection:
-        rows = connection.execute(
-            """
-            SELECT * FROM media_items
-            WHERE title LIKE ? ESCAPE '\\'
-               OR file_name LIKE ? ESCAPE '\\'
-               OR source_host LIKE ? ESCAPE '\\'
-               OR tags_json LIKE ? ESCAPE '\\'
-            ORDER BY finished_at DESC, created_at DESC
-            LIMIT ?
-            """,
-            (pattern, pattern, pattern, pattern, safe_limit),
-        ).fetchall()
-    return [_public_row(row) for row in rows]
+        return list_media_items(
+            engine_module, limit=limit, offset=offset, media_type=media_type, available=available,
+        )
+    # The original 200-result search ceiling is a total result window, not
+    # a per-page allowance. Apply it after filtering the matching records.
+    safe_offset = max(0, int(offset))
+    if safe_offset >= 200:
+        return []
+    safe_limit = min(max(1, int(limit)), 200 - safe_offset)
+    return _query_media_items(
+        engine_module, text=text, limit=safe_limit, offset=safe_offset,
+        media_type=media_type, available=available,
+    )
 
 
 def media_library_summary(engine_module) -> MediaLibrarySummary:
@@ -384,7 +396,7 @@ def media_library_summary(engine_module) -> MediaLibrarySummary:
     )
 
 
-def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
+def _indexed_media_path(engine_module, item_id: object, *, capture_read_proof: bool = False) -> DownloadPath | None:
     clean_id = str(item_id or "").strip()
     if not clean_id:
         return None
@@ -392,8 +404,19 @@ def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
         row = connection.execute("SELECT file_path FROM media_items WHERE id=?", (clean_id,)).fetchone()
     if row is None:
         return None
-    path = _local_download_path(engine_module, row["file_path"])
-    return path if path is not None and path.is_file() else None
+    if capture_read_proof:
+        return inspect_download_path(engine_module, row["file_path"], capture_read_proof=True)
+    return inspect_download_path(engine_module, row["file_path"])
+
+
+def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
+    checked = _indexed_media_path(engine_module, item_id)
+    return checked.path if checked is not None and checked.available else None
+
+
+def resolve_media_item_read_proof(engine_module, item_id: object) -> DownloadReadProof | None:
+    checked = _indexed_media_path(engine_module, item_id, capture_read_proof=True)
+    return checked.read_proof if checked is not None and checked.available else None
 
 
 def set_media_item_tags(engine_module, item_id: object, tags: Iterable[object]) -> tuple[str, ...]:

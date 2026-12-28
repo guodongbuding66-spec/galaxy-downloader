@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from runtime_storage import state_dir as runtime_state_dir
+from local_download_paths import inspect_download_path, stored_download_path
 
 import json
 import re
@@ -15,6 +16,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from batch_identity import batch_identity_from_payload
+from desktop_task_identity import record_task_ui_terminal, task_ui_run
 from failure_policy import classify_failure, sanitize_failure_detail
 from workspace_policy import load_workspace_preferences
 
@@ -179,6 +181,37 @@ def _safe_retry_payload(value: object) -> dict[str, Any]:
                 continue
             continue
         result[key] = None if raw is None else _safe_text(raw, 120)
+    # Only the native Quick intent has the stronger format/login contract.
+    # Preserve its opaque validated IDs on an original-parameters retry,
+    # not URLs, selector expressions, or any extra authentication data.
+    # An incomplete/corrupt Quick record cannot silently become a generic
+    # retry that lets a profile choose a browser or an unrelated format.
+    if value.get("quickFormatIntent") is True:
+        from media_format_catalog import MediaFormatError, validate_format_id
+        try:
+            selected = {}
+            for key in ("videoFormatId", "audioFormatId"):
+                raw = value.get(key)
+                if raw is not None and not isinstance(raw, str):
+                    return {}
+                selected[key] = validate_format_id(raw) if raw is not None else None
+        except MediaFormatError:
+            return {}
+        video, audio = selected["videoFormatId"], selected["audioFormatId"]
+        muxed, include_audio = value.get("selectedVideoHasAudio"), value.get("includeAudio")
+        browser, profile_id = value.get("browser"), value.get("downloadProfileId", "")
+        if (not (video or audio) or type(muxed) is not bool or type(include_audio) is not bool
+                or (muxed and (not video or audio)) or include_audio != bool(audio or muxed)
+                or not isinstance(browser, str) or browser not in {"none", "edge", "chrome", "firefox", "brave"}
+                or not isinstance(profile_id, str) or (profile_id and not re.fullmatch(r"[a-f0-9]{32}", profile_id))):
+            return {}
+        result.update(selected, quickFormatIntent=True, selectedVideoHasAudio=muxed,
+                      downloadProfileId=profile_id)
+        # A format ID of up to 128 characters can be the exact display
+        # quality fallback when the extractor supplied no height/bitrate.
+        for key in ("videoQuality", "audioQuality"):
+            if key in value:
+                result[key] = _safe_text(value[key], 128)
     batch_id, batch_index, batch_size = batch_identity_from_payload(result)
     result.pop("batchId", None)
     result.pop("batchIndex", None)
@@ -192,16 +225,11 @@ def _safe_retry_payload(value: object) -> dict[str, Any]:
     return result
 
 
-def _safe_download_path(engine_module, value: object) -> str:
-    if not value:
-        return ""
-    try:
-        candidate = Path(str(value)).expanduser().resolve(strict=False)
-        root = engine_module.default_download_dir().resolve(strict=False)
-        candidate.relative_to(root)
-        return str(candidate)
-    except (OSError, RuntimeError, ValueError):
-        return ""
+def _safe_download_path(engine_module, value: object, *, preserve_existing: bool = False) -> str:
+    if preserve_existing:
+        return str(stored_download_path(engine_module, value) or "")
+    checked = inspect_download_path(engine_module, value)
+    return str(checked.path) if checked is not None else ""
 
 
 def _failure_fields(detail: str, state: str) -> dict[str, Any]:
@@ -214,7 +242,7 @@ def _failure_fields(detail: str, state: str) -> dict[str, Any]:
     }
 
 
-def _aria2_completed_file(engine_module, value: object) -> str:
+def _aria2_completed_file(engine_module, value: object, *, preserve_existing: bool = False) -> str:
     """Only a confirmed local output, never a filename derived from a URL."""
     if not value:
         return ""
@@ -224,21 +252,22 @@ def _aria2_completed_file(engine_module, value: object) -> str:
         # provider, and never treat a symlink as the completed output.
         if not re.fullmatch(r"[\w .()\-]{1,180}", candidate.name, flags=re.UNICODE):
             return ""
-        if candidate.is_symlink() or not candidate.is_file():
-            return ""
-        return _safe_download_path(engine_module, candidate)
+        if preserve_existing:
+            return str(stored_download_path(engine_module, candidate) or "")
+        checked = inspect_download_path(engine_module, candidate)
+        return str(checked.path) if checked is not None and checked.available else ""
     except (OSError, RuntimeError, ValueError):
         return ""
 
 
-def _clean_aria2_item(engine_module, value: dict[str, Any], state: str) -> dict[str, Any] | None:
+def _clean_aria2_item(engine_module, value: dict[str, Any], state: str, *, preserve_existing: bool = False) -> dict[str, Any] | None:
     task_id = str(value.get("id") or "")
     if not _ARIA2_TASK_ID.fullmatch(task_id):
         return None
     task_type = str(value.get("videoQuality") or "")
     if task_type not in _ARIA2_TYPES:
         task_type = "aria2"
-    file_path = _aria2_completed_file(engine_module, value.get("filePath")) if state == "completed" and task_type in {"HTTP", "HTTPS"} else ""
+    file_path = _aria2_completed_file(engine_module, value.get("filePath"), preserve_existing=preserve_existing) if state == "completed" and task_type in {"HTTP", "HTTPS"} else ""
     file_name = Path(file_path).name if file_path else ""
     try:
         timestamp = datetime.fromisoformat(str(value.get("finishedAt") or "").replace("Z", "+00:00"))
@@ -262,16 +291,16 @@ def _clean_aria2_item(engine_module, value: dict[str, Any], state: str) -> dict[
     }
 
 
-def _clean_item(engine_module, value: object) -> dict[str, Any] | None:
+def _clean_item(engine_module, value: object, *, preserve_existing: bool = False) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     state = str(value.get("state") or "").strip().lower()
     if state not in _TERMINAL_STATES:
         return None
     if value.get("providerId") == "aria2":
-        return _clean_aria2_item(engine_module, value, state)
+        return _clean_aria2_item(engine_module, value, state, preserve_existing=preserve_existing)
     source_url, source_host = _redacted_source_url(value.get("sourceUrl"))
-    file_path = _safe_download_path(engine_module, value.get("filePath"))
+    file_path = _safe_download_path(engine_module, value.get("filePath"), preserve_existing=preserve_existing)
     file_name = _safe_text(value.get("fileName"), 220)
     if file_path and not file_name:
         file_name = Path(file_path).name[:220]
@@ -306,7 +335,7 @@ def _clean_item(engine_module, value: object) -> dict[str, Any] | None:
     return result
 
 
-def load_history(engine_module) -> list[dict[str, Any]]:
+def _read_history(engine_module, *, preserve_existing: bool = False) -> list[dict[str, Any]]:
     path = _history_path(engine_module)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -316,10 +345,15 @@ def load_history(engine_module) -> list[dict[str, Any]]:
     limit = _history_limit(engine_module)
     result: list[dict[str, Any]] = []
     for value in values[:limit]:
-        cleaned = _clean_item(engine_module, value)
+        cleaned = _clean_item(engine_module, value, preserve_existing=preserve_existing)
         if cleaned is not None:
             result.append(cleaned)
     return result
+
+
+def load_history(engine_module) -> list[dict[str, Any]]:
+    # Public history feeds existing file actions, so unsafe paths are hidden.
+    return _read_history(engine_module)
 
 
 def _write_history(engine_module, items: list[dict[str, Any]]) -> None:
@@ -345,18 +379,33 @@ def _write_history(engine_module, items: list[dict[str, Any]]) -> None:
                 pass
 
 
-def append_history(engine_module, item: dict[str, Any]) -> dict[str, Any] | None:
+def history_generation() -> int:
+    # A lock-free snapshot of the monotonic Clear generation. UI compares
+    # before and after its existing history read; it must not wait on fsync.
+    return _HISTORY_GENERATION
+
+
+def append_history(engine_module, item: dict[str, Any], *,
+                   ui_commit: list[tuple[str, str, int]] | None = None) -> dict[str, Any] | None:
     cleaned = _clean_item(engine_module, item)
     if cleaned is None:
         return None
     with _HISTORY_LOCK:
-        history = load_history(engine_module)
+        # Preserve existing raw names on unrelated writes, even while an
+        # old file is temporarily replaced by an unsafe alias.
+        history = _read_history(engine_module, preserve_existing=True)
+        unique_ui_id = (ui_commit is not None and cleaned.get("providerId") != "aria2"
+                        and all(record.get("id") != cleaned["id"] for record in history))
         if cleaned.get("providerId") == "aria2":
             history = [record for record in history if not (
                 record.get("providerId") == "aria2" and record.get("id") == cleaned["id"]
             )]
         history.insert(0, cleaned)
         _write_history(engine_module, history)
+        if unique_ui_id:
+            # The caller publishes this minimal receipt after the lock is
+            # released and append returns successfully. No schema changes.
+            ui_commit.append((cleaned["id"], cleaned["state"], _HISTORY_GENERATION))
     return cleaned
 
 
@@ -384,7 +433,7 @@ def record_aria2_terminal_history(engine_module, task_id: str, task_type: str, s
             })
             if item is None:
                 return generation, "failed"
-            history = [record for record in load_history(engine_module) if not (
+            history = [record for record in _read_history(engine_module, preserve_existing=True) if not (
                 record.get("providerId") == "aria2" and record.get("id") == task_id
             )]
             history.insert(0, item)
@@ -461,6 +510,10 @@ def install_history_policy(engine_module):
 
     def run_job_with_history(window) -> None:
         job = getattr(window, "job", None)
+        try:
+            ui_run = task_ui_run(window, job)
+        except Exception:
+            ui_run = None
         started = time.monotonic()
         original_run_job(window)
         if job is None:
@@ -473,10 +526,16 @@ def install_history_policy(engine_module):
             if state not in _TERMINAL_STATES:
                 return
             last_path = getattr(window, "last_path", None) if state == "completed" or snapshot.get("outputOutcome") == "partial" else None
-            append_history(
-                engine_module,
-                _history_record(engine_module, job, snapshot, last_path, time.monotonic() - started),
-            )
+            item = _history_record(engine_module, job, snapshot, last_path, time.monotonic() - started)
+            if ui_run is None:
+                append_history(engine_module, item)
+                return
+            commits: list[tuple[str, str, int]] = []
+            saved = append_history(engine_module, item, ui_commit=commits)
+            if saved is not None and len(commits) == 1:
+                history_id, committed_state, generation = commits[0]
+                if saved.get("id") == history_id and saved.get("state") == committed_state:
+                    record_task_ui_terminal(window, ui_run, history_id, committed_state, generation)
         except Exception:
             # History must never change the success/failure semantics of a download.
             return

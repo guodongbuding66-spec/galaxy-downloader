@@ -181,8 +181,8 @@ class HeadlessWebDashboardTest(unittest.TestCase):
             b"/v1/jobs/",
         ):
             self.assertIn(route, script)
-        for label in (b"Managed course download", b"Browser login", b"Unsectioned", b"Retry sync"):
-            self.assertIn(label, script)
+        for label in ("授权课程下载", "浏览器登录", "未分章节", "重试同步"):
+            self.assertIn(label.encode('utf-8'), script)
         for private_field in (b"trackingId", b"filePath", b"cookieFile", b"httpHeaders"):
             self.assertNotIn(private_field, script)
         self.assertNotIn(b"https://cdn.", script)
@@ -196,8 +196,8 @@ class HeadlessWebDashboardTest(unittest.TestCase):
             b"/v1/learning/attachments/downloads/",
         ):
             self.assertIn(route, script)
-        for label in (b"Course attachments", b"Download", b"Cancel", b"Downloaded"):
-            self.assertIn(label, script)
+        for label in ("课程附件", "下载", "取消", "已下载"):
+            self.assertIn(label.encode('utf-8'), script)
         self.assertIn(b"learningBrowser", script)
         for private_field in (
             b"trackingId",

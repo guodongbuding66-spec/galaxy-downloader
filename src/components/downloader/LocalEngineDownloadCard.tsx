@@ -58,6 +58,7 @@ import {
   claimLocalDownloadReview, clearLocalDownloadReview, readLocalDownloadReview, type ReceiptReview,
 } from '@/lib/local-download-receipt-review';
 import type { SubtitleTrack, UnifiedParseResult } from '@/lib/types';
+import { currentLocalCollectionSelection, type DownloadScope, type LocalCollectionSelection } from './collection-download-scope';
 
 import {
   LocalEngineAdvancedControls,
@@ -363,10 +364,12 @@ function scopedSubtitles(result: ResultData): SubtitleTrack[] {
 export function LocalEngineDownloadCard({
   result,
   plan,
+  scope = 'result',
   disabled = false,
 }: {
   result: ResultData;
   plan: LocalEngineDownloadPlan;
+  scope?: DownloadScope;
   disabled?: boolean;
 }) {
   const pathname = usePathname();
@@ -405,8 +408,14 @@ export function LocalEngineDownloadCard({
   const [pausing, setPausing] = useState(false);
   const [controllingResumeJobId, setControllingResumeJobId] = useState<string | null>(null);
   const [cancellingQueuedJobId, setCancellingQueuedJobId] = useState<string | null>(null);
-  const [collectionMode, setCollectionMode] = useState<LocalEngineCollectionMode>('single');
-  const [selectedItems, setSelectedItems] = useState<number[]>([currentItem]);
+  const originalSourceUrl = typeof result.url === 'string' ? result.url.trim() : '';
+  const collectionIdentity = JSON.stringify([scope, originalSourceUrl, currentItem, result.currentItemId, collectionItems.map(item => [item.page, item.cid])]);
+  const [collectionSelection, setCollectionSelection] = useState<LocalCollectionSelection>(() => ({ identity: collectionIdentity, mode: 'single', items: [currentItem] }));
+  const { mode: collectionMode, items: selectedItems } = currentLocalCollectionSelection(collectionSelection, collectionIdentity, currentItem, hasCollection);
+  const setSelectedItems = (next: number[] | ((previous: number[]) => number[])) => setCollectionSelection(previous => {
+    const current = currentLocalCollectionSelection(previous, collectionIdentity, currentItem, hasCollection);
+    return { ...current, items: typeof next === 'function' ? next(current.items) : next };
+  });
   const [skipPreviouslyDownloaded, setSkipPreviouslyDownloaded] = useState(false);
   const [advancedOptions, setAdvancedOptions] = useState<LocalEngineAdvancedOptions>(() => ({
     segmentStart: '',
@@ -419,16 +428,14 @@ export function LocalEngineDownloadCard({
     useAria2c: false,
   }));
 
-  const originalSourceUrl = typeof result.url === 'string' ? result.url.trim() : '';
   const singleSourceUrl = scopedSingleSourceUrl(result);
   const sourceUrl = collectionMode === 'single' ? singleSourceUrl : originalSourceUrl;
   const supported = sourceUrl.startsWith('http://') || sourceUrl.startsWith('https://');
 
   useEffect(() => {
-    setCollectionMode('single');
-    setSelectedItems([currentItem]);
+    setCollectionSelection({ identity: collectionIdentity, mode: 'single', items: [currentItem] });
     setLaunchFeedback(null);
-  }, [currentItem, originalSourceUrl]);
+  }, [collectionIdentity, currentItem]);
 
   const refreshBridge = useCallback(async () => {
     const next = await getLocalEngineBridgeStatus();
@@ -506,8 +513,11 @@ export function LocalEngineDownloadCard({
     .replace('{count}', queueCapacity > 0 ? `${queueLength}/${queueCapacity}` : String(queueLength));
 
   const setMode = (mode: LocalEngineCollectionMode) => {
-    setCollectionMode(mode);
-    if (mode === 'selected' && !selectedItems.length) setSelectedItems([currentItem]);
+    if (!hasCollection) return;
+    setCollectionSelection(previous => {
+      const current = currentLocalCollectionSelection(previous, collectionIdentity, currentItem, hasCollection);
+      return { ...current, mode, items: mode === 'selected' && !current.items.length ? [currentItem] : current.items };
+    });
   };
 
   const toggleItem = (page: number) => {

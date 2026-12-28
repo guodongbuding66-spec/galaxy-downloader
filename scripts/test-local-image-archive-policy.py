@@ -1,66 +1,43 @@
 from __future__ import annotations
 
-import json
 import sys
-import tempfile
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "local-engine"))
 
-from image_archive_policy import install_image_archive_policy  # noqa: E402
+from image_archive_policy import build_image_archive_metadata, install_image_archive_policy  # noqa: E402
 
 
-with tempfile.TemporaryDirectory() as temporary:
-    root = Path(temporary)
-    state = {"status": "Ready", "lastPath": None, "detail": ""}
+payload = {
+    "images": ["https://example.com/1.jpg", "https://example.com/2.png"],
+    "title": "demo",
+    "author": "Owned fixture author",
+    "publishedAt": "2026-09-01",
+    "sourceUrl": "https://example.com/post",
+    "platform": "example",
+    "archiveFormat": "cbz",
+}
+metadata = build_image_archive_metadata(payload, ["demo-1.jpg", "demo-2.png"])
+assert metadata["author"] == "Owned fixture author"
+assert metadata["sourceUrl"] == "https://example.com/post"
+assert metadata["archiveFormat"] == "cbz"
+assert metadata["images"] == [
+    {"originalImageUrl": "https://example.com/1.jpg", "localFile": "demo-1.jpg"},
+    {"originalImageUrl": "https://example.com/2.png", "localFile": "demo-2.png"},
+]
+# The actual image worker builds the complete archive inside its private
+# workspace. The installer must no longer wrap a completed output with an
+# unsafe public append or CBZ replace operation. The real image output
+# safety gate checks actual ZIP/CBZ bytes and metadata before publication.
+def run_image_job(payload):
+    return payload
 
-    def set_state(**values):
-        state.update(values)
-
-    def image_job_status():
-        return dict(state)
-
-    def run_image_job(payload):
-        archive_path = root / "demo.zip"
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_STORED) as archive:
-            archive.writestr("demo-1.jpg", b"one")
-            archive.writestr("demo-2.png", b"two")
-            archive.writestr("demo.md", b"# demo")
-        set_state(status="Completed", lastPath=str(archive_path), detail="Saved")
-
-    module = SimpleNamespace(
-        _run_image_job=run_image_job,
-        image_job_status=image_job_status,
-        _set_state=set_state,
-    )
-    install_image_archive_policy(module)
-    module._run_image_job(
-        {
-            "images": ["https://example.com/1.jpg", "https://example.com/2.png"],
-            "title": "demo",
-            "author": "Guo Dong",
-            "publishedAt": "2026-09-01",
-            "sourceUrl": "https://example.com/post",
-            "platform": "example",
-            "archiveFormat": "cbz",
-        }
-    )
-
-    final_path = Path(state["lastPath"])
-    assert final_path.suffix == ".cbz"
-    assert final_path.exists()
-    with zipfile.ZipFile(final_path, "r") as archive:
-        metadata = json.loads(archive.read("metadata.json").decode("utf-8"))
-    assert metadata["author"] == "Guo Dong"
-    assert metadata["sourceUrl"] == "https://example.com/post"
-    assert metadata["platform"] == "example"
-    assert metadata["archiveFormat"] == "cbz"
-    assert metadata["images"] == [
-        {"originalImageUrl": "https://example.com/1.jpg", "localFile": "demo-1.jpg"},
-        {"originalImageUrl": "https://example.com/2.png", "localFile": "demo-2.png"},
-    ]
-
+module = SimpleNamespace(_run_image_job=run_image_job)
+install_image_archive_policy(module)
+assert module._run_image_job is run_image_job
+assert module._galaxy_image_archive_policy_installed is True
+install_image_archive_policy(module)
+assert module._run_image_job is run_image_job
 print("local image archive policy tests OK")

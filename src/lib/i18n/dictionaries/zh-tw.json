@@ -921,6 +921,7 @@
         "shownItems": "已顯示 {shown}/{total}",
         "collectionSearchPlaceholder": "搜尋標題...",
         "collectionNoSearchResults": "找不到符合的合集影片",
+        "collectionDownloadSourceUnavailable": "無法確認此項目的下載來源，未發起下載。請重新解析原始連結。",
         "articleVideoList": "文章影片",
         "articleVideoCount": "共 {count} 個影片",
         "articleVideoUntitled": "影片 {index}",

@@ -15,7 +15,7 @@ from PIL import ImageGrab
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'local-engine'))
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
@@ -153,7 +153,7 @@ def main():
         ui(lambda:button(title).invoke())
     def visible(title):
         tree=next(w for w in walk(app._task_center_window) if isinstance(w,ttk.Treeview))
-        return any(title in ' '.join(map(str,tree.item(i,'values'))) for i in tree.get_children())
+        return any(title in ' '.join(map(str,task_center_model_values(tree,i))) for i in tree.get_children())
     def shot(name,title=None):
         if title:wait(lambda:ui(visible,title),'visible '+title)
         def capture():

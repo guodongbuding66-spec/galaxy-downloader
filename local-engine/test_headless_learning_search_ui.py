@@ -24,7 +24,7 @@ class HeadlessLearningSearchUiTests(unittest.TestCase):
         self.assertIn("lecture.querySelector('strong')", script)
         self.assertIn("section.hidden = !showSection", script)
         self.assertIn("lecture.hidden = !matches", script)
-        self.assertIn("No matching lectures.", script)
+        self.assertIn("未找到匹配的课时。", script)
         self.assertNotIn("fetch(", script)
         self.assertNotIn("setInterval", script)
 

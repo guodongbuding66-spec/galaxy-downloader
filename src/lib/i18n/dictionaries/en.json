@@ -923,6 +923,7 @@
         "shownItems": "Showing {shown}/{total}",
         "collectionSearchPlaceholder": "Search title...",
         "collectionNoSearchResults": "No matching collection videos found",
+        "collectionDownloadSourceUnavailable": "Could not confirm this item's download source. No download was started. Parse the original link again.",
         "articleVideoList": "Article Videos",
         "articleVideoCount": "Total {count} videos",
         "articleVideoUntitled": "Video {index}",

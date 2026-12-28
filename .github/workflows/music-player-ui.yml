@@ -6,8 +6,35 @@ on:
     paths:
       - 'local-engine/web-dashboard/music-player.js'
       - 'local-engine/web-dashboard/music-player.css'
+      - 'local-engine/web-dashboard/galaxy-v16.css'
+      - 'local-engine/web-dashboard/workbench-v18.css'
       - 'local-engine/headless_web_dashboard.py'
       - 'local-engine/test_headless_music_player_ui.py'
+      - 'local-engine/headless_music_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-music-active-fault-wav.py'
+      - 'scripts/test-owned-music-healthy-transport-track.py'
+      - 'scripts/test-owned-music-visual.py'
+      - 'scripts/test-owned-music-visual-theme.py'
+      - 'scripts/test-owned-music-cn-action-label.py'
+      - 'scripts/test-owned-music-zh-localization.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
       - '.github/workflows/music-player-ui.yml'
   push:
     branches:
@@ -15,8 +42,35 @@ on:
     paths:
       - 'local-engine/web-dashboard/music-player.js'
       - 'local-engine/web-dashboard/music-player.css'
+      - 'local-engine/web-dashboard/galaxy-v16.css'
+      - 'local-engine/web-dashboard/workbench-v18.css'
       - 'local-engine/headless_web_dashboard.py'
       - 'local-engine/test_headless_music_player_ui.py'
+      - 'local-engine/headless_music_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-music-active-fault-wav.py'
+      - 'scripts/test-owned-music-healthy-transport-track.py'
+      - 'scripts/test-owned-music-visual.py'
+      - 'scripts/test-owned-music-visual-theme.py'
+      - 'scripts/test-owned-music-cn-action-label.py'
+      - 'scripts/test-owned-music-zh-localization.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
       - '.github/workflows/music-player-ui.yml'
 
 permissions:
@@ -58,3 +112,234 @@ jobs:
 
       - name: Run Music Player UI tests
         run: python local-engine/test_headless_music_player_ui.py
+
+  actual-version-failure:
+    # Real silent PCM, SQLite, HTTP ticket/Range, native browser seek and
+    # explicit user retry; no replaced decoder, media event or HTTP response.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Music playback version failure and explicit user retry
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for entry in 'desktop 1440 900' 'narrow 390 844'; do
+            read -r name width height <<< "$entry"
+            python -B scripts/test-owned-music-active-fault-wav.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --route music --chromium "$chromium" --width "$width" --height "$height" --out "${{ runner.temp }}/music-version-fault/$name"
+          done
+      - name: Upload actual original reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: actual-music-version-fault
+          path: ${{ runner.temp }}/music-version-fault/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-healthy-transport:
+    # Real silent PCM transport, SQLite confirmed position, queue identity,
+    # native seek/pause, volume, natural EOF and repeat semantics.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual healthy native Music transport and persistence
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for entry in 'desktop 1440 900' 'narrow 390 844'; do
+            read -r name width height <<< "$entry"
+            python -B scripts/test-owned-music-healthy-transport-track.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --route music --chromium "$chromium" --width "$width" --height "$height" --out "${{ runner.temp }}/music-healthy/$name"
+          done
+      - name: Upload actual original reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: actual-music-healthy-transport
+          path: ${{ runner.temp }}/music-healthy/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-music-visual:
+    # Real Music controls, computed contrast, measured containment and
+    # both owned decoded audio sources; independent of the functional gate.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Music layout and contrast with real decoded audio
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for entry in 'desktop 1440 900' 'narrow 390 844'; do
+            read -r name width height <<< "$entry"
+            python -B scripts/test-owned-music-visual.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --route music --chromium "$chromium" --width "$width" --height "$height" --out "${{ runner.temp }}/music-visual/$name"
+          done
+      - name: Upload actual original reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: actual-music-visual
+          path: ${{ runner.temp }}/music-visual/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-music-visual-skins:
+    # Explicit built-in skin selection, original real visual/HTTP checks,
+    # selected favorite contrast, hit targets and panel containment.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: desktop-dark, theme: dark, width: 1440, height: 900 }
+          - { name: narrow-dark, theme: dark, width: 390, height: 844 }
+          - { name: small-light, theme: light, width: 320, height: 800 }
+          - { name: small-dark, theme: dark, width: 320, height: 800 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Music skin, selected favorite, hit targets and containment
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-visual-theme.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --route music --chromium "$chromium" --theme "${{ matrix.theme }}" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/music-visual-theme/${{ matrix.name }}"
+      - name: Upload actual original reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: actual-music-visual-theme-${{ matrix.name }}
+          path: ${{ runner.temp }}/music-visual-theme/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-music-zh-localization:
+    # Existing local dashboard declares zh-CN. Real owned silent PCM and
+    # original text fixture, actual UI controls/ARIA, queue and player API.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: desktop, width: 1440, height: 900 }
+          - { name: narrow, width: 390, height: 844 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and Chinese UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Chinese Music built-in text, original content and machine actions
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-zh-localization.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/music-zh-localization"
+      - name: Upload actual Chinese Music screenshots and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: music-zh-localization-${{ matrix.name }}
+          path: ${{ runner.temp }}/music-zh-localization/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-music-cn-action-labels:
+    # Real Chinese button text fragments, per-character glyph containment,
+    # hit-testing, and existing visual/playback controls across six profiles.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: desktop-light, theme: light, width: 1440, height: 900 }
+          - { name: desktop-dark, theme: dark, width: 1440, height: 900 }
+          - { name: narrow-light, theme: light, width: 390, height: 844 }
+          - { name: narrow-dark, theme: dark, width: 390, height: 844 }
+          - { name: small-light, theme: light, width: 320, height: 800 }
+          - { name: small-dark, theme: dark, width: 320, height: 800 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Chinese action glyphs and native visual interaction
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-cn-action-label.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --route music --chromium "$chromium" --theme "${{ matrix.theme }}" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/music-cn-action-label/${{ matrix.name }}"
+      - name: Upload actual original reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: actual-music-cn-action-label-${{ matrix.name }}
+          path: ${{ runner.temp }}/music-cn-action-label/
+          if-no-files-found: warn
+          retention-days: 7

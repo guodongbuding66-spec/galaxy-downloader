@@ -1,0 +1,121 @@
+name: Music Progress Selection Integrity
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/web-dashboard/music-player.js'
+      - 'local-engine/web-dashboard/music-player.css'
+      - 'local-engine/web-dashboard/galaxy-v16.css'
+      - 'local-engine/web-dashboard/workbench-v18.css'
+      - 'local-engine/web-dashboard/app.js'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/headless_music_api.py'
+      - 'local-engine/headless_music_player_http.py'
+      - 'local-engine/headless_music_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/headless_web_dashboard.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-music-direct-switch-race.py'
+      - 'scripts/test-owned-music-healthy-transport-track.py'
+      - 'scripts/test-owned-music-active-fault-wav.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
+      - '.github/workflows/music-progress-selection-race.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'local-engine/web-dashboard/music-player.js'
+      - 'local-engine/web-dashboard/music-player.css'
+      - 'local-engine/web-dashboard/galaxy-v16.css'
+      - 'local-engine/web-dashboard/workbench-v18.css'
+      - 'local-engine/web-dashboard/app.js'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/headless_music_api.py'
+      - 'local-engine/headless_music_player_http.py'
+      - 'local-engine/headless_music_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/headless_web_dashboard.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-music-direct-switch-race.py'
+      - 'scripts/test-owned-music-healthy-transport-track.py'
+      - 'scripts/test-owned-music-active-fault-wav.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
+      - '.github/workflows/music-progress-selection-race.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  actual-selection-progress-race:
+    # Real native timeline, owned silent PCM, real authenticated HTTP, actual
+    # SQLite commits, controlled delay of existing handlers and response delivery.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual direct selection must preserve each track's progress
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-direct-switch-race.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/music-selection-race"
+      - name: Upload actual race timeline and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: music-selection-race-${{ matrix.profile }}
+          path: ${{ runner.temp }}/music-selection-race/
+          if-no-files-found: warn
+          retention-days: 7

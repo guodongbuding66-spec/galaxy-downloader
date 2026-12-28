@@ -6,14 +6,15 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
-from media_library import resolve_media_item_path
+from local_download_paths import DownloadReadError, DownloadReadProof, open_verified_download, verified_download_version
+from media_library import resolve_media_item_read_proof
 
 _PLAYBACK_TTL_SECONDS = 300
 _MAX_ACTIVE_TICKETS = 1024
+_READ_BLOCK_BYTES = 1024 * 1024
 _MEDIA_ID_RE = re.compile(r"^[a-f0-9]{16,64}$")
 _TICKET_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _VIDEO_EXTENSIONS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v", ".avi", ".ts"})
@@ -32,10 +33,12 @@ class MediaPlaybackError(RuntimeError):
 class _PlaybackTicket:
     media_id: str
     expires_at: float
+    proof: DownloadReadProof | None = None
+    descriptor_version: tuple[int, ...] | None = None
 
 
 class MediaPlaybackTicketRegistry:
-    """Process-local, media-scoped tickets for browser Range requests."""
+    """Process-local, media-and-version-scoped tickets for browser Range requests."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -52,7 +55,11 @@ class MediaPlaybackTicketRegistry:
         for token, _entry in oldest[:remove_count]:
             self._tickets.pop(token, None)
 
-    def issue(self, media_id: str, *, now: float | None = None) -> tuple[str, int]:
+    def issue(self, media_id: str, *, proof: DownloadReadProof | None = None,
+              descriptor_version: tuple[int, ...] | None = None,
+              now: float | None = None) -> tuple[str, int]:
+        if (proof is None) != (descriptor_version is None):
+            raise ValueError("playback proof and descriptor version must both be present")
         current = time.monotonic() if now is None else float(now)
         token = secrets.token_urlsafe(32)
         with self._lock:
@@ -60,18 +67,23 @@ class MediaPlaybackTicketRegistry:
             self._tickets[token] = _PlaybackTicket(
                 media_id=media_id,
                 expires_at=current + _PLAYBACK_TTL_SECONDS,
+                proof=proof,
+                descriptor_version=descriptor_version,
             )
         return token, _PLAYBACK_TTL_SECONDS
 
-    def valid(self, token: object, media_id: str, *, now: float | None = None) -> bool:
+    def lookup(self, token: object, media_id: str, *, now: float | None = None) -> _PlaybackTicket | None:
         candidate = str(token or "").strip()
         if not _TICKET_RE.fullmatch(candidate):
-            return False
+            return None
         current = time.monotonic() if now is None else float(now)
         with self._lock:
             self._prune_locked(current)
             entry = self._tickets.get(candidate)
-            return bool(entry and entry.media_id == media_id and entry.expires_at > current)
+            return entry if entry and entry.media_id == media_id and entry.expires_at > current else None
+
+    def valid(self, token: object, media_id: str, *, now: float | None = None) -> bool:
+        return self.lookup(token, media_id, now=now) is not None
 
     def clear(self) -> None:
         with self._lock:
@@ -88,15 +100,15 @@ def _clean_media_id(value: object) -> str:
     return media_id
 
 
-def _playable_source(media_api, media_id: object) -> tuple[str, Path, str]:
+def _playable_source(media_api, media_id: object) -> tuple[str, DownloadReadProof, str]:
     clean = _clean_media_id(media_id)
     context = getattr(media_api, "context", None)
     if context is None:
         raise MediaPlaybackError(503, "media context is unavailable", "MEDIA_PLAYBACK_UNAVAILABLE")
-    source = resolve_media_item_path(context, clean)
+    source = resolve_media_item_read_proof(context, clean)
     if source is None:
         raise MediaPlaybackError(404, "media item not found", "MEDIA_PLAYBACK_NOT_FOUND")
-    suffix = source.suffix.lower()
+    suffix = source.path.suffix.lower()
     if suffix not in _PLAYABLE_EXTENSIONS:
         raise MediaPlaybackError(415, "media item is not playable", "MEDIA_PLAYBACK_UNSUPPORTED")
     media_type = "video" if suffix in _VIDEO_EXTENSIONS else "audio"
@@ -139,14 +151,26 @@ def _parse_single_range(value: object, size: int) -> tuple[int, int] | None:
     return start, min(end, size - 1)
 
 
-def _copy_bytes(source: BinaryIO, target, count: int) -> None:
-    remaining = max(0, int(count))
-    while remaining:
-        chunk = source.read(min(1024 * 1024, remaining))
-        if not chunk:
-            break
-        target.write(chunk)
-        remaining -= len(chunk)
+def _require_version(handle: BinaryIO, proof: DownloadReadProof, version: tuple[int, ...]) -> None:
+    if verified_download_version(handle, proof) != version:
+        raise DownloadReadError("media source changed")
+
+
+def _read_verified_block(handle: BinaryIO, proof: DownloadReadProof,
+                         version: tuple[int, ...], count: int) -> bytes:
+    if not 0 < count <= _READ_BLOCK_BYTES:
+        raise DownloadReadError("invalid media read size")
+    _require_version(handle, proof, version)
+    try:
+        block = handle.read(count)
+    except OSError as exc:
+        raise DownloadReadError("media source changed or is unavailable") from exc
+    # The actual block is not eligible for transmission until its descriptor
+    # has passed the same version check after the read.
+    _require_version(handle, proof, version)
+    if len(block) != count:
+        raise DownloadReadError("media source changed")
+    return block
 
 
 class HeadlessMediaPlaybackHttpMixin:
@@ -168,7 +192,10 @@ class HeadlessMediaPlaybackHttpMixin:
         except MediaPlaybackError as exc:
             self._media_playback_error(exc)
             return
-        if not _MEDIA_PLAYBACK_TICKETS.valid(ticket, clean):
+        entry = _MEDIA_PLAYBACK_TICKETS.lookup(ticket, clean)
+        # Registry-only tokens used for capacity bookkeeping are not HTTP
+        # authorizations unless issuance attached the original source proof.
+        if entry is None or entry.proof is None or entry.descriptor_version is None:
             self._json(401, {"ok": False, "error": "invalid or expired playback ticket"})
             return
         try:
@@ -177,51 +204,95 @@ class HeadlessMediaPlaybackHttpMixin:
             self._media_playback_error(exc)
             return
 
-        try:
-            size = source.stat().st_size
-            byte_range = _parse_single_range(self.headers.get("Range"), size) if not head_only else None
-        except (OSError, ValueError):
-            try:
-                size = max(0, source.stat().st_size)
-            except OSError:
-                size = 0
-            self.send_response(416)
-            self.send_header("Content-Range", f"bytes */{size}")
-            self.send_header("Content-Length", "0")
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            return
-
-        content_type = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
-        if byte_range is None:
-            start, end, status = 0, max(0, size - 1), 200
-            length = size
-        else:
-            start, end = byte_range
-            status = 206
-            length = end - start + 1
-
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(length))
-        self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.end_headers()
-        if head_only:
+        # The original ticket must never authorize a new version merely
+        # because the same library path and ID happen to exist again.
+        if source != entry.proof:
+            self._media_playback_error(MediaPlaybackError(
+                409, "media source changed or is unavailable", "MEDIA_PLAYBACK_SOURCE_CHANGED"))
             return
         try:
-            with source.open("rb") as handle:
-                if start:
-                    handle.seek(start)
-                _copy_bytes(handle, self.wfile, length)
+            handle = open_verified_download(source)
+        except DownloadReadError:
+            self._media_playback_error(MediaPlaybackError(
+                409, "media source changed or is unavailable", "MEDIA_PLAYBACK_SOURCE_CHANGED"))
+            return
+        try:
+            with handle:
+                version = entry.descriptor_version
+                size = source.size
+                try:
+                    _require_version(handle, source, version)
+                except DownloadReadError:
+                    self._media_playback_error(MediaPlaybackError(
+                        409, "media source changed or is unavailable", "MEDIA_PLAYBACK_SOURCE_CHANGED"))
+                    return
+                try:
+                    byte_range = _parse_single_range(self.headers.get("Range"), size) if not head_only else None
+                except ValueError:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.end_headers()
+                    return
+
+                content_type = mimetypes.guess_type(source.path.name)[0] or "application/octet-stream"
+                if byte_range is None:
+                    start, end, status = 0, max(0, size - 1), 200
+                    length = size
+                else:
+                    start, end = byte_range
+                    status = 206
+                    length = end - start + 1
+
+                # Read and verify the first bounded buffer BEFORE success
+                # headers. For small responses it is the entire body.
+                remaining = 0 if head_only else length
+                block = b""
+                try:
+                    if remaining:
+                        if start:
+                            handle.seek(start)
+                        block = _read_verified_block(handle, source, version,
+                                                     min(_READ_BLOCK_BYTES, remaining))
+                    else:
+                        _require_version(handle, source, version)
+                except OSError:
+                    self._media_playback_error(MediaPlaybackError(
+                        409, "media source changed or is unavailable", "MEDIA_PLAYBACK_SOURCE_CHANGED"))
+                    return
+
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(length))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.end_headers()
+                while remaining:
+                    self.wfile.write(block)
+                    remaining -= len(block)
+                    if remaining:
+                        # Do not hold the preceding block while reading its
+                        # successor. No response-sized buffering or disk copy.
+                        del block
+                        try:
+                            block = _read_verified_block(handle, source, version,
+                                                         min(_READ_BLOCK_BYTES, remaining))
+                        except DownloadReadError:
+                            # Success headers are already on the wire. Do not
+                            # send the changed block or another HTTP status;
+                            # closing makes the declared length incomplete.
+                            self.close_connection = True
+                            return
         except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
             return
 
     def do_GET(self) -> None:  # noqa: N802
@@ -261,10 +332,19 @@ class HeadlessMediaPlaybackHttpMixin:
             self._json(503, {"ok": False, "error": "media api is unavailable"})
             return
         try:
-            media_id, _source, media_type = _playable_source(media_api, parts[2])
-            ticket, ttl = _MEDIA_PLAYBACK_TICKETS.issue(media_id)
+            media_id, source, media_type = _playable_source(media_api, parts[2])
+            # Bind only an actually checked descriptor version. No path or
+            # internal proof enters the opaque, short-lived response.
+            with open_verified_download(source) as handle:
+                version = verified_download_version(handle, source)
+            ticket, ttl = _MEDIA_PLAYBACK_TICKETS.issue(
+                media_id, proof=source, descriptor_version=version)
         except MediaPlaybackError as exc:
             self._media_playback_error(exc)
+            return
+        except OSError:
+            self._media_playback_error(MediaPlaybackError(
+                409, "media source changed or is unavailable", "MEDIA_PLAYBACK_SOURCE_CHANGED"))
             return
         self._json(
             200,

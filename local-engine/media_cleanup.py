@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,6 +22,9 @@ class MediaCleanupError(RuntimeError):
 
 class MediaCleanupCancelled(MediaCleanupError):
     pass
+
+
+from media_cleanup_output import CleanupPublication, lexical_output_path, slot_available
 
 
 @dataclass(frozen=True)
@@ -108,7 +112,7 @@ def _manifest_path(output: Path) -> Path:
 
 
 def _output_slot_available(output: Path) -> bool:
-    return not output.exists() and not _manifest_path(output).exists()
+    return slot_available(output, paired=True)
 
 
 def _default_output_path(source: Path, media_kind: str) -> Path:
@@ -124,8 +128,7 @@ def _default_output_path(source: Path, media_kind: str) -> Path:
 
 
 def _validate_output(source: Path, output_path: Path | None, media_kind: str) -> Path:
-    explicit_output = output_path is not None
-    output = (output_path or _default_output_path(source, media_kind)).expanduser().resolve()
+    output = lexical_output_path(output_path or _default_output_path(source, media_kind))
     if output == source:
         raise MediaCleanupError("Cleanup output must not overwrite the original media file")
     if media_kind == "image" and output.suffix.lower() not in SUPPORTED_IMAGE_SUFFIXES:
@@ -133,7 +136,7 @@ def _validate_output(source: Path, output_path: Path | None, media_kind: str) ->
     if media_kind == "video" and output.suffix.lower() not in {".mp4", ".mov", ".mkv", ".webm"}:
         raise MediaCleanupError("Video cleanup output must be MP4, MOV, MKV or WebM")
     output.parent.mkdir(parents=True, exist_ok=True)
-    if explicit_output and not _output_slot_available(output):
+    if not _output_slot_available(output):
         raise MediaCleanupError("Cleanup output already exists; choose a new file name")
     return output
 
@@ -249,16 +252,15 @@ def _parse_progress_seconds(line: str) -> float | None:
     return None
 
 
-def _write_manifest(
+def _manifest_payload(
     source: Path,
     output: Path,
     regions: tuple[CleanupRegion, ...],
     media_kind: str,
     source_sha256: str,
     output_sha256: str,
-) -> Path:
-    manifest = _manifest_path(output)
-    payload = {
+) -> dict:
+    return {
         "schemaVersion": 1,
         "operation": "visible-overlay-cleanup",
         "method": "ffmpeg-delogo",
@@ -274,8 +276,78 @@ def _write_manifest(
         ],
         "note": "Pixels were edited to remove a visible overlay. This tool does not target invisible provenance or authenticity markers.",
     }
-    manifest.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return manifest
+
+
+def _write_manifest(source: Path, output: Path, regions: tuple[CleanupRegion, ...],
+                    media_kind: str, source_sha256: str, output_sha256: str) -> Path:
+    target = _manifest_path(output)
+    with CleanupPublication(target) as publication:
+        publication.write_json(_manifest_payload(source, output, regions, media_kind, source_sha256, output_sha256))
+        publication.commit()
+    return target
+
+
+def _execute_cleanup_ffmpeg(command: list[str], publication: CleanupPublication, probe: MediaProbe,
+                            cancel_event: threading.Event | None, progress_callback: ProgressCallback | None,
+                            *, progress_message: str) -> None:
+    """Only run FFmpeg on private output; no final-name deletion on any error."""
+    publication.prepare_media()
+    # A file rather than a pipe prevents error output from deadlocking while
+    # the video progress stream is being read.
+    with tempfile.TemporaryFile() as stderr_file:
+        try:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr_file,
+                                       text=True, encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise MediaCleanupError(f"Could not start FFmpeg: {exc}") from exc
+        watch_stop = threading.Event()
+        watcher = None
+        if cancel_event is not None:
+            def watch_cancel() -> None:
+                while not watch_stop.wait(0.1):
+                    if cancel_event.is_set():
+                        if process.poll() is None:
+                            process.terminate()
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                process.kill()
+                        return
+            watcher = threading.Thread(target=watch_cancel, name="GalaxyMediaCleanupCancel", daemon=True)
+            watcher.start()
+        progress_ended = False
+        try:
+            if process.stdout is not None:
+                for raw in process.stdout:
+                    line = raw.strip()
+                    if line == "progress=end":
+                        progress_ended = True
+                    seconds = _parse_progress_seconds(line)
+                    if probe.media_kind == "video" and seconds is not None and probe.duration_seconds > 0 and progress_callback:
+                        progress_callback(max(0.0, min(99.0, seconds / probe.duration_seconds * 100.0)), progress_message)
+            return_code = process.wait()
+            publication.check_cancel()
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
+        finally:
+            watch_stop.set()
+            if watcher is not None:
+                watcher.join(timeout=6)
+            if process.stdout is not None:
+                process.stdout.close()
+        stderr_file.seek(0, 2)
+        stderr_size = stderr_file.tell()
+        stderr_file.seek(max(0, stderr_size - 800))
+        detail = stderr_file.read().decode("utf-8", errors="replace").strip()
+        # Some real FFmpeg builds return exit 0 for -n destination collisions
+        # while reporting an error and emitting no terminal progress at all.
+        if return_code != 0 or stderr_size or (probe.media_kind == "video" and not progress_ended):
+            raise MediaCleanupError(detail or "FFmpeg did not confirm a complete cleanup result")
+        publication.assert_identity()
+        publication.confirm_media_entry()
 
 
 def cleanup_visible_overlay(
@@ -290,101 +362,31 @@ def cleanup_visible_overlay(
     source, media_kind = _validate_input(input_path)
     normalized_regions = _normalize_regions(regions)
     output = _validate_output(source, output_path, media_kind)
-    ffmpeg_path = _tool_path(ffmpeg_directory, "ffmpeg")
-    ffprobe_path = _tool_path(ffmpeg_directory, "ffprobe")
-    probe = probe_media(ffprobe_path, source, media_kind)
-    _validate_regions_within_frame(normalized_regions, probe)
+    with CleanupPublication(output, paired=True, cancel_event=cancel_event) as publication:
+        ffmpeg_path = _tool_path(ffmpeg_directory, "ffmpeg")
+        ffprobe_path = _tool_path(ffmpeg_directory, "ffprobe")
+        probe = probe_media(ffprobe_path, source, media_kind)
+        _validate_regions_within_frame(normalized_regions, probe)
+        source_sha256 = _sha256(source)
+        publication.check_cancel()
+        if progress_callback:
+            progress_callback(0.0, "Preparing visible overlay cleanup")
 
-    source_sha256 = _sha256(source)
-    if cancel_event is not None and cancel_event.is_set():
-        raise MediaCleanupCancelled("Visible overlay cleanup was cancelled")
-    if progress_callback:
-        progress_callback(0.0, "Preparing visible overlay cleanup")
-
-    command = build_cleanup_command(ffmpeg_path, source, output, normalized_regions, media_kind)
-    try:
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except OSError as exc:
-        raise MediaCleanupError(f"Could not start FFmpeg: {exc}") from exc
-
-    cancel_watch_stop = threading.Event()
-    cancel_watch: threading.Thread | None = None
-    if cancel_event is not None:
-        def watch_cancel() -> None:
-            while not cancel_watch_stop.wait(0.1):
-                if not cancel_event.is_set():
-                    continue
-                if process.poll() is None:
-                    process.terminate()
-                    try:
-                        process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                return
-
-        cancel_watch = threading.Thread(
-            target=watch_cancel,
-            name="GalaxyMediaCleanupCancel",
-            daemon=True,
-        )
-        cancel_watch.start()
-
-    try:
-        if media_kind == "video" and process.stdout is not None:
-            for raw_line in process.stdout:
-                seconds = _parse_progress_seconds(raw_line.strip())
-                if seconds is not None and probe.duration_seconds > 0:
-                    percent = max(0.0, min(99.0, seconds / probe.duration_seconds * 100.0))
-                    if progress_callback:
-                        progress_callback(percent, "Cleaning video frames")
-
-        return_code = process.wait()
-        stderr = process.stderr.read() if process.stderr is not None else ""
-        if cancel_event is not None and cancel_event.is_set():
-            raise MediaCleanupCancelled("Visible overlay cleanup was cancelled")
-    except BaseException:
-        if process.poll() is None:
-            process.kill()
-        output.unlink(missing_ok=True)
-        raise
-    finally:
-        cancel_watch_stop.set()
-        if cancel_watch is not None:
-            cancel_watch.join(timeout=0.5)
-
-    if return_code != 0:
-        output.unlink(missing_ok=True)
-        detail = (stderr or "FFmpeg cleanup failed").strip()[-800:]
-        raise MediaCleanupError(detail)
-    if not output.exists() or output.stat().st_size <= 0:
-        raise MediaCleanupError("Cleanup finished without producing an output file")
-
-    output_sha256 = _sha256(output)
-    manifest = _write_manifest(
-        source,
-        output,
-        normalized_regions,
-        media_kind,
-        source_sha256,
-        output_sha256,
-    )
+        staged = publication.prepare_media()
+        command = build_cleanup_command(ffmpeg_path, source, staged, normalized_regions, media_kind)
+        _execute_cleanup_ffmpeg(command, publication, probe, cancel_event, progress_callback,
+                                progress_message="Cleaning video frames")
+        rendered = probe_media(ffprobe_path, staged, media_kind)
+        if (rendered.width, rendered.height) != (probe.width, probe.height) or (media_kind == "video" and rendered.duration_seconds <= 0):
+            raise MediaCleanupError("FFmpeg output does not match the expected media frame")
+        output_sha256 = publication.commit(lambda digest: _manifest_payload(
+            source, output, normalized_regions, media_kind, source_sha256, digest))
     if progress_callback:
         progress_callback(100.0, "Visible overlay cleanup complete")
     return MediaCleanupResult(
-        input_path=source,
-        output_path=output,
-        manifest_path=manifest,
-        regions=normalized_regions,
-        media_kind=media_kind,
-        source_sha256=source_sha256,
-        output_sha256=output_sha256,
+        input_path=source, output_path=output, manifest_path=_manifest_path(output),
+        regions=normalized_regions, media_kind=media_kind,
+        source_sha256=source_sha256, output_sha256=output_sha256,
     )
 
 

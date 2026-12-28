@@ -195,6 +195,38 @@ def _production_download_result() -> dict[str, object]:
         return {"success": False, "error": str(exc)[:500]}
 
 
+def _classify_exact_page_result(parser_result: dict[str, object]) -> tuple[int, str]:
+    """Distinguish verified page discovery from an upstream access restriction."""
+    if parser_result.get("success"):
+        if not parser_result.get("realProductAsset"):
+            return 7, "non-product asset accepted"
+        return 0, "real product asset discovered"
+    code = str(parser_result.get("code") or "")
+    if code == "ACCESS_DENIED":
+        # A blocked page is not a parsed gallery. In particular, the new
+        # terminal denial policy must not return a cover or any stale assets.
+        if parser_result.get("realProductAsset") or parser_result.get("imageCount") != 0 or parser_result.get("firstImage") is not None:
+            return 8, "access denied with unexpected media"
+        return 0, "anonymous page access denied (not parsed)"
+    if code not in {"AUTH_REQUIRED", "PARSE_FAILED", "DYNAMIC_RENDER_FAILED", "UNSUPPORTED_PLATFORM"}:
+        return 8, "unexpected exact-URL parser failure"
+    return 0, f"anonymous page gated safely ({code})"
+
+
+def _self_test_page_result() -> int:
+    denied = {"success": False, "code": "ACCESS_DENIED", "imageCount": 0, "firstImage": None, "realProductAsset": False}
+    assert _classify_exact_page_result(denied) == (0, "anonymous page access denied (not parsed)")
+    assert _classify_exact_page_result({**denied, "imageCount": 1})[0] == 8
+    assert _classify_exact_page_result({**denied, "firstImage": "owned-test-placeholder"})[0] == 8
+    assert _classify_exact_page_result({**denied, "realProductAsset": True})[0] == 8
+    assert _classify_exact_page_result({**denied, "success": True})[0] == 7
+    assert _classify_exact_page_result({**denied, "success": True, "realProductAsset": True})[0] == 0
+    assert _classify_exact_page_result({**denied, "code": "UNEXPECTED"})[0] == 8
+    assert _classify_exact_page_result({**denied, "code": "AUTH_REQUIRED"})[0] == 0
+    print("Exact-page result contract: 8/8 simulated classification cases; no external request")
+    return 0
+
+
 def main() -> int:
     page_images = [url for url in _images_from_page(PRODUCT_URL) if is_home_depot_image(url)]
     pep_images = {url: [item for item in _images_from_page(url) if is_home_depot_image(item)] for url in PEP_URLS}
@@ -246,24 +278,14 @@ def main() -> int:
         print(f"FAIL: production downloader saved only {saved_w}x{saved_h}", file=sys.stderr)
         return 6
 
-    # Anonymous CI may legitimately hit Home Depot/Akamai bot protection. What
-    # must never happen is reporting challenge-page chrome (for example an
-    # Akamai logo) as a successful product gallery. A successful parse is only
-    # accepted when it contains a real images.thdstatic.com asset.
-    if parser_result.get("success") and not parser_result.get("realProductAsset"):
-        print(f"FAIL: parser returned a non-product asset as Home Depot media: {parser_result}", file=sys.stderr)
-        return 7
-    if not parser_result.get("success"):
-        code = str(parser_result.get("code") or "")
-        if code not in {"AUTH_REQUIRED", "PARSE_FAILED", "DYNAMIC_RENDER_FAILED", "UNSUPPORTED_PLATFORM"}:
-            print(f"FAIL: unexpected exact-URL parser failure: {parser_result}", file=sys.stderr)
-            return 8
+    # The page can be blocked even when the independently provided public CDN
+    # image can be downloaded and decoded. Never promote a denied page to a
+    # verified gallery or treat a challenge-page asset as product media.
+    page_code, parser_state = _classify_exact_page_result(parser_result)
+    if page_code:
+        print(f"FAIL: {parser_state}: {parser_result}", file=sys.stderr)
+        return page_code
 
-    parser_state = (
-        "real product asset discovered"
-        if parser_result.get("realProductAsset")
-        else f"anonymous page gated safely ({parser_result.get('code') or 'blocked'})"
-    )
     print(
         "PASS: production downloader saved "
         f"{saved_w}x{saved_h}; best public CDN pixels {width}x{height}; {parser_state}"
@@ -272,4 +294,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(_self_test_page_result() if sys.argv[1:] == ["--self-test-page-result"] else main())

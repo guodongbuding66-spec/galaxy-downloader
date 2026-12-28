@@ -7,8 +7,8 @@ Motion communicates state change; it must not decorate routine work or hide late
 ## Durations
 
 - Fast: 100 ms — hover/focus feedback where supported.
-- Normal: 180 ms — small reveal/selection transitions.
-- Slow: 260 ms — drawers, larger view transitions.
+- Normal: 150 ms — small reveal/selection transitions.
+- Slow: 220 ms — drawers, larger view transitions.
 
 Avoid animation longer than 300 ms for ordinary desktop interactions.
 

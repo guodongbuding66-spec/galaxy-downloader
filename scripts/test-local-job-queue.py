@@ -350,6 +350,257 @@ class LocalJobQueueTests(unittest.TestCase):
                 delayed[0]()
                 self.assertEqual(len(window.pending_jobs) + len(window.started), 1)
 
+    def test_native_history_receipt_for_known_accept_reject_and_invalid_payload(self):
+        from concurrent.futures import Future
+        _engine, window = self.make_window()
+        window.queue_paused = True
+        payload = {"sourceUrl": "https://owned.fixture.invalid/history"}
+        receipt = Future()
+        observed = []
+        receipt.add_done_callback(lambda result: observed.append(result.result()))
+        reply = window._submit_history_retry_job(payload, receipt)
+        self.assertEqual((reply.accepted, reply.status, reply.code), (True, 202, "QUEUED"))
+        self.assertEqual(receipt.result(timeout=1), reply)
+        self.assertEqual(observed, [reply])
+        self.assertEqual(len(window.pending_jobs), 1)
+        window._galaxy_close_pending = True
+        receipt = Future()
+        reply = window._submit_history_retry_job(payload, receipt)
+        self.assertEqual((reply.status, reply.code), (503, "ENGINE_SHUTTING_DOWN"))
+        self.assertEqual(receipt.result(timeout=1), reply)
+        self.assertEqual(len(window.pending_jobs), 1)
+        window._galaxy_close_pending = False
+        def invalid(_payload):
+            raise ValueError("Owned invalid input")
+        _engine.job_from_payload = invalid
+        receipt = Future()
+        reply = window._submit_history_retry_job(payload, receipt)
+        self.assertEqual((reply.status, reply.code), (400, "BAD_REQUEST"))
+        self.assertEqual(receipt.result(timeout=1), reply)
+        def unexpected(_payload):
+            raise OSError("Owned parser unavailable")
+        _engine.job_from_payload = unexpected
+        receipt = Future()
+        with self.assertRaises(OSError):
+            window._submit_history_retry_job(payload, receipt)
+        reply = receipt.result(timeout=1)
+        self.assertEqual((reply.status, reply.code), (500, "INTERNAL_ERROR"))
+        self.assertNotIn("Owned parser", reply.message)
+        # An anomalous preview must not bypass the separately installed
+        # desktop preview handoff, nor enter the native media queue.
+        receipt = Future()
+        reply = window._submit_history_retry_job({**payload, "previewOnly": True}, receipt)
+        self.assertEqual((reply.status, reply.code), (400, "BAD_REQUEST"))
+        self.assertEqual(receipt.result(timeout=1), reply)
+        self.assertEqual(len(window.pending_jobs), 1)
+
+    def test_native_history_unclaimed_timeout_and_registration_failure_final(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        for registration_failure in (False, True):
+            with self.subTest(registration_failure=registration_failure):
+                _engine, window = self.make_window()
+                window.queue_paused = True
+                delayed = []
+                def schedule(_, callback):
+                    delayed.append(callback)
+                    if registration_failure:
+                        raise RuntimeError("Owned callback registration failed")
+                window.after = schedule
+                receipt = Future()
+                observed = []
+                receipt.add_done_callback(lambda result: observed.append(result.result()))
+                with patch.object(job_queue, "HANDOFF_TIMEOUT_SECONDS", 0):
+                    reply = window._submit_history_retry_job({"sourceUrl": "https://owned.fixture.invalid/held"}, receipt)
+                expected = (500, "INTERNAL_ERROR") if registration_failure else (504, "ENGINE_HANDOFF_TIMEOUT")
+                self.assertEqual((reply.status, reply.code), expected)
+                self.assertEqual(receipt.result(timeout=1), reply)
+                self.assertEqual(len(delayed), 1)
+                delayed[0]()
+                self.assertEqual(window.pending_jobs, [])
+                self.assertEqual(observed, [reply])
+
+    def test_native_history_claimed_handoff_waits_for_final_accept_or_reject(self):
+        from concurrent.futures import Future
+        from threading import Event, Thread
+        from unittest.mock import patch
+        # after() can itself fail once the real callback already owns its
+        # Future. Neither that result nor a claimed 504 is a final rejection.
+        for registration_failure, full in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(registration_failure=registration_failure, full=full):
+                _engine, window = self.make_window()
+                window.queue_paused = True
+                if full:
+                    for index in range(job_queue.MAX_QUEUED_MEDIA_JOBS):
+                        self.assertTrue(window.submit_bridge_job({"sourceUrl": f"https://owned.fixture.invalid/{index}"}).accepted)
+                before = tuple(window.pending_jobs)
+                original_enqueue = window.scheduler.enqueue
+                claimed, release = Event(), Event()
+                started = []
+                def enqueue(job):
+                    claimed.set()
+                    if not release.wait(4):
+                        raise RuntimeError("Owned fixture release timeout")
+                    return original_enqueue(job)
+                def schedule(_, callback):
+                    thread = Thread(target=callback, daemon=True)
+                    started.append(thread)
+                    thread.start()
+                    if not claimed.wait(3):
+                        raise RuntimeError("Owned fixture claim timeout")
+                    if registration_failure:
+                        raise RuntimeError("Owned exception after callback claim")
+                window.scheduler.enqueue = enqueue
+                window.after = schedule
+                receipt = Future()
+                observed = []
+                receipt.add_done_callback(lambda result: observed.append(result.result()))
+                try:
+                    with patch.object(job_queue, "HANDOFF_TIMEOUT_SECONDS", 0):
+                        provisional = window._submit_history_retry_job({"sourceUrl": "https://owned.fixture.invalid/final"}, receipt)
+                    self.assertTrue(claimed.is_set())
+                    self.assertEqual((provisional.status, provisional.code),
+                                     (500, "INTERNAL_ERROR") if registration_failure else (504, "ENGINE_HANDOFF_TIMEOUT"))
+                    self.assertFalse(receipt.done())
+                    self.assertEqual(tuple(window.pending_jobs), before)
+                    self.assertEqual(observed, [])
+                finally:
+                    release.set()
+                    for thread in started:
+                        thread.join(4)
+                self.assertTrue(started and not started[0].is_alive())
+                final = receipt.result(timeout=1)
+                self.assertEqual((final.accepted, final.status, final.code),
+                                 (False, 409, "QUEUE_FULL") if full else (True, 202, "QUEUED"))
+                self.assertEqual(len(window.pending_jobs), len(before) if full else len(before) + 1)
+                self.assertEqual(observed, [final])
+                if not full:
+                    self.assertEqual(window.pending_jobs[-1].job["sourceUrl"], "https://owned.fixture.invalid/final")
+
+    def test_native_history_acceptance_receipt_survives_followup_dispatch_error(self):
+        from concurrent.futures import Future
+        payload = {"sourceUrl": "https://owned.fixture.invalid/accepted"}
+        for private_receipt in (False, True):
+            with self.subTest(private_receipt=private_receipt):
+                _engine, window = self.make_window()
+                window.running = True
+                def fail_starter():
+                    raise RuntimeError("Owned follow-up failed after enqueue")
+                window._start_next_queued_job = fail_starter
+                receipt = Future()
+                reply = (window._submit_history_retry_job(payload, receipt) if private_receipt
+                         else window.submit_bridge_job(payload))
+                # Ordinary bridge behavior is unchanged. Only the internal
+                # completion path distinguishes exact already-admitted work.
+                self.assertEqual((reply.accepted, reply.status, reply.code), (False, 500, "INTERNAL_ERROR"))
+                self.assertEqual(len(window.pending_jobs), 1)
+                if private_receipt:
+                    final = receipt.result(timeout=1)
+                    self.assertEqual((final.accepted, final.status, final.code), (True, 202, "QUEUED"))
+                else:
+                    self.assertFalse(receipt.done())
+
+    def test_native_history_pending_identity_revision_and_listener_lifetime(self):
+        # Run these exact production non-widget helpers without requiring a
+        # Tk installation or creating a display in this pure policy workflow.
+        import ast
+        import hashlib
+        import json
+        import threading
+        from concurrent.futures import Future
+        from typing import Any
+        from unittest.mock import patch
+        from bridge_submission_policy import JobSubmissionResult
+        names = {
+            "_history_retry_id", "_history_retry_revision", "_history_retry_status",
+            "_retry_feedback", "_register_history_retry_listener", "_unregister_history_retry_listener",
+            "_refresh_history_retry_listeners", "_begin_history_retry", "_retry_receipt_text",
+            "_finish_history_retry", "_submit_history_retry",
+        }
+        manager_path = LOCAL_ENGINE / "desktop_manager.py"
+        nodes = ast.parse(manager_path.read_text(encoding="utf-8")).body
+        selected = [node for node in nodes if
+                    (isinstance(node, ast.FunctionDef) and node.name in names)
+                    or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+                        and target.id.startswith("_HISTORY_RETRY_") for target in node.targets))]
+        self.assertEqual({node.name for node in selected if isinstance(node, ast.FunctionDef)}, names)
+        a = {"id": "history-A", "retryPayload": {"sourceUrl": "https://owned.fixture.invalid/same"}, "detail": "A"}
+        b = {**a, "id": "history-B", "detail": "B"}
+        replacement = {**a, "detail": "same ID replacement"}
+        records = [a, b]
+        env = {"threading": threading, "Future": Future, "Any": Any, "json": json, "hashlib": hashlib,
+               "JobSubmissionResult": JobSubmissionResult, "tk": types.SimpleNamespace(TclError=RuntimeError),
+               "load_history": lambda _engine: list(records)}
+        exec(compile(ast.Module(body=selected, type_ignores=[]), str(manager_path), "exec"), env)
+        begin, finish = env["_begin_history_retry"], env["_finish_history_retry"]
+        status, revision = env["_history_retry_status"], env["_history_retry_revision"]
+        window = types.SimpleNamespace()
+        accepted = JobSubmissionResult(True, "Owned accepted", 202, "QUEUED")
+        rejected = JobSubmissionResult(False, "Should not display https://owned.fixture.invalid/same", 409, "QUEUE_FULL")
+        first = begin(window, None, a)
+        self.assertIsNotNone(first)
+        self.assertIsNone(begin(window, None, a))
+        self.assertEqual(status(window, replacement), (True, "重试提交中，等待确认"))
+        other = begin(window, None, b)
+        self.assertIsNotNone(other)  # exact different history ID, same URL
+        self.assertTrue(finish(window, a["id"], revision(a), first, accepted))
+        self.assertEqual(status(window, a), (False, "重试已加入等待队列"))
+        self.assertEqual(status(window, replacement), (False, ""))
+        records[0] = replacement
+        second = begin(window, None, replacement)
+        self.assertIsNotNone(second)
+        self.assertIsNot(first, second)
+        self.assertFalse(finish(window, a["id"], revision(a), first, accepted))
+        self.assertTrue(status(window, replacement)[0])
+        self.assertTrue(finish(window, replacement["id"], revision(replacement), second, rejected))
+        self.assertEqual(status(window, replacement), (False, "队列已满，重试未提交"))
+        self.assertEqual(status(window, a), (False, ""))
+        self.assertTrue(finish(window, b["id"], revision(b), other, accepted))
+        self.assertNotIn("owned.fixture.invalid", repr(window._history_retry_feedback))
+        # Deleted, replaced and duplicate records cannot be guessed from URL.
+        self.assertIsNone(begin(window, None, a))
+        self.assertEqual(status(window, a), (False, "历史记录已更新，未提交重试"))
+        records.append(dict(replacement))
+        self.assertIsNone(begin(window, None, replacement))
+        records.pop()
+        self.assertIsNone(begin(window, None, {"retryPayload": a["retryPayload"]}))
+        # Closing/reopening an entry replaces its UI callback, not pending.
+        calls = []
+        old_listener = lambda: calls.append("old")
+        current_listener = lambda: calls.append("current")
+        env["_register_history_retry_listener"](window, "manager", old_listener)
+        third = begin(window, None, replacement)
+        self.assertIsNotNone(third)
+        env["_register_history_retry_listener"](window, "manager", current_listener)
+        env["_unregister_history_retry_listener"](window, "manager", old_listener)
+        self.assertTrue(status(window, replacement)[0])
+        env["_refresh_history_retry_listeners"](window)
+        self.assertEqual(calls, ["current"])
+        env["_unregister_history_retry_listener"](window, "manager", current_listener)
+        self.assertTrue(status(window, replacement)[0])
+        self.assertTrue(finish(window, replacement["id"], revision(replacement), third, rejected))
+        env["_refresh_history_retry_listeners"](window)
+        self.assertEqual(calls, ["current"])
+        # Definite thread-start failure: no submission ran, release and return
+        # False, never leave a permanent pending row. No actual UI is needed.
+        class UnstartedThread:
+            def __init__(self, **_kwargs):
+                pass
+            def start(self):
+                raise RuntimeError("Owned thread did not start")
+        with patch.object(threading, "Thread", UnstartedThread):
+            self.assertFalse(env["_submit_history_retry"](window, None, replacement, dict(replacement["retryPayload"])))
+        self.assertEqual(status(window, replacement), (False, "重试未提交，请稍后再试"))
+        self.assertEqual(window._history_retry_pending, {})
+        # Receipt cache is bounded and stores revision digests, not payloads.
+        for index in range(40):
+            record = {**a, "id": f"owned-history-{index}"}
+            records.append(record)
+            token = begin(window, None, record)
+            self.assertTrue(finish(window, record["id"], revision(record), token, accepted))
+        self.assertEqual(len(window._history_retry_feedback), 32)
+        self.assertNotIn("owned.fixture.invalid", repr(window._history_retry_feedback))
+
     def test_timed_out_cancel_does_not_remove_item_later(self):
         from unittest.mock import patch
         _engine, window = self.make_window()

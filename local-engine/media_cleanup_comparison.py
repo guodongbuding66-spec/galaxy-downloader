@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 
 from media_cleanup import MediaCleanupError, MediaProbe, _tool_path, _validate_input, probe_media
 from media_cleanup_workbench import CleanupPreviewPlan, fit_preview_size, generate_preview_png
+from media_cleanup_output import CleanupPublication, lexical_output_path, slot_available
 
 COMPARISON_GAP = 12
 COMPARISON_LABEL_HEIGHT = 28
@@ -77,16 +78,16 @@ def build_comparison_preview_plan(
 
 def _comparison_output_path(cleaned: Path) -> Path:
     first = cleaned.with_name(f"{cleaned.stem}.comparison.png")
-    if not first.exists():
+    if slot_available(first):
         return first
     for index in range(2, 10_000):
         candidate = cleaned.with_name(f"{cleaned.stem}.comparison-{index}.png")
-        if not candidate.exists():
+        if slot_available(candidate):
             return candidate
     raise MediaCleanupError("Could not allocate a non-destructive comparison image path")
 
 
-def compose_comparison_png(
+def _compose_to_stage(
     before_png: Path,
     after_png: Path,
     output_png: Path,
@@ -94,8 +95,6 @@ def compose_comparison_png(
     before_label: str = "Before",
     after_label: str = "After",
 ) -> Path:
-    if output_png.exists():
-        raise MediaCleanupError("Comparison output already exists")
     try:
         with Image.open(before_png) as before_opened, Image.open(after_png) as after_opened:
             before = before_opened.convert("RGB")
@@ -122,11 +121,24 @@ def compose_comparison_png(
         fill=(160, 166, 178),
         width=1,
     )
-    output_png.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(output_png, format="PNG", compress_level=6)
+    with output_png.open("xb") as handle:
+        canvas.save(handle, format="PNG", compress_level=6)
+        handle.flush()
     if not output_png.is_file() or output_png.stat().st_size <= 0:
         raise MediaCleanupError("Before/after comparison renderer did not produce an image")
     return output_png
+
+
+def compose_comparison_png(before_png: Path, after_png: Path, output_png: Path, *,
+                           before_label: str = "Before", after_label: str = "After") -> Path:
+    destination = lexical_output_path(output_png)
+    if destination.suffix.lower() != ".png":
+        raise MediaCleanupError("Before/after comparison output must be PNG")
+    with CleanupPublication(destination) as publication:
+        staged = publication.prepare_media()
+        _compose_to_stage(before_png, after_png, staged, before_label=before_label, after_label=after_label)
+        publication.commit()
+    return destination
 
 
 def render_cleanup_comparison(
@@ -153,19 +165,18 @@ def render_cleanup_comparison(
         cleaned_probe,
         requested_seconds=seek_seconds,
     )
-    destination = (output_path or _comparison_output_path(cleaned)).expanduser().resolve()
+    destination = lexical_output_path(output_path or _comparison_output_path(cleaned))
     if destination.suffix.lower() != ".png":
         raise MediaCleanupError("Before/after comparison output must be PNG")
-    if destination.exists():
-        raise MediaCleanupError("Before/after comparison output already exists")
-
-    with tempfile.TemporaryDirectory(prefix="galaxy-cleanup-compare-") as directory:
-        temp = Path(directory)
-        before_png = temp / "before.png"
-        after_png = temp / "after.png"
-        generate_preview_png(ffmpeg_path, source, before_png, plan)
-        generate_preview_png(ffmpeg_path, cleaned, after_png, plan)
-        compose_comparison_png(before_png, after_png, destination)
+    with CleanupPublication(destination) as publication:
+        with tempfile.TemporaryDirectory(prefix="galaxy-cleanup-compare-") as directory:
+            temp = Path(directory)
+            before_png = temp / "before.png"
+            after_png = temp / "after.png"
+            generate_preview_png(ffmpeg_path, source, before_png, plan)
+            generate_preview_png(ffmpeg_path, cleaned, after_png, plan)
+            _compose_to_stage(before_png, after_png, publication.prepare_media())
+        publication.commit()
 
     return CleanupComparisonArtifact(
         source_path=source,

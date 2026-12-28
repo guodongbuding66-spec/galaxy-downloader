@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+from dataclasses import replace
 import sys
 import unittest
 from pathlib import Path
@@ -13,6 +15,7 @@ if str(LOCAL_ENGINE) not in sys.path:
 from desktop_hooks import registered_after_build_ui_hooks  # noqa: E402
 from desktop_quick_download import (  # noqa: E402
     QuickPreview,
+    _format_rows,
     _human_duration,
     _option_label,
     _submission_result,
@@ -146,7 +149,65 @@ class QuickPreviewCoreTests(unittest.TestCase):
         result = parse_result()
         result["data"]["formatCatalog"]["defaultVideoId"] = "video:does-not-exist"
         preview = preview_from_parse_result("https://example.test/watch", result)
+        self.assertIsNone(preview.default_video_id)
+        self.assertEqual(len(preview.video_options), 1)
+        with self.assertRaisesRegex(ValueError, "有效的视频格式"):
+            build_quick_download_payload(preview, selected_video_id=None, selected_audio_id="audio:251")
+
+    def test_missing_recommendation_is_explicitly_unselected(self):
+        result = parse_result()
+        del result["data"]["formatCatalog"]["defaultAudioId"]
+        preview = preview_from_parse_result("https://example.test/watch", result)
+        self.assertIsNone(preview.default_audio_id)
         self.assertEqual(preview.default_video_id, "video:137")
+
+    def test_repeated_public_id_dedupes_only_identical_content(self):
+        result = parse_result()
+        catalog = result["data"]["formatCatalog"]
+        catalog["videoOptions"].append(deepcopy(catalog["videoOptions"][0]))
+        before = deepcopy(result)
+        preview = preview_from_parse_result("https://example.test/watch", result)
+        self.assertEqual(len(preview.video_options), 1)
+        self.assertEqual(result, before)
+        catalog["videoOptions"][1]["streamType"] = "muxed"
+        with self.assertRaisesRegex(ValueError, "冲突的格式标识"):
+            preview_from_parse_result("https://example.test/watch", result)
+
+    def test_mismatched_public_identity_is_not_admitted(self):
+        result = parse_result()
+        catalog = result["data"]["formatCatalog"]
+        catalog["videoOptions"][0]["formatId"] = "different"
+        preview = preview_from_parse_result("https://example.test/watch", result)
+        self.assertEqual(preview.video_options, ())
+        self.assertIsNone(preview.default_video_id)
+
+    def test_unknown_audio_does_not_turn_separate_video_silent(self):
+        preview = preview_from_parse_result("https://example.test/watch", parse_result())
+        with self.assertRaisesRegex(ValueError, "有效的音频格式"):
+            build_quick_download_payload(preview, selected_video_id="video:137", selected_audio_id="audio:missing")
+        payload = build_quick_download_payload(preview, selected_video_id="video:137", selected_audio_id=None)
+        self.assertFalse(payload["includeAudio"])
+        self.assertIsNone(payload["audioFormatId"])
+        ambiguous = replace(preview, audio_options=preview.audio_options*2)
+        with self.assertRaisesRegex(ValueError, "有效的音频格式"):
+            build_quick_download_payload(ambiguous, selected_video_id="video:137", selected_audio_id="audio:251")
+        muxed = preview_from_parse_result("https://example.test/watch", parse_result(muxed=True))
+        payload = build_quick_download_payload(muxed, selected_video_id="video:22", selected_audio_id="audio:missing")
+        self.assertTrue(payload["includeAudio"])
+        self.assertIsNone(payload["audioFormatId"])
+
+    def test_identical_metadata_get_unique_ordered_labels_with_exact_id(self):
+        preview = preview_from_parse_result("https://example.test/watch", parse_result())
+        first = preview.video_options[0]
+        second = {**first, "id":"video:138", "formatId":"138"}
+        options = (first, second)
+        before = deepcopy(options)
+        rows = _format_rows(options, "video")
+        self.assertEqual(tuple(option_id for option_id, _ in rows), ("video:137","video:138"))
+        self.assertEqual(len({label for _, label in rows}), 2)
+        self.assertIn("ID 137", rows[0][1])
+        self.assertIn("ID 138", rows[1][1])
+        self.assertEqual(options, before)
 
     def test_format_label_adds_size_without_exposing_url(self):
         label = _option_label(

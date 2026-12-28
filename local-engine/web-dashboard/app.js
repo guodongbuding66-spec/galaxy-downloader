@@ -62,6 +62,7 @@
     status: null,
     jobs: [],
     token: credentialContext.token,
+    credentialsKeepOpen: false,
     view: 'dashboard',
     sortKey: 'createdAt',
     sortDirection: 'desc',
@@ -81,6 +82,7 @@
     transcriptRows: [],
     selectedDownloadId: '',
     downloadSignature: '',
+    detailProgressMarkup: '',
     pendingJobs: new Set(),
     batchPending: false,
   }
@@ -133,9 +135,17 @@
 
   function showCredentials(force) {
     const panel = $('credentialsPanel')
-    const show = force === undefined ? panel.classList.contains('is-hidden') : Boolean(force)
+    const wasOpen = !panel.classList.contains('is-hidden')
+    const manualToggle = force === undefined
+    const show = manualToggle ? !wasOpen : Boolean(force)
+    // A user's open editor is not the same as an automatically displayed
+    // authentication prompt. Background success may dismiss only the latter.
+    if (!show) state.credentialsKeepOpen = false
+    else if (manualToggle) state.credentialsKeepOpen = true
     panel.classList.toggle('is-hidden', !show)
-    if (show) {
+    if (show && !wasOpen) {
+      // Repeated 401/SSE responses must not overwrite a visible draft or
+      // steal its focus. Initialize the field only on a fresh opening.
       $('tokenInput').value = state.token
       $('tokenInput').focus()
     }
@@ -189,7 +199,17 @@
     const meaningful = typeof job.progress === 'number' && Number.isFinite(job.progress) && !(job.state === 'queued' && job.progress === 0)
     if (!meaningful) return '<span class="queue-progress-unknown">暂无进度</span>'
     const value = progressValue(job)
-    return `<div class="progress-cell" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><div class="progress-track" aria-hidden="true"><div class="progress-bar" style="width:${value}%"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
+    return `<div class="progress-cell" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
+  }
+
+  function applyProgressWidths(root) {
+    // The dashboard's style-src 'self' deliberately rejects inline HTML
+    // style attributes. Set only the bounded numeric width through CSSOM
+    // after insertion, before the browser can paint an incorrect fill.
+    for (const indicator of root.querySelectorAll('.progress-cell[aria-valuenow]')) {
+      const fill = indicator.querySelector('.progress-bar')
+      if (fill) fill.style.width = `${progressValue({progress: indicator.getAttribute('aria-valuenow')})}%`
+    }
   }
 
   function allowedActions(job) {
@@ -230,7 +250,9 @@
 
   function renderRecent() {
     const jobs = [...state.jobs].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 8)
-    $('recentJobs').innerHTML = jobs.length ? jobs.map((job) => `<div class="recent-row">${badge(job)}<div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.sourceHost || '')}</div></div>${progress(job)}<time class="numeric">${esc(formatDate(job.createdAt))}</time></div>`).join('') : '<div class="empty">No download jobs yet.</div>'
+    const recent = $('recentJobs')
+    recent.innerHTML = jobs.length ? jobs.map((job) => `<div class="recent-row">${badge(job)}<div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.sourceHost || '')}</div></div>${progress(job)}<time class="numeric">${esc(formatDate(job.createdAt))}</time></div>`).join('') : '<div class="empty">No download jobs yet.</div>'
+    applyProgressWidths(recent)
   }
 
   function visibleDownloads() {
@@ -255,7 +277,12 @@
     setDetailText('downloadDetailNameHint',job.fileName?'引擎报告的文件名':'引擎尚未报告文件名')
     const status=badge(job),bar=progress(job)
     if($('downloadDetailState').innerHTML!==status)$('downloadDetailState').innerHTML=status
-    if($('downloadDetailProgress').innerHTML!==bar)$('downloadDetailProgress').innerHTML=bar
+    if(state.detailProgressMarkup!==bar){
+      const progressHost=$('downloadDetailProgress')
+      progressHost.innerHTML=bar
+      applyProgressWidths(progressHost)
+      state.detailProgressMarkup=bar
+    }
     if($('downloadFullFilename').value!==String(job.fileName||''))$('downloadFullFilename').value=job.fileName||''
     if($('downloadFullId').value!==String(job.id||''))$('downloadFullId').value=job.id||''
     $('downloadCopyFilename').disabled=!job.fileName
@@ -293,6 +320,7 @@
       const focus=document.activeElement?.closest('#downloadsBody button'),focusId=focus?.dataset.id||focus?.dataset.jobDetail,action=focus?.dataset.action
       state.downloadSignature=signature
       body.innerHTML=jobs.length?jobs.map(job=>`<tr data-job-row="${esc(job.id)}"><td class="queue-title-cell"><button class="queue-title-button" data-job-detail="${esc(job.id)}" aria-controls="downloadDetailsPanel" aria-expanded="false" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg><span class="queue-title-copy"><strong>${esc(jobTitle(job))}</strong><small>${esc(detailLabels[job.detail]||job.detail||'—')}</small></span><svg class="queue-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m9 6 6 6-6 6"/></svg></button></td><td class="queue-state-cell">${badge(job)}</td><td class="queue-progress-cell">${progress(job)}</td><td class="queue-source-cell" title="${esc(job.sourceHost||'')}">${esc(job.sourceHost||'—')}</td><td class="queue-date-cell">${esc(formatDate(job.createdAt))}</td><td class="queue-action-cell"><div class="table-actions">${jobActions(job)}</div></td></tr>`).join(''):`<tr class="queue-empty-row"><td colspan="6"><div class="empty">${state.jobs.length?'没有符合筛选条件的任务。':'暂无任务。前往“快速下载”新建任务。'}</div></td></tr>`
+      applyProgressWidths(body)
       if(focusId){const next=Array.from(body.querySelectorAll('[data-action]')).find(button=>button.dataset.id===focusId&&button.dataset.action===action&&!button.disabled)||detailButtonFor(focusId);(next||$('downloadFilterSearch')).focus({preventScroll:true})}
     }
     $('pauseAllButton').disabled=state.batchPending||!state.jobs.some(job=>pauseable.has(job.state)&&!state.pendingJobs.has(job.id))
@@ -323,7 +351,7 @@
       renderCore()
       setConnection(true, 'Connected')
       showError('')
-      if (!$('credentialsPanel').classList.contains('is-hidden') && state.token) showCredentials(false)
+      if (!state.credentialsKeepOpen && !$('credentialsPanel').classList.contains('is-hidden') && state.token) showCredentials(false)
     } catch (error) {
       if (!current()) return
       // Preserve last acknowledged job states; current engine connectivity
@@ -368,18 +396,39 @@
     $('libraryAudio').textContent = Number(summary.audio) || 0
   }
 
+  function libraryPreviewAction(item) {
+    // The existing scoped playback ticket is only requested for indexed
+    // audio/video. Do not infer playable bytes from a filename or a title.
+    const id = String(item.id || '')
+    if (!/^[a-f0-9]{16,64}$/.test(id) || !['video', 'audio'].includes(item.mediaType)) return ''
+    const available = item.available === true
+    const title = item.title || item.fileName || id
+    return `<button class="button secondary library-preview-action" data-library-preview="${esc(id)}" data-library-media-type="${esc(item.mediaType)}" aria-controls="libraryPreview" aria-label="${esc(available ? '预览 ' + title : '文件缺失，无法预览 ' + title)}" type="button"${available ? '' : ' disabled'}>预览</button>`
+  }
+
+  const libraryMediaTypeLabels = new Map([['video','视频'], ['audio','音频'], ['image','图片'], ['other','其他']])
+
   function renderLibrary() {
     renderLibrarySummary()
-    $('libraryCount').textContent = `${state.mediaItems.length} item${state.mediaItems.length === 1 ? '' : 's'} on this page`
-    $('libraryPageLabel').textContent = `Page ${Math.floor(state.mediaOffset / state.mediaLimit) + 1}`
+    $('libraryCount').textContent = `当前页 ${state.mediaItems.length} 项`
+    $('libraryPageLabel').textContent = `第 ${Math.floor(state.mediaOffset / state.mediaLimit) + 1} 页`
     $('libraryPrevButton').disabled = state.mediaOffset === 0
     $('libraryNextButton').disabled = state.mediaItems.length < state.mediaLimit
-    $('libraryBody').innerHTML = state.mediaItems.length ? state.mediaItems.map((item) => `<tr><td><div class="title-cell"><div class="title-primary">${esc(item.title || item.fileName)}</div><div class="title-secondary">${esc(item.fileName || item.id)}</div></div></td><td><span class="media-type">${esc(item.mediaType || 'other')}</span></td><td class="numeric">${esc(formatDuration(item.durationSeconds))}</td><td class="numeric">${esc(formatBytes(item.sizeBytes))}</td><td>${esc(item.sourceHost || '—')}</td><td class="numeric">${esc(formatDate(item.finishedAt))}</td><td><span class="availability ${item.available ? 'available' : 'missing'}">${item.available ? 'Available' : 'Missing'}</span></td><td><button class="action" data-media-transcript="${esc(item.id)}" type="button">Transcript</button></td></tr>`).join('') : '<tr><td colspan="8"><div class="empty">No media items match this filter.</div></td></tr>'
+    $('libraryBody').innerHTML = state.mediaItems.length ? state.mediaItems.map((item) => `<tr><td><div class="library-title-entry"><div class="title-cell"><div class="title-primary">${esc(item.title || item.fileName)}</div><div class="title-secondary">${esc(item.fileName || item.id)}</div></div>${libraryPreviewAction(item)}</div></td><td><span class="media-type">${esc(libraryMediaTypeLabels.get(item.mediaType) || '其他')}</span></td><td class="numeric">${esc(formatDuration(item.durationSeconds))}</td><td class="numeric">${esc(formatBytes(item.sizeBytes))}</td><td>${esc(item.sourceHost || '—')}</td><td class="numeric">${esc(formatDate(item.finishedAt))}</td><td><span class="availability ${item.available ? 'available' : 'missing'}">${item.available ? '可用' : '缺失'}</span></td><td><button class="action" data-media-transcript="${esc(item.id)}" type="button">查看转写</button></td></tr>`).join('') : '<tr><td colspan="8"><div class="empty">没有匹配的媒体项目。</div></td></tr>'
+  }
+
+  function libraryErrorMessage(error, fallback) {
+    // Keep the Chinese UI useful without rewriting identifiers, filenames,
+    // source hosts or passing arbitrary server detail into this surface.
+    if (error instanceof Error && error.message === 'Headless API requires a valid Bearer token') {
+      return '连接认证已失效，请重新连接后重试。'
+    }
+    return fallback
   }
 
   async function loadLibrary({ preserveOffset = true } = {}) {
     if (!preserveOffset) state.mediaOffset = 0
-    $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">Loading Library…</div></td></tr>'
+    $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">正在读取媒体库…</div></td></tr>'
     const params = new URLSearchParams({ limit: String(state.mediaLimit), offset: String(state.mediaOffset) })
     if (state.mediaQuery) params.set('q', state.mediaQuery)
     if (state.mediaType) params.set('type', state.mediaType)
@@ -390,8 +439,8 @@
       renderLibrary()
       showError('')
     } catch (error) {
-      showError(error instanceof Error ? error.message : 'Unable to load Library')
-      $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">Library is unavailable.</div></td></tr>'
+      showError(libraryErrorMessage(error, '读取媒体库失败，请检查本机连接后重试。'))
+      $('libraryBody').innerHTML = '<tr><td colspan="8"><div class="empty">媒体库暂不可用。</div></td></tr>'
     }
   }
 
@@ -402,7 +451,7 @@
       state.mediaSummary = result.summary || state.mediaSummary
       await loadLibrary({ preserveOffset: false })
     } catch (error) {
-      showError(error instanceof Error ? error.message : 'Library sync failed')
+      showError(libraryErrorMessage(error, '同步媒体库失败，请检查本机连接后重试。'))
     } finally {
       $('librarySyncButton').disabled = false
     }
@@ -681,6 +730,11 @@
   $('refreshButton').addEventListener('click', refreshCurrent)
   $('retryButton').addEventListener('click', refreshCurrent)
   $('credentialsButton').addEventListener('click', () => showCredentials())
+  $('tokenInput').addEventListener('input', () => {
+    // An auto-opened prompt also becomes the user's editor when they type.
+    // The draft is never an active credential until explicit submission.
+    if (!$('credentialsPanel').classList.contains('is-hidden')) state.credentialsKeepOpen = true
+  })
   function freezeCredentialContext(message = '正在切换连接…') {
     credentialSwitching = true
     ++state.authGeneration

@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [media, converter, batch, readiness]
+        suite: [media, converter, batch, readiness, collection-export]
     env:
       WRANGLER_SEND_METRICS: 'false'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -50,9 +50,9 @@ jobs:
           set -euo pipefail
           python3 scripts/test-qa-evidence.py
           mkdir -p "$GALAXY_QA_EVIDENCE_DIR"
-          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > /tmp/galaxy-evidence-worker.log 2>&1 &
+          pnpm exec wrangler dev --local --config dist/server/wrangler.json --port 8787 --ip 127.0.0.1 > "$GALAXY_QA_EVIDENCE_DIR/worker.log" 2>&1 &
           worker=$!
-          trap 'kill "$worker" 2>/dev/null || true; tail -n 25 /tmp/galaxy-evidence-worker.log' EXIT
+          trap 'kill "$worker" 2>/dev/null || true; tail -n 25 "$GALAXY_QA_EVIDENCE_DIR/worker.log"' EXIT
           origin=http://127.0.0.1:8787
           ready=false
           for attempt in $(seq 1 90); do
@@ -83,6 +83,31 @@ jobs:
             done
           elif [ "$QA_SUITE" = readiness ]; then
             python3 scripts/separate-preview-readiness-smoke.py --origin "$origin" --screens "$GALAXY_QA_EVIDENCE_DIR"
+          elif [ "$QA_SUITE" = collection-export ]; then
+            commit=$(git rev-parse HEAD)
+            tree=$(git rev-parse 'HEAD^{tree}')
+            # Neither browser fixture may share its bridge ports with a
+            # real listener. Read the kernel table without any TCP/HTTP probe.
+            require_owned_bridge_ports_idle() {
+              python3 -c 'from pathlib import Path; ports={17836,17837}; listening={int(row.split()[1].rsplit(":",1)[1],16) for table in ("/proc/net/tcp","/proc/net/tcp6") for row in Path(table).read_text().splitlines()[1:] if row.split()[3]=="0A"}; assert not ports & listening, "Native fixture bridge port already listening: "+str(sorted(ports & listening))'
+            }
+            for viewport in wide mobile; do
+              if [ "$viewport" = wide ]; then width=1440; height=900; else width=390; height=844; fi
+              require_owned_bridge_ports_idle
+              python3 scripts/test-web-collection-export-identity.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-export-$viewport" --width "$width" --height "$height"
+              require_owned_bridge_ports_idle
+              python3 scripts/test-web-native-collection-dispatch.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-native-$viewport" --width "$width" --height "$height"
+              require_owned_bridge_ports_idle
+              # Keep the historical same-origin Worker-404 anchor case out of
+              # this controlled fixture; its runnable absolute case tests real bytes.
+              python3 scripts/test-web-row-download-identity-v2.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-row-core-$viewport" --width "$width" --height "$height" --cases p2-stale-absolute,p2-direct,s2-direct
+              require_owned_bridge_ports_idle
+              python3 scripts/test-web-row-download-expanded.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-row-expanded-$viewport" --width "$width" --height "$height" --cases p2-audio-wrong-type,p2-audio-wrong-source,s2-video-stale-job,nonbili-p2-unknown-job,p2-valid-scoped-typed,s2-valid-raw-proxy
+              for theme in dark light; do
+                require_owned_bridge_ports_idle
+                python3 scripts/test-web-row-unknown-alert-contrast.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-alert-$viewport-$theme" --width "$width" --height "$height" --theme "$theme" --cases nonbili-p2-unknown-job
+              done
+            done
           else
             exit 1
           fi

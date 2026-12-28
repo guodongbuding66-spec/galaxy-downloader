@@ -1,0 +1,95 @@
+name: Local Workbench Navigation Context
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/subscription*.py'
+      - 'local-engine/transcript_*.py'
+      - 'local-engine/ai_workspace.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/url_policy.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-local-nav-context.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/local-workbench-navigation-context.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/subscription*.py'
+      - 'local-engine/transcript_*.py'
+      - 'local-engine/ai_workspace.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/url_policy.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-local-nav-context.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/local-workbench-navigation-context.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  actual-local-route-context:
+    # All eleven real views, cross-feature switches and real inline navigation.
+    # Owned silent PCM and original text, the real local APIs, no provider calls.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { profile: desktop, width: 1440, height: 900 }
+          - { profile: narrow, width: 390, height: 844 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and Chinese fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual route identity, topbar context, accessibility and HTTP reads
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-local-nav-context.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/local-nav-context"
+      - name: Upload actual navigation reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: local-nav-context-${{ matrix.profile }}
+          path: ${{ runner.temp }}/local-nav-context/
+          if-no-files-found: warn
+          retention-days: 7

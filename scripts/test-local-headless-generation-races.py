@@ -138,9 +138,9 @@ def run():
         return entered,release
     def gate_terminal(case,target="completed"):
         entered,release=case.barrier();real=case.runtime._commit_terminal
-        def gate(task,state,detail,file_name=""):
+        def gate(task,state,detail,file_name="",**publication_evidence):
             if state==target and not entered.is_set():entered.set();assert release.wait(5)
-            return real(task,state,detail,file_name)
+            return real(task,state,detail,file_name,**publication_evidence)
         case.runtime._commit_terminal=gate
         return entered,release
     def ordered(events,*,terminal=None):
@@ -233,6 +233,7 @@ def run():
                         release.set()
                         if action=="cancel":
                             record=c.state(job,"cancelled");assert record["progress"]<100 and not record["fileName"] and "files preserved" in record["detail"]
+                            assert record["verifiedOutputCount"]==record["verifiedItemCount"]==record["expectedItemCount"]==1
                             states=ordered(c.events(job),terminal="cancelled");assert "completed" not in states
                         else:
                             record=c.state(job,"paused");assert record["progress"]<100 and "files retained" in record["detail"]

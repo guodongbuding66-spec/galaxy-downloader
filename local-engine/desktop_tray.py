@@ -154,7 +154,15 @@ def _pause_all_downloads(window) -> bool:
     pause_active = getattr(window, "pause_active_job", None)
     if callable(pause_active):
         try:
-            changed = bool(pause_active()) or changed
+            accepted = bool(pause_active())
+            changed = accepted or changed
+            if not accepted:
+                error = getattr(window, "pause_storage_error", lambda: "")()
+                if error:
+                    from tkinter import messagebox
+                    messagebox.showwarning("Galaxy Local Engine",
+                                           ("等待队列已暂停。\n" if changed else "") + error,
+                                           parent=window)
         except Exception:
             # Active pause is intentionally fail-soft from the tray boundary;
             # download-policy code owns error/status reporting for the real job.

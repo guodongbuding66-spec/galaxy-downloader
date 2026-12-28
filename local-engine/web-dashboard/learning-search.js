@@ -23,7 +23,7 @@
     const label = document.createElement('label')
     label.id = 'learningCourseSearchLabel'
     label.htmlFor = 'learningCourseSearchInput'
-    label.textContent = 'Search this course'
+    label.textContent = '搜索本课程'
 
     const controls = document.createElement('div')
     controls.className = 'learning-course-search-controls'
@@ -34,14 +34,14 @@
     input.autocomplete = 'off'
     input.spellcheck = false
     input.maxLength = 240
-    input.placeholder = 'Search section or lecture title…'
+    input.placeholder = '搜索章节或课时标题…'
     input.setAttribute('aria-describedby', 'learningCourseSearchStatus')
 
     const clear = document.createElement('button')
     clear.id = 'learningCourseSearchClear'
     clear.className = 'button secondary'
     clear.type = 'button'
-    clear.textContent = 'Clear'
+    clear.textContent = '清空'
     clear.disabled = true
 
     controls.append(input, clear)
@@ -51,12 +51,12 @@
     status.className = 'learning-course-search-status'
     status.setAttribute('role', 'status')
     status.setAttribute('aria-live', 'polite')
-    status.textContent = 'Search section and lecture titles.'
+    status.textContent = '可搜索章节和课时标题。'
 
     const empty = document.createElement('div')
     empty.id = 'learningCourseSearchEmpty'
     empty.className = 'learning-course-search-empty is-hidden'
-    empty.textContent = 'No matching lectures.'
+    empty.textContent = '未找到匹配的课时。'
 
     wrap.append(label, controls, status, empty)
 
@@ -136,16 +136,16 @@
     if (!query) {
       empty.classList.add('is-hidden')
       status.textContent = totalLectures
-        ? `${totalLectures} lecture${totalLectures === 1 ? '' : 's'} available.`
-        : 'Search section and lecture titles.'
+        ? `${totalLectures} 个课时可搜索。`
+        : '可搜索章节和课时标题。'
       return
     }
 
     const hasMatches = matchedLectures > 0
     empty.classList.toggle('is-hidden', hasMatches)
     status.textContent = hasMatches
-      ? `${matchedLectures} matching lecture${matchedLectures === 1 ? '' : 's'} in ${matchedSections || 1} section${matchedSections === 1 ? '' : 's'}.`
-      : `No lectures match “${input.value.trim()}”.`
+      ? `${matchedLectures} 个匹配课时，位于 ${matchedSections || 1} 个章节。`
+      : `未找到与“${input.value.trim()}”匹配的课时。`
   }
 
   function scheduleApply(delay = 60) {

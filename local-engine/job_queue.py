@@ -16,17 +16,35 @@ from bridge_submission_policy import (
     StructuredLocalBridge,
 )
 from job_scheduler import JobScheduler, media_worker_running, media_worker_slot_busy
+from desktop_task_identity import begin_task_ui_dispatch, end_task_ui_dispatch
 
 MAX_QUEUED_MEDIA_JOBS = 25
 MAX_QUEUE_LABEL_CHARS = 120
 HANDOFF_TIMEOUT_SECONDS = 2.0
 
 
+HandoffOutcome = Literal["done", "expired", "failed"]
+
+
 def _tk_handoff(
-    after: Callable[[int, Callable[[], None]], object], action: Callable[[], None]
-) -> Literal["done", "expired", "failed"]:
-    """Cancel an unclaimed callback on timeout; it must not run after a 504."""
+    after: Callable[[int, Callable[[], None]], object], action: Callable[[], None],
+    *, on_final: Callable[[HandoffOutcome], None] | None = None,
+) -> HandoffOutcome:
+    """Cancel an unclaimed timeout; a claimed callback has its own final receipt.
+
+    The optional local-only observer sees actual Future completion, never the
+    provisional bounded wait result of an already-running callback. It must
+    not touch Tk (the Future may complete on either thread).
+    """
     handoff: Future[bool] = Future()
+    cancelled_outcome: HandoffOutcome = "expired"
+
+    def completed(future: Future[bool]) -> None:
+        if on_final is not None:
+            on_final(cancelled_outcome if future.cancelled() else "done" if future.result() else "failed")
+
+    if on_final is not None:
+        handoff.add_done_callback(completed)
 
     def on_ui_thread() -> None:
         if not handoff.set_running_or_notify_cancel():
@@ -41,6 +59,7 @@ def _tk_handoff(
     try:
         after(0, on_ui_thread)
     except Exception:
+        cancelled_outcome = "failed"
         handoff.cancel()
         return "failed"
     if wait([handoff], timeout=HANDOFF_TIMEOUT_SECONDS).done:
@@ -168,10 +187,36 @@ def install_job_queue_policy(engine_module):
             return payload
 
         def submit_bridge_job(self, payload: dict[str, Any]) -> JobSubmissionResult:
+            return self._submit_media_job(payload)
+
+        def _submit_history_retry_job(self, payload: dict[str, Any], receipt: Future[JobSubmissionResult]) -> JobSubmissionResult:
+            # Internal native-history path only. No receipt or pending identity
+            # is accepted from HTTP and its bounded response remains unchanged.
+            # History only stores download payloads. Reject an unexpected
+            # preview (rather than bypassing the separately installed preview
+            # handoff wrapper or interpreting it as a download).
+            if not isinstance(payload, dict) or bool(payload.get("previewOnly", False)):
+                reply = JobSubmissionResult(False, "History retry requires a download job", 400, "BAD_REQUEST")
+                receipt.set_result(reply)
+                return reply
+            return self._submit_media_job(payload, on_final=receipt.set_result)
+
+        def _submit_media_job(self, payload: dict[str, Any], *,
+                              on_final: Callable[[JobSubmissionResult], None] | None = None) -> JobSubmissionResult:
             try:
                 job = engine_module.job_from_payload(payload)
             except ValueError as exc:
-                return JobSubmissionResult(False, str(exc), 400, "BAD_REQUEST")
+                reply = JobSubmissionResult(False, str(exc), 400, "BAD_REQUEST")
+                if on_final is not None:
+                    on_final(reply)
+                return reply
+            except Exception:
+                # Validation hasn't scheduled any admission. Keep ordinary
+                # exception behavior, but give the internal caller a definite
+                # safe rejection instead of a pending receipt that never ends.
+                if on_final is not None:
+                    on_final(JobSubmissionResult(False, "Desktop job validation failed", 500, "INTERNAL_ERROR"))
+                raise
 
             result: dict[str, Any] = {
                 "accepted": False,
@@ -240,22 +285,34 @@ def install_job_queue_policy(engine_module):
                     finally:
                         self._galaxy_dispatch_reserved = False
 
-            outcome = _tk_handoff(self.after, accept)
-            if outcome == "failed":
-                return JobSubmissionResult(False, "Desktop job handoff failed", 500, "INTERNAL_ERROR")
-            if outcome == "expired":
+            def response(outcome: HandoffOutcome) -> JobSubmissionResult:
+                if outcome == "failed":
+                    return JobSubmissionResult(False, "Desktop job handoff failed", 500, "INTERNAL_ERROR")
+                if outcome == "expired":
+                    return JobSubmissionResult(
+                        False,
+                        "Timed out while handing the job to the desktop window",
+                        504,
+                        "ENGINE_HANDOFF_TIMEOUT",
+                    )
                 return JobSubmissionResult(
-                    False,
-                    "Timed out while handing the job to the desktop window",
-                    504,
-                    "ENGINE_HANDOFF_TIMEOUT",
+                    bool(result["accepted"]),
+                    str(result["message"]),
+                    int(result["status"]),
+                    str(result["code"]),
                 )
-            return JobSubmissionResult(
-                bool(result["accepted"]),
-                str(result["message"]),
-                int(result["status"]),
-                str(result["code"]),
-            )
+
+            def final(outcome: HandoffOutcome) -> None:
+                if on_final is not None:
+                    # Enqueue may already have admitted this exact job when
+                    # the existing follow-up dispatcher raises. For the local
+                    # retry UI, an actual QUEUED receipt is still accepted.
+                    on_final(response("done" if result["accepted"] else outcome))
+
+            # Preserve the ordinary HTTP handoff call and bounded responses.
+            outcome = (_tk_handoff(self.after, accept) if on_final is None
+                       else _tk_handoff(self.after, accept, on_final=final))
+            return response(outcome)
 
         def submit_batch_jobs_from_bridge(
             self,
@@ -287,6 +344,9 @@ def install_job_queue_policy(engine_module):
             if queued is None:
                 return
             self.job = queued.job
+            # Display-only evidence of the actual dequeued job. It exists
+            # solely during this already-reserved synchronous start window.
+            ui_dispatch = begin_task_ui_dispatch(self, queued.job, queued.job_id)
             try:
                 self.start_job()
             except Exception:
@@ -304,6 +364,7 @@ def install_job_queue_policy(engine_module):
                     except Exception:
                         pass
             finally:
+                end_task_ui_dispatch(self, ui_dispatch)
                 self._galaxy_dispatch_reserved = False
 
         def _run_job(self) -> None:

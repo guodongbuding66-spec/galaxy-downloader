@@ -18,6 +18,7 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 from PIL import ImageGrab
+from native_workbench_test_views import visible_workbench_views
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "local-engine"))
 
@@ -73,7 +74,7 @@ def reveal(app, widget, canvas):
     assert old_view != (0.0, 1.0), "Clipped button has no vertical scrolling"
     scrollbar = next((w for w in canvas.master.winfo_children()
                       if isinstance(w, ttk.Scrollbar) and str(w.cget("orient")) == "vertical"), None)
-    assert scrollbar is not None and scrollbar.winfo_ismapped()
+    assert scrollbar is not None and scrollbar.winfo_viewable(), (label(widget), str(canvas), "scrollbar not viewable")
     assert str(scrollbar.cget("command")) and str(canvas.cget("yscrollcommand"))
     assert full_in_ancestors(scrollbar), "Scrollbar is clipped"
     sx, sy, sx2, sy2 = bounds(scrollbar)
@@ -114,7 +115,7 @@ def screenshot(app, path):
     image.save(path)
 
 
-def keyboard_pass(app, buttons, *, reverse=False, capture=None):
+def keyboard_pass(app, buttons, *, reverse=False, capture=None, require_advanced=True):
     # Start at the actual root keyboard target; do not focus or invoke the
     # buttons individually. Use Tk's existing Tab bindtags for traversal.
     app.focus_force()
@@ -133,7 +134,7 @@ def keyboard_pass(app, buttons, *, reverse=False, capture=None):
             break
         visited.add(marker)
         if isinstance(focused, tk.Button):
-            assert focused.winfo_ismapped(), ("focused unmapped button", label(focused))
+            assert focused.winfo_viewable(), ("focused unviewable button", label(focused))
             assert full_in_ancestors(focused) and hit(app, focused), ("focused button clipped or obstructed", label(focused),bounds(focused))
             text_target(app, focused)
             seen_buttons.add(focused)
@@ -147,7 +148,8 @@ def keyboard_pass(app, buttons, *, reverse=False, capture=None):
         raise AssertionError("Keyboard traversal did not cycle")
     enabled = {widget for widget in buttons if str(widget.cget("state")) != "disabled"}
     assert enabled <= seen_buttons, ("enabled buttons skipped by Tab", [label(w) for w in enabled-seen_buttons])
-    assert focused_advanced, "Advanced settings keyboard target not visited"
+    if require_advanced:
+        assert focused_advanced, "Advanced settings keyboard target not visited"
     return {"focusStops": len(visited), "buttons": len(seen_buttons), "enabledButtons": len(enabled)}
 
 
@@ -157,6 +159,7 @@ def main():
     parser.add_argument("--name", default="native-workbench-v17")
     parser.add_argument("--geometry", default="1020x720")
     parser.add_argument("--tk-scale", type=float, help="Optional simulated Tk DPI scale, not OS display DPI")
+    parser.add_argument("--appearance", choices=("dark", "light"), default="dark")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
     report = {"geometry": args.geometry, "simulatedTkScale": args.tk_scale, "buttons": [], "errors": []}
@@ -164,6 +167,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="galaxy-viewport-") as runtime:
         from native_test_runtime import isolated_runtime
         os.environ.update(isolated_runtime(Path(runtime)/"runtime"))
+        if args.appearance == "light":
+            from desktop_appearance import save_mode
+            save_mode("light")
         if args.tk_scale is not None:
             # Set before widgets/fonts are constructed. On Windows the DPI
             # hook must use this same simulated scale for this QA profile.
@@ -178,6 +184,9 @@ def main():
             desktop_dpi._windows_scaling = lambda _window: args.tk_scale
 
         import entrypoint
+        from desktop_design_tokens import THEME_MODE
+        assert THEME_MODE == args.appearance
+        report["appearance"] = THEME_MODE
         app = entrypoint.engine.EngineWindow(None)
         app.report_callback_exception = lambda *exc: report["errors"].append(str(exc[1]))
         try:
@@ -191,39 +200,47 @@ def main():
             app.update()
             report["tkScale"] = float(app.tk.call("tk", "scaling"))
             report["root"] = bounds(app)
-            buttons = [w for w in walk(app) if isinstance(w, tk.Button) and w.winfo_ismapped()]
-            assert buttons, "No native workbench buttons inspected"
-            screenshot(app, args.screens/(args.name+".png"))
-            original = getattr(app, "_original_images_button", None)
-            assert original in buttons and label(original) == "下载页面原图", "Missing original-image action"
-            for button in buttons:
-                placement = bounds(button)
-                initially_visible = full_in_ancestors(button)
-                surfaces = list(scroll_surfaces(button))
-                old_views = [(canvas, canvas.yview()) for canvas in surfaces]
-                try:
-                    if not initially_visible:
-                        assert surfaces, ("Clipped button has no scroll surface", label(button),placement)
-                        for canvas in surfaces:
-                            reveal(app, button, canvas)
-                    assert full_in_ancestors(button), ("Button still clipped after scrolling",label(button),bounds(button))
-                    assert hit(app, button), ("Button hit target failed",label(button),bounds(button))
-                    w, h, measured = text_target(app, button)
-                    report["buttons"].append(dict(label=label(button),initialBounds=placement,
-                                                  visibleInitially=initially_visible,bounds=bounds(button),
-                                                  width=w,height=h,textWidth=measured))
-                    if button is original:
-                        screenshot(app, args.screens/(args.name+"-original-images.png"))
-                finally:
-                    for canvas, view in old_views:
-                        canvas.yview_moveto(view[0])
-                        app.update()
-            # Every button above was actually reachable by pointer after scroll;
-            # the keyboard must also automatically reveal the current focus.
-            report["tab"] = keyboard_pass(app, buttons, capture=args.screens/(args.name+"-keyboard.png"))
-            report["shiftTab"] = keyboard_pass(app, buttons, reverse=True)
+            all_buttons = set()
+            report["viewTraversal"] = {}
+            for view in visible_workbench_views(app):
+                buttons = [w for w in walk(app) if isinstance(w, tk.Button) and w.winfo_viewable()]
+                assert buttons, "No native workbench buttons inspected"
+                all_buttons.update(buttons)
+                screenshot(app, args.screens/(args.name+("-queue" if view=="queue" else "")+".png"))
+                original = getattr(app, "_original_images_button", None)
+                if view != "queue":
+                    assert original in buttons and label(original) == "下载页面原图", "Missing original-image action"
+                for button in buttons:
+                    placement = bounds(button)
+                    initially_visible = full_in_ancestors(button)
+                    surfaces = list(scroll_surfaces(button))
+                    old_views = [(canvas, canvas.yview()) for canvas in surfaces]
+                    try:
+                        if not initially_visible:
+                            assert surfaces, ("Clipped button has no scroll surface", label(button),placement)
+                            for canvas in surfaces:
+                                reveal(app, button, canvas)
+                        assert full_in_ancestors(button), ("Button still clipped after scrolling",label(button),bounds(button))
+                        assert hit(app, button), ("Button hit target failed",label(button),bounds(button))
+                        w, h, measured = text_target(app, button)
+                        report["buttons"].append(dict(view=view,label=label(button),initialBounds=placement,
+                                                      visibleInitially=initially_visible,bounds=bounds(button),
+                                                      width=w,height=h,textWidth=measured))
+                        if button is original:
+                            screenshot(app, args.screens/(args.name+"-original-images.png"))
+                    finally:
+                        for canvas, old_view in old_views:
+                            canvas.yview_moveto(old_view[0])
+                            app.update()
+                # Every button above was actually reachable by pointer after scroll;
+                # the keyboard must also automatically reveal the current focus.
+                tab_result = keyboard_pass(app, buttons, capture=args.screens/(args.name+"-keyboard"+("-queue" if view=="queue" else "")+".png"), require_advanced=view!="queue")
+                shift_result = keyboard_pass(app, buttons, reverse=True, require_advanced=view!="queue")
+                report["viewTraversal"][view] = {"tab": tab_result, "shiftTab": shift_result}
+                if view != "queue":
+                    report["tab"], report["shiftTab"] = tab_result, shift_result
             assert not report["errors"], report["errors"]
-            print(json.dumps({"mappedButtons":len(buttons),
+            print(json.dumps({"mappedButtons":len(all_buttons), "viewTraversal":report["viewTraversal"],
                               "revealedByScroll":sum(not r["visibleInitially"] for r in report["buttons"]),
                               "tab":report["tab"],"shiftTab":report["shiftTab"],"tkScale":report["tkScale"],
                               "failures":0},ensure_ascii=False),flush=True)

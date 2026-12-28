@@ -6,7 +6,7 @@ import {
   requiresGalaxyHandoff,
   suggestedFilename,
 } from "./media-core.js";
-import { pendingAutoHandoffs } from "./handoff-policy.js";
+import { autoHandoffKey, pendingAutoHandoffs } from "./handoff-policy.js";
 import {
   defaultExtensionSettings,
   domainIsIgnored,
@@ -38,13 +38,14 @@ function loadSettings() {
 function clearAutoHandoffState(state) {
   state.autoHandoffCompleted.clear();
   state.autoHandoffPending.clear();
+  state.autoHandoffRecovered.clear();
 }
 
 function requestAutoHandoffs(tabId, state) {
   for (const item of pendingAutoHandoffs(
     state.byId,
     settings,
-    state.autoHandoffCompleted,
+    new Set([...state.autoHandoffCompleted, ...state.autoHandoffRecovered]),
     state.autoHandoffPending,
   )) {
     state.autoHandoffPending.add(item.key);
@@ -95,10 +96,12 @@ function stateFor(tabId) {
   if (!state) {
     state = {
       pageUrl: "",
+      pageGeneration: 0,
       candidates: [],
       byId: new Map(),
       autoHandoffCompleted: new Set(),
       autoHandoffPending: new Set(),
+      autoHandoffRecovered: new Set(),
     };
     tabs.set(tabId, state);
   }
@@ -128,10 +131,11 @@ function rebuildIds(state) {
   state.byId = next;
 }
 
-function addCandidates(tabId, rawCandidates, pageUrl = "") {
+function addCandidates(tabId, rawCandidates, pageUrl = "", { recovery = false } = {}) {
   if (!Number.isInteger(tabId) || tabId < 0) return 0;
   const state = stateFor(tabId);
   if (pageUrl && state.pageUrl && pageUrl !== state.pageUrl) {
+    state.pageGeneration++;
     state.candidates = [];
     state.byId.clear();
     clearAutoHandoffState(state);
@@ -152,10 +156,22 @@ function addCandidates(tabId, rawCandidates, pageUrl = "") {
   }
   const accepted = filterCandidatesForSettings(normalized, state.pageUrl, settings);
   if (!accepted.length) return state.candidates.length;
+  if (recovery) {
+    const known = new Set(state.candidates.map(autoHandoffKey).filter(Boolean));
+    for (const candidate of accepted) {
+      const key = autoHandoffKey(candidate);
+      // A prior worker may have already handed this stream off. Inventory
+      // recovery is not a new automatic desktop request.
+      if (key && !known.has(key)) state.autoHandoffRecovered.add(key);
+    }
+  }
   state.candidates = mergeCandidates(state.candidates, accepted, { limit: MAX_CANDIDATES_PER_TAB });
+  // Recovery-only suppression is bounded to the current candidate inventory.
+  const currentStreamKeys = new Set(state.candidates.map(autoHandoffKey).filter(Boolean));
+  for (const key of state.autoHandoffRecovered) if (!currentStreamKeys.has(key)) state.autoHandoffRecovered.delete(key);
   rebuildIds(state);
   void updateBadge(tabId, state.candidates.length);
-  requestAutoHandoffs(tabId, state);
+  if (!recovery) requestAutoHandoffs(tabId, state);
   return state.candidates.length;
 }
 
@@ -298,6 +314,7 @@ function handleMessage(message, sender, sendResponse) {
 
   if (message?.type === "galaxy:page-reset") {
     const state = stateFor(tabId);
+    state.pageGeneration++;
     state.pageUrl = String(message.pageUrl || "");
     state.candidates = [];
     state.byId.clear();
@@ -311,6 +328,29 @@ function handleMessage(message, sender, sendResponse) {
     const count = addCandidates(tabId, message.candidates, String(message.pageUrl || sender.tab?.url || ""));
     sendResponse({ ok: true, count });
     return false;
+  }
+
+  if (message?.type === "galaxy:rediscover-current-dom") {
+    const pageUrl = String(message.pageUrl || "");
+    const candidates = message.candidates;
+    // Inventory-only recovery, not a download or a replay of cached URLs.
+    // Require today's top-level document and check the actual live tab before
+    // accepting any current DOM/JSON-LD entries under existing saved rules.
+    if (!/^https?:/i.test(pageUrl) || sender.frameId !== 0 || sender.url !== pageUrl ||
+        sender.tab?.url !== pageUrl || !Array.isArray(candidates) || candidates.length > 120 ||
+        candidates.some(c => c?.pageUrl !== pageUrl || !["dom-current-src","dom-source","dom-srcset","meta-media"].includes(c?.source))) {
+      sendResponse({ok:false,error:staleCandidateMessage});return false;
+    }
+    const state = stateFor(tabId), generation = state.pageGeneration;
+    chrome.tabs.get(tabId).then(tab => {
+      if (!tab || tab.url !== pageUrl || tabs.get(tabId) !== state || state.pageGeneration !== generation) {
+        sendResponse({ok:false,error:staleCandidateMessage});return;
+      }
+      const count = addCandidates(tabId,candidates,pageUrl,{recovery:true});
+      if (domainIsIgnored(pageUrl,settings)) sendResponse({ok:false,error:"当前页面已被排除，未重新发现候选。"});
+      else sendResponse({ok:true,count});
+    }).catch(() => sendResponse({ok:false,error:staleCandidateMessage}));
+    return true;
   }
 
   if (message?.type === "galaxy:get-candidates") {

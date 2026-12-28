@@ -19,8 +19,20 @@ on:
       - 'local-engine/requirements.txt'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-native-transfer-presentation.py'
       - 'scripts/test-native-media-output-receipts.py'
       - 'scripts/test-local-media-playback-integrity.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/test-local-media-playback-parent-content-boundaries.py'
+      - 'scripts/test-local-media-playback-version-integrity.py'
+      - 'scripts/r136_route_fixture.py'
+      - 'scripts/test-local-music-playback-version.py'
+      - 'scripts/test-local-learning-playback-version.py'
+      - 'local-engine/test_headless_music_media_http.py'
+      - 'local-engine/test_headless_learning_media_http.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/test_headless_media_playback_http.py'
       - 'scripts/test-local-external-merge-progress.py'
       - '.github/workflows/native-media-playback.yml'
   push:
@@ -42,8 +54,20 @@ on:
       - 'local-engine/requirements.txt'
       - 'scripts/native_test_runtime.py'
       - 'scripts/test-native-media-merge-progress.py'
+      - 'scripts/test-native-transfer-presentation.py'
       - 'scripts/test-native-media-output-receipts.py'
       - 'scripts/test-local-media-playback-integrity.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/test-local-media-playback-parent-content-boundaries.py'
+      - 'scripts/test-local-media-playback-version-integrity.py'
+      - 'scripts/r136_route_fixture.py'
+      - 'scripts/test-local-music-playback-version.py'
+      - 'scripts/test-local-learning-playback-version.py'
+      - 'local-engine/test_headless_music_media_http.py'
+      - 'local-engine/test_headless_learning_media_http.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/test_headless_media_playback_http.py'
       - 'scripts/test-local-external-merge-progress.py'
       - '.github/workflows/native-media-playback.yml'
 permissions:
@@ -71,6 +95,12 @@ jobs:
         run: |
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
           python scripts/test-local-media-playback-integrity.py --report "${{ runner.temp }}/media-qa/playback.json"
+          python -B scripts/test-local-media-playback-read-identity.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/media-qa/playback-read-identity"
+          python -B scripts/test-local-media-playback-parent-content-boundaries.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --fallback --out "${{ runner.temp }}/media-qa/playback-parent-boundaries"
+          python -c 'import json,sys; d=json.load(open(sys.argv[1]))["diagnosticChecks"]; assert set(d)=={"diagnostic-after-final-check-in-place-write_original_exact_range_or_explicit_rejection","diagnostic-after-final-check-in-place-truncate_original_exact_range_or_explicit_rejection","diagnostic-one-ticket-two-range-requests-ordinary-replacement_old_ticket_original_or_explicit_version_failure"} and all(d.values()), d' "${{ runner.temp }}/media-qa/playback-parent-boundaries/report.json"
+          python -B scripts/test-local-media-playback-version-integrity.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/media-qa/playback-version-integrity"
+          python -B scripts/test-local-music-playback-version.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/media-qa/music-playback-version"
+          python -B scripts/test-local-learning-playback-version.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/media-qa/learning-playback-version"
           python scripts/test-local-external-merge-progress.py
           python local-engine/test_headless_media_playback_http.py
           python local-engine/test_headless_music_media_http.py
@@ -92,6 +122,12 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --fail --screens "${{ runner.temp }}/media-qa"
           export GALAXY_LOCAL_BRIDGE_PORT=18199
           xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-output-receipts.py --screens "${{ runner.temp }}/media-qa/output-receipts"
+          export GALAXY_LOCAL_BRIDGE_PORT=18202
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-merge-progress.py --reduce-motion --screens "${{ runner.temp }}/media-qa"
+          export GALAXY_LOCAL_BRIDGE_PORT=18203
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-transfer-presentation.py --screens "${{ runner.temp }}/media-qa/transfer-1366"
+          export GALAXY_LOCAL_BRIDGE_PORT=18204
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-transfer-presentation.py --geometry 1020x720 --tk-scale 2.67 --screens "${{ runner.temp }}/media-qa/transfer-1020-200"
       - name: Upload original fixture reports and screenshots
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

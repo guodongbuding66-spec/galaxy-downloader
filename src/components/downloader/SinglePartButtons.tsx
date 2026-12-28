@@ -9,6 +9,7 @@ import type { UnifiedParseResult } from '@/lib/types';
 import { getProxiedDownloadUrl } from '@/lib/utils';
 
 import { AdvancedDownloadOptions } from './AdvancedDownloadOptions';
+import type { DownloadScope } from './collection-download-scope';
 import { MediaActionIconButton } from './MediaActionIconButton';
 import { canPreviewResultAudio, canPreviewResultVideo } from './media-preview';
 import { getResultMediaActions } from './result-card-visibility';
@@ -29,12 +30,14 @@ function toBrowserAbsoluteUrl(value: string): string {
 
 export function SinglePartButtons({
     result,
+    downloadScope = 'result',
     previewItem,
     onOpenExtractAudio,
     onOpenHlsDownload,
     onRequestPreview,
 }: {
     result: NonNullable<UnifiedParseResult['data']>;
+    downloadScope?: DownloadScope;
     previewItem?: string;
     onOpenExtractAudio: (task: AudioExtractTask) => void;
     onOpenHlsDownload: (request: HlsDownloadDialogRequest) => void;
@@ -188,7 +191,7 @@ export function SinglePartButtons({
 
             {isVideoResult && !result.directFile && (
                 <div className="border-t pt-3">
-                    <AdvancedDownloadOptions result={result} />
+                    <AdvancedDownloadOptions result={result} scope={downloadScope} />
                 </div>
             )}
         </div>

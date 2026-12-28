@@ -921,6 +921,7 @@
         "shownItems": "已显示 {shown}/{total}",
         "collectionSearchPlaceholder": "搜索标题...",
         "collectionNoSearchResults": "未找到匹配的合集视频",
+        "collectionDownloadSourceUnavailable": "无法确认此条目的下载来源，未发起下载。请重新解析原链接。",
         "articleVideoList": "文章视频",
         "articleVideoCount": "共 {count} 个视频",
         "articleVideoUntitled": "视频 {index}",

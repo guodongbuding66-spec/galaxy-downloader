@@ -69,6 +69,13 @@ def apply_profile_to_job(job: Any, profile: Mapping[str, Any] | None):
         "profile_rate_limit_mib": settings.get("rateLimitMiB"),
         "profile_post_process": str(settings.get("postProcess") or "").strip().lower(),
     }
+    if getattr(job, "quick_format_intent", False):
+        # The exact streams and login environment have already been chosen
+        # by the user in Quick Download. In particular a preset must not
+        # turn a selected audio stream into silence or "none" into a browser
+        # cookie read. Other profile settings still apply as before.
+        for key in ("video_quality", "audio_quality", "include_audio", "browser"):
+            values.pop(key)
     subtitle_languages = _split_subtitles(subtitle)
     if subtitle_languages:
         values["subtitle_languages"] = subtitle_languages
@@ -204,6 +211,7 @@ def install_download_profile_policy(engine_module):
         profile_filename: str = ""
         profile_rate_limit_mib: float | None = None
         profile_post_process: str = ""
+        quick_format_intent: bool = False
 
     ProfileJob.__name__ = "Job"
     ProfileJob.__qualname__ = "Job"
@@ -220,6 +228,20 @@ def install_download_profile_policy(engine_module):
 
     def job_from_payload(payload: dict[str, Any]):
         job = original_job_from_payload(payload)
+        # Narrow opt-in emitted only by the exact Quick Download builder
+        # and its serialized Job. Generic API/protocol defaults are intact.
+        if payload.get("quickFormatIntent") is True:
+            video = getattr(job, "video_format_id", None)
+            audio = getattr(job, "audio_format_id", None)
+            muxed = payload.get("selectedVideoHasAudio")
+            include_audio = payload.get("includeAudio")
+            browser = payload.get("browser")
+            if (not (video or audio) or type(muxed) is not bool or type(include_audio) is not bool
+                    or (muxed and (not video or audio)) or include_audio != bool(audio or muxed)
+                    or not isinstance(browser, str) or browser != getattr(job, "browser", None)
+                    or browser not in {"none", "edge", "chrome", "firefox", "brave"}):
+                raise DownloadProfileApplicationError("Quick download requires its exact format and login selection")
+            job = replace(job, quick_format_intent=True)
         manual = str(payload.get("downloadProfileId") or "").strip() or None
         profile = _profile_for(engine_module, getattr(job, "source_url", ""), manual)
         return apply_profile_to_job(job, profile)
@@ -230,6 +252,8 @@ def install_download_profile_policy(engine_module):
             downloadProfileId=str(getattr(job, "download_profile_id", "") or ""),
             downloadProfileName=str(getattr(job, "download_profile_name", "") or ""),
         )
+        if getattr(job, "quick_format_intent", False):
+            payload["quickFormatIntent"] = True
         return payload
 
     engine_module.parse_job = parse_job

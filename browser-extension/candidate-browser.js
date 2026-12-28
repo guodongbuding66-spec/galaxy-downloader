@@ -33,8 +33,18 @@
   let postImagesButton = null;
   let activeFilter = "all";
   const selectedIds = new Set();
+  // Only the currently mounted rows are indexed. Inventory/filter changes
+  // rebuild this map together with the DOM; selection changes never do.
+  const renderedDirectControls = new Map();
   let submitting = false;
+  let submissionVersion = 0;
+  let currentInventoryStamp = null;
+  let paintedInventory = null;
   let refreshVersion = 0;
+  let dialogOpenVersion = 0;
+  // Volatile receipt state only for this exact current identified gallery.
+  // It is not download completion or permission to reuse sources elsewhere.
+  let postSubmission = null;
 
   function matchesFilter(candidate) {
     if (activeFilter === "all") return true;
@@ -95,8 +105,48 @@
     openGalaxy(location.href);
   }
 
-  async function downloadOne(candidate) {
+  function preserveSubmissionFocus(control) {
+    // Disabling a native focused button can blur it even without user input.
+    // Keep the original control, not a reconstructed row or a guessed target.
+    if (!control?.isConnected || shadow?.activeElement !== control) return null;
+    const page = location.href;
+    const visibilityVersion = dialogOpenVersion;
+    const focusRoot = shadow, focusHost = host, focusDialog = dialog;
+    let abandoned = false;
+    const abandon = () => { abandoned = true; };
+    const userInput = event => { if (event.isTrusted) abandon(); };
+    const focusChanged = () => {
+      const active = focusRoot?.activeElement || document.activeElement;
+      if (active && active !== control && active !== focusHost && active !== document.body && active !== document.documentElement) abandon();
+    };
+    document.addEventListener("pointerdown", userInput, true);
+    document.addEventListener("keydown", userInput, true);
+    document.addEventListener("focusin", focusChanged, true);
+    focusRoot?.addEventListener("focusin", focusChanged, true);
+    // Window blur only. Capturing descendant blur would mistake disabling
+    // this button itself for a deliberate user focus change.
+    window.addEventListener("blur", abandon);
+    return () => {
+      document.removeEventListener("pointerdown", userInput, true);
+      document.removeEventListener("keydown", userInput, true);
+      document.removeEventListener("focusin", focusChanged, true);
+      focusRoot?.removeEventListener("focusin", focusChanged, true);
+      window.removeEventListener("blur", abandon);
+      if (abandoned || location.href !== page || dialogOpenVersion !== visibilityVersion ||
+          !document.hasFocus() || shadow !== focusRoot ||
+          host !== focusHost || dialog !== focusDialog || !focusDialog?.classList.contains("open") ||
+          !control.isConnected || control.disabled) return;
+      const focused = focusRoot?.activeElement;
+      const active = document.activeElement;
+      if (focused || (active && active !== focusHost && active !== document.body && active !== document.documentElement)) return;
+      control.focus({preventScroll:true});
+    };
+  }
+
+  async function downloadOne(candidate, control) {
     if (submitting) return;
+    const restoreFocus = preserveSubmissionFocus(control);
+    submissionVersion++;
     submitting = true;
     updateSelectionUi();
     setStatus(`正在创建 ${mediaLabel(candidate.mediaKind)} 下载任务…`);
@@ -104,7 +154,7 @@
       const response = await chrome.runtime.sendMessage({ type: "galaxy:download-candidate", id: candidate.id });
       if (response?.ok) {
         selectedIds.delete(candidate.id);
-        renderRows();
+        updateSelectionUi();
         setStatus("已创建 Chrome 下载任务。", "success");
       }
       else setStatus(response?.error || "无法直接下载该媒体源。", "error");
@@ -112,7 +162,7 @@
       setStatus(String(error?.message || error), "error");
     } finally {
       submitting = false;
-      updateSelectionUi();
+      try { updateSelectionUi(); } finally { restoreFocus?.(); }
     }
   }
 
@@ -123,6 +173,8 @@
       setStatus("请先勾选要批量下载的项目。", "error");
       return;
     }
+    const restoreFocus = preserveSubmissionFocus(batchButton);
+    submissionVersion++;
     submitting = true;
     updateSelectionUi();
     setStatus(`正在提交 ${ids.length} 个下载任务…`);
@@ -137,12 +189,12 @@
       // Only remove confirmed submissions and invalid IDs. An unsuccessful
       // browser submission stays selected so a retry never repeats successes.
       for (const id of [...(response.startedIds || []), ...(response.rejected || [])]) selectedIds.delete(id);
-      renderRows();
+      updateSelectionUi();
     } catch (error) {
       setStatus(String(error?.message || error), "error");
     } finally {
       submitting = false;
-      updateSelectionUi();
+      try { updateSelectionUi(); } finally { restoreFocus?.(); }
     }
   }
 
@@ -161,8 +213,7 @@
       button.textContent = `${label} ${countForFilter(key)}`;
       button.addEventListener("click", () => {
         activeFilter = key;
-        renderTabs();
-        renderRows();
+        renderInventoryView();
       });
       tabsNode.appendChild(button);
     }
@@ -173,7 +224,12 @@
     const selectedVisible = visibleDirect.filter((candidate) => selectedIds.has(candidate.id));
     batchButton.textContent = selectedIds.size ? `批量下载 ${Math.min(selectedIds.size, 20)}` : "批量下载";
     batchButton.disabled = submitting || selectedIds.size === 0;
-    for (const control of listNode.querySelectorAll("[data-direct-control]")) control.disabled = submitting;
+    for (const [id, {checkbox, direct}] of renderedDirectControls) {
+      const checked = selectedIds.has(id);
+      if (checkbox.checked !== checked) checkbox.checked = checked;
+      if (checkbox.disabled !== submitting) checkbox.disabled = submitting;
+      if (direct.disabled !== submitting) direct.disabled = submitting;
+    }
     selectButton.textContent = visibleDirect.length && selectedVisible.length === visibleDirect.length ? "取消全选" : "全选当前";
     selectButton.disabled = submitting || visibleDirect.length === 0;
     if (postImagesButton) postImagesButton.disabled = submitting;
@@ -188,10 +244,11 @@
       if (allSelected) selectedIds.delete(candidate.id);
       else selectedIds.add(candidate.id);
     }
-    renderRows();
+    updateSelectionUi();
   }
 
   function renderRows() {
+    renderedDirectControls.clear();
     listNode.replaceChildren();
     const visible = visibleCandidates();
     if (!visible.length) {
@@ -254,7 +311,8 @@
         direct.textContent = "下载";
         direct.dataset.directControl = "";
         direct.disabled = submitting;
-        direct.addEventListener("click", () => void downloadOne(candidate));
+        direct.addEventListener("click", () => void downloadOne(candidate, direct));
+        renderedDirectControls.set(candidate.id, {checkbox, direct});
         actions.appendChild(direct);
       }
       const galaxy = document.createElement("button");
@@ -270,31 +328,120 @@
     updateSelectionUi();
   }
 
-  async function refreshCandidates() {
+  // Stamp only successful, complete public candidate data. Unknown nested
+  // or malformed fields conservatively force the original render path.
+  // This is a paint-equality check, never a cache of source permissions.
+  function inventoryStamp(response) {
+    const rows = response?.candidates;
+    if (response?.ok !== true || !Array.isArray(rows) || !Number.isSafeInteger(response.count) ||
+        response.count !== rows.length || rows.length > 200) return null;
+    const ids = new Set(), stamp = [];
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return null;
+      const keys = Object.keys(row).sort();
+      const owns = key => Object.prototype.hasOwnProperty.call(row, key);
+      const strings = ["id","mediaKind","source","label","qualityLabel"];
+      const booleans = ["directDownload","galaxyHandoff"];
+      if (strings.some(key => !owns(key) || typeof row[key] !== "string") ||
+          booleans.some(key => !owns(key) || typeof row[key] !== "boolean") ||
+          ["width","height"].some(key => !owns(key) || (row[key] !== null && !Number.isFinite(row[key]))) ||
+          !owns("rankScore") || !Number.isFinite(row.rankScore) || !row.id || ids.has(row.id)) return null;
+      ids.add(row.id);
+      const tuple = [];
+      for (const key of keys) {
+        const value = row[key];
+        if (value !== null && typeof value !== "string" && typeof value !== "boolean" && !Number.isFinite(value)) return null;
+        tuple.push(key, value);
+      }
+      stamp.push(Object.freeze(tuple));
+    }
+    return Object.freeze(stamp);
+  }
+
+  function sameInventoryStamp(a, b) {
+    return a && b && a.length === b.length && a.every((tuple, i) =>
+      tuple.length === b[i].length && tuple.every((value, j) => Object.is(value, b[i][j])));
+  }
+
+  function renderInventoryView() {
+    paintedInventory = null;
+    renderTabs();
+    renderRows();
+    if (currentInventoryStamp) paintedInventory = {
+      stamp: currentInventoryStamp, pageUrl: location.href, filter: activeFilter,
+      openVersion: dialogOpenVersion, host, shadow, dialog, listNode, tabsNode,
+    };
+  }
+
+  function canReuseInventoryPaint(nextStamp, next, pageUrl) {
+    const view = paintedInventory;
+    if (!view || view.pageUrl !== pageUrl || view.filter !== activeFilter ||
+        view.openVersion !== dialogOpenVersion || view.host !== host || view.shadow !== shadow ||
+        view.dialog !== dialog || view.listNode !== listNode || view.tabsNode !== tabsNode ||
+        !host?.isConnected || !listNode?.isConnected || !tabsNode?.isConnected ||
+        !dialog?.classList.contains("open") || !sameInventoryStamp(view.stamp, nextStamp)) return false;
+    // Ensure the actual rows and short-lived direct-control map still
+    // describe the current selection and visible filter, not stale DOM.
+    const visible = next.filter(matchesFilter);
+    const direct = visible.filter(candidate => candidate.directDownload);
+    if (listNode.childElementCount !== Math.max(1, visible.length) ||
+        tabsNode.childElementCount !== FILTERS.length || renderedDirectControls.size !== direct.length) return false;
+    return direct.every(candidate => {
+      const controls = renderedDirectControls.get(candidate.id);
+      return !!controls && controls.checkbox.isConnected && controls.direct.isConnected &&
+        listNode.contains(controls.checkbox) && listNode.contains(controls.direct) &&
+        controls.checkbox.checked === selectedIds.has(candidate.id) &&
+        controls.checkbox.disabled === submitting && controls.direct.disabled === submitting;
+    });
+  }
+
+  async function refreshCandidates(rediscover = false) {
     const version = ++refreshVersion;
     const pageUrl = location.href;
     const duringSubmission = submitting;
+    const submissionAtStart = submissionVersion;
+    const discovery = globalThis.GalaxyCandidateDiscovery;
+    const usedLiveRecovery = rediscover && !duringSubmission && typeof discovery?.refreshCurrentCandidates === "function";
+    // A refresh can outlive a whole later submission (both flags false
+    // again by reply time). Do not replace that newer action receipt.
+    const canReportRefresh = () => !submitting && !duringSubmission && submissionAtStart === submissionVersion;
     if (!submitting) setStatus("正在读取当前页面候选源…");
     try {
-      const response = await chrome.runtime.sendMessage({ type: "galaxy:get-candidates" });
+      const response = await (usedLiveRecovery
+        ? discovery.refreshCurrentCandidates()
+        : chrome.runtime.sendMessage({ type: "galaxy:get-candidates" }));
       if (version !== refreshVersion) return;
       if (location.href !== pageUrl) {
-        selectedIds.clear(); candidates = []; renderTabs(); renderRows();
-        if (!submitting && !duringSubmission) setStatus("页面已切换，请刷新候选。", "warn");
+        selectedIds.clear(); candidates = []; currentInventoryStamp = null; renderInventoryView();
+        if (canReportRefresh()) setStatus("页面已切换，请刷新候选。", "warn");
         return;
       }
-      candidates = response?.ok && Array.isArray(response.candidates) ? response.candidates : [];
+      const next = response?.ok && Array.isArray(response.candidates) ? response.candidates : [];
+      const nextStamp = inventoryStamp(response);
+      candidates = next;
+      currentInventoryStamp = nextStamp;
       const validIds = new Set(candidates.filter((candidate) => candidate.directDownload).map((candidate) => candidate.id));
       for (const id of [...selectedIds]) if (!validIds.has(id)) selectedIds.delete(id);
-      renderTabs();
-      renderRows();
-      if (!submitting && !duringSubmission) setStatus(`已加载 ${candidates.length} 个候选源；图片为发现的源文件，水印状态未验证。`, "success");
+      if (usedLiveRecovery && !duringSubmission && !submitting && submissionAtStart === submissionVersion &&
+          canReuseInventoryPaint(nextStamp, next, pageUrl)) {
+        // Same successful inventory; keep actual DOM/control/focus identity.
+        // The source scan, live policy, reply status and current selection
+        // synchronization still ran exactly as on the full paint path.
+        updateSelectionUi();
+        paintedInventory.stamp = nextStamp;
+      } else renderInventoryView();
+      if (canReportRefresh()) {
+        if (response?.ok) {
+          const candidateLimit = response.recoveryCandidateLimited ? "本次达到200候选上限，可能还有未显示或未检查的元素。" : "";
+          const resourceLimit = response.recoveryLimited ? "本次扫描达到资源上限，部分元素未检查。" : "";
+          setStatus(`已加载 ${candidates.length} 个候选源；${candidateLimit}${resourceLimit}图片为发现的源文件，水印状态未验证。`, candidateLimit || resourceLimit ? "warn" : "success");
+        } else setStatus(response?.error || "无法读取当前候选，请重试。", "warn");
+      }
     } catch (error) {
       if (version !== refreshVersion) return;
-      candidates = []; selectedIds.clear();
-      renderTabs();
-      renderRows();
-      if (!submitting && !duringSubmission) setStatus(String(error?.message || error), "error");
+      candidates = []; selectedIds.clear(); currentInventoryStamp = null;
+      renderInventoryView();
+      if (canReportRefresh()) setStatus(String(error?.message || error), "error");
     }
   }
 
@@ -317,25 +464,94 @@
   }
   async function downloadPostImages() {
     if (submitting) return;
-    const product=Boolean(globalThis.GalaxyPostAssets?.productId(location.href));
-    const post=globalThis.GalaxyPostAssets?.fromPage(document,location.href);
-    if(!post?.images?.length){setStatus(product?"未能确认当前可见的公开商品图集。请确认商品页正常显示后重试；未下载任何图片。":"未发现当前作品的结构化原图，请改用图片分类手动选择。","warn");return;}
-    const page=location.href;submitting=true;updateSelectionUi();
-    let accepted=0,failed=0,changed=false,unavailable=false;
-    const limit=Math.min(20,post.images.length);
-    try{
-      for(const [index,url] of post.images.entries()){
-        if(location.href!==page){changed=true;break;}
-        if(index>=limit)break;
-        if(product&&!globalThis.GalaxyPostAssets?.confirmProductImage(document,location.href,post.pageProductId,url)){
-          unavailable=true;break;
+    const page = location.href;
+    const product = Boolean(globalThis.GalaxyPostAssets?.productId(page));
+    const post = globalThis.GalaxyPostAssets?.galleryFromPage(document, page);
+    if (!post?.images?.length) {
+      setStatus(product ? "未能确认当前可见的公开商品图集。请确认商品页正常显示后重试；未下载任何图片。" : "未能确认当前正常显示的作品图集。请确认页面正常显示后重试；本次未提交新图片。", "warn");
+      return;
+    }
+    const images = [...new Set(post.images)];
+    const platform = post.platform || "";
+    const productId = product ? post.pageProductId : "";
+    if (!postSubmission || postSubmission.page !== page || postSubmission.platform !== platform || postSubmission.productId !== productId) {
+      postSubmission = { page, platform, productId, accepted: new Set(), failed: new Set(), unconfirmed: new Set() };
+    }
+    const receipt = postSubmission;
+    const pending = () => {
+      const remaining = images.filter(url => !receipt.accepted.has(url) && !receipt.unconfirmed.has(url));
+      // A batch of definitive failures must not starve never-attempted
+      // sources after item 20. A later explicit click prioritizes untried
+      // current sources, then known failures, still with the same cap.
+      return [...remaining.filter(url => !receipt.failed.has(url)), ...remaining.filter(url => receipt.failed.has(url))];
+    };
+    const acceptedCount = () => images.filter(url => receipt.accepted.has(url)).length;
+    const unknownCount = () => images.filter(url => receipt.unconfirmed.has(url)).length;
+    const prefix = product ? "公开商品图集" : "作品原图候选";
+    const currentPending = pending();
+    if (!currentPending.length) {
+      const unknown = unknownCount();
+      setStatus(prefix+ "：当前图集已确认提交 "+acceptedCount()+" 项"+(unknown ? "，另有 "+unknown+" 项回执未确认，不重复提交；请在浏览器下载列表核实。" : "；请在下载中心确认完成状态。")+
+        " 如需手动重新下载，可在图片分类选择。水印状态未验证。", unknown ? "warn" : "success");
+      return;
+    }
+    submissionVersion++;
+    submitting = true;
+    updateSelectionUi();
+    let accepted = 0, failed = 0, unconfirmed = 0, changed = false, unavailable = false, rejected = false;
+    try {
+      for (const url of currentPending.slice(0,20)) {
+        if (location.href !== page || postSubmission !== receipt) {changed=true;break;}
+        // Preserve the current product proof for every explicit retry and
+        // never substitute a different URL or bypass an access challenge.
+        if (product) {
+          if (!globalThis.GalaxyPostAssets?.confirmProductImage(document,location.href,post.pageProductId,url)) {
+            unavailable=true;break;
+          }
+        } else {
+          // The same address can display changed hydration data. Re-read
+          // the current identified work using the existing parser; never
+          // submit a remaining URL solely from the earlier snapshot.
+          const current = globalThis.GalaxyPostAssets?.galleryFromPage(document,location.href);
+          if (!current?.images?.includes(url) || (current.platform || "") !== platform) {
+            unavailable=true;break;
+          }
         }
-        try{const response=await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,...(product?{pageProductId:post.pageProductId}:{}),candidate:{url,mediaKind:"image",source:"meta-media",label:product?`Product ${post.pageProductId} · ${index+1}`:"Post original candidate"},saveAs:false});if(response?.ok)accepted++;else failed++;}catch{failed++;}
+        const index = images.indexOf(url);
+        try {
+          const response = await chrome.runtime.sendMessage({type:"galaxy:download-observed",pageUrl:page,...(product?{pageProductId:post.pageProductId}:{}),candidate:{url,mediaKind:"image",source:"meta-media",label:product?"Product "+post.pageProductId+" · "+(index+1):"Post original candidate"},saveAs:false});
+          if (response?.ok === true && Number.isSafeInteger(response.downloadId) && response.downloadId >= 0) {receipt.failed.delete(url);receipt.accepted.add(url);accepted++;}
+          else if (response?.ok === false) {
+            receipt.failed.add(url);failed++;
+            // These exact background refusals cover stale page/source,
+            // saved exclusion policy, product proof and submission busy.
+            // Stop this round; permissions and source checks are unchanged.
+            if ([
+              "候选来源已失效，请刷新当前页面的候选后重试。",
+              "This observed element is not an allowed direct-download source.",
+              "The current product page could not be verified.",
+              "正在提交下载任务，请等待本次回执。",
+            ].includes(response.error)) {rejected=true;break;}
+          } else {receipt.failed.delete(url);receipt.unconfirmed.add(url);unconfirmed++;}
+        } catch {
+          // A disconnected message port could have lost an accepted receipt.
+          // Don't automatically repeat an uncertain browser submission.
+          receipt.failed.delete(url);receipt.unconfirmed.add(url);unconfirmed++;
+        }
       }
-      changed ||= location.href!==page;
-      const omitted=post.images.length-accepted-failed;
-      setStatus((product?"公开商品图集":"作品原图候选")+"：已提交 "+accepted+"，提交失败 "+failed+(omitted>0?"，未提交 "+omitted+" 项":"")+(changed?"；页面已切换，停止提交。":unavailable?"；当前公开商品或访问状态无法确认，停止提交。":"；请在下载中心确认完成状态。")+" 水印状态未验证。",failed||omitted||changed||unavailable?"warn":"success");
-    }finally{submitting=false;updateSelectionUi();}
+      changed ||= location.href !== page || postSubmission !== receipt;
+      const omitted = currentPending.length-accepted-failed-unconfirmed;
+      const remaining = pending().length;
+      const unknown = unknownCount();
+      setStatus(prefix+"：已提交 "+accepted+"，提交失败 "+failed+
+        (unconfirmed ? "，回执未确认 "+unconfirmed : "")+
+        (omitted>0 ? "，未提交 "+omitted+" 项" : "")+
+        "；当前图集累计已确认提交 "+acceptedCount()+" 项"+
+        (remaining ? "，仍待提交 "+remaining+" 项（确认当前页面正常后点击继续）" : "")+
+        (unknown ? "；"+unknown+" 项回执未确认，请查看浏览器下载列表，避免重复提交" : "")+
+        (changed?"；页面已切换，停止提交。":unavailable?(product?"；当前公开商品或访问状态无法确认，停止提交。":"；当前作品图集或访问状态无法确认，停止提交。"):rejected?"；当前来源、访问规则或提交状态拒绝，停止提交。":"；请在下载中心确认完成状态。")+
+        " 水印状态未验证。",failed||omitted||unconfirmed||unknown||changed||unavailable||rejected?"warn":"success");
+    } finally {submitting=false;updateSelectionUi();}
   }
   function renderCaption() {
     captionPanel.replaceChildren();
@@ -352,6 +568,8 @@
   }
 
   function closeBrowser() {
+    if (dialog?.classList.contains("open")) dialogOpenVersion++;
+    paintedInventory = null;
     if (dialog) dialog.classList.remove("open");
   }
 
@@ -364,12 +582,18 @@
     install();
     updatePostButton();
     const opening = !dialog.classList.contains("open");
+    // A toolbar-message close/reopen is a new UI session even if no
+    // trusted pointer/key event reaches this document during submission.
+    dialogOpenVersion++;
+    paintedInventory = null;
     dialog.classList.toggle("open", opening);
-    if (opening) void refreshCandidates();
+    if (opening) void refreshCandidates(true);
   }
 
   function install() {
     if (host && document.documentElement.contains(host)) return;
+    paintedInventory = null;
+    currentInventoryStamp = null;
     host = document.createElement("div");
     host.id = HOST_ID;
     host.style.cssText = "all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:none;";
@@ -426,7 +650,7 @@
     const refresh = document.createElement("button");
     refresh.type = "button";
     refresh.textContent = "刷新";
-    refresh.addEventListener("click", () => void refreshCandidates());
+    refresh.addEventListener("click", () => void refreshCandidates(true));
     batchButton = document.createElement("button");
     batchButton.type = "button";
     batchButton.className = "primary";
@@ -454,8 +678,7 @@
     dialog.appendChild(shell);
     shadow.append(style, dialog);
     document.documentElement.appendChild(host);
-    renderTabs();
-    renderRows();
+    renderInventoryView();
   }
 
   chrome.runtime.onMessage.addListener((message) => {
@@ -465,9 +688,12 @@
     }
     if (message?.type === "galaxy:page-reset") {
       selectedIds.clear();
+      postSubmission = null;
       if(postImagesButton)updatePostButton();
       if(captionPanel){captionPanel.hidden=true;captionPanel.replaceChildren();}
       candidates = [];
+      currentInventoryStamp = null;
+      paintedInventory = null;
       if (dialog?.classList.contains("open")) void refreshCandidates();
     }
   });

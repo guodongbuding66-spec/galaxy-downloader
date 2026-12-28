@@ -1,0 +1,108 @@
+name: Native Image Output Safety
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/image_*.py'
+      - 'local-engine/url_policy.py'
+      - 'local-engine/direct_http_stream.py'
+      - 'local-engine/http_open_gate.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
+      - 'scripts/test-local-image-*.py'
+      - 'scripts/test-native-image-output-safety.py'
+      - 'scripts/test-native-image-format-integrity.py'
+      - 'scripts/test-native-apng-integrity.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-image-output-safety.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/image_*.py'
+      - 'local-engine/url_policy.py'
+      - 'local-engine/direct_http_stream.py'
+      - 'local-engine/http_open_gate.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/aria2_output_guard.py'
+      - 'scripts/test-local-image-*.py'
+      - 'scripts/test-native-image-output-safety.py'
+      - 'scripts/test-native-image-format-integrity.py'
+      - 'scripts/test-native-apng-integrity.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-image-output-safety.yml'
+permissions:
+  contents: read
+jobs:
+  image-outputs:
+    name: Actual authored image integrity and publication (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk ffmpeg
+      - name: Existing image download contract
+        run: python scripts/test-local-image-download.py
+      - name: Existing image metadata contract
+        run: python scripts/test-local-image-archive-policy.py
+      - name: Actual owned HTTP, file, cancellation and archive integrity
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: python scripts/test-native-image-output-safety.py --screens "${{ runner.temp }}/image-output-qa"
+      - name: Real authored formats and FFmpeg integrity (Linux)
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: python scripts/test-native-image-format-integrity.py --require-ffmpeg --screens "${{ runner.temp }}/image-format-qa"
+      - name: Real authored formats, FFmpeg when installed (Windows)
+        if: runner.os == 'Windows'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: python scripts/test-native-image-format-integrity.py --screens "${{ runner.temp }}/image-format-qa"
+      - name: Real APNG frame integrity, complete CRC and cancellation
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: python scripts/test-native-apng-integrity.py --screens "${{ runner.temp }}/apng-integrity-qa"
+      - name: Preserve original fixture evidence only
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-image-output-qa-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/image-output-qa/report.json
+            ${{ runner.temp }}/image-output-qa/owned-source*.png
+            ${{ runner.temp }}/image-output-qa/verified.zip
+            ${{ runner.temp }}/image-output-qa/verified.cbz
+            ${{ runner.temp }}/image-output-qa/retained-conflict.zip
+            ${{ runner.temp }}/image-output-qa/retained-conflict.cbz
+            ${{ runner.temp }}/image-format-qa/report.json
+            ${{ runner.temp }}/image-format-qa/source-*
+            ${{ runner.temp }}/image-format-qa/actual-*
+            ${{ runner.temp }}/apng-integrity-qa/report.json
+            ${{ runner.temp }}/apng-integrity-qa/*-input.png
+            ${{ runner.temp }}/apng-integrity-qa/*-output.png
+          if-no-files-found: warn
+          retention-days: 7

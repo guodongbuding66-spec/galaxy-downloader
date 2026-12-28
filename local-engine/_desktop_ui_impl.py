@@ -3,7 +3,7 @@ from __future__ import annotations
 import threading
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import messagebox, ttk, font as tkfont
 from typing import Any, Callable
 
 from desktop_design_tokens import COLOR
@@ -12,22 +12,24 @@ from desktop_hooks import run_after_build_ui_hooks, run_queue_row_hooks, run_que
 from media_policy import aria2c_available, load_preferences, save_preferences
 from update_check import check_latest_stable
 
-BG = "#080C14"
-PANEL = "#0F1624"
-PANEL_2 = "#141E30"
-PANEL_3 = "#1A2740"
-BORDER = "#25324B"
-BORDER_SOFT = "#1C2940"
-TEXT = "#F6F8FC"
-MUTED = "#9AA6BB"
-SUBTLE = "#6F7D95"
-ACCENT = "#7C6CFF"
-ACCENT_HOVER = "#9185FF"
-CYAN = "#36D7C4"
-SUCCESS = "#45D18A"
-DANGER = "#FF6278"
-DANGER_HOVER = "#FF788B"
-WARNING = "#F2B84B"
+# Populate defaults at import, including callers entering through this legacy
+# implementation rather than the facade. Both use the same startup palette.
+BG = COLOR["bg"]
+PANEL = COLOR["surface"]
+PANEL_2 = COLOR["surface_raised"]
+PANEL_3 = COLOR["surface_elevated"]
+BORDER = COLOR["border"]
+BORDER_SOFT = COLOR["border_subtle"]
+TEXT = COLOR["text_primary"]
+MUTED = COLOR["text_secondary"]
+SUBTLE = COLOR["text_subtle"]
+ACCENT = COLOR["accent"]
+ACCENT_HOVER = COLOR["accent_hover"]
+CYAN = COLOR["info"]
+SUCCESS = COLOR["success"]
+DANGER = COLOR["danger"]
+DANGER_HOVER = COLOR["danger_hover"]
+WARNING = COLOR["warning"]
 WEBSITE_URL = "https://galaxy-downloader.guodongbuding66.workers.dev/zh"
 
 SPONSOR_LABELS: tuple[tuple[str, str], ...] = (
@@ -56,7 +58,7 @@ class ActionButton(tk.Button):
         compact: bool = False,
     ) -> None:
         palette = {
-            "primary": (COLOR["button_primary"], TEXT, COLOR["button_primary_hover"]),
+            "primary": (COLOR["button_primary"], COLOR["button_primary_text"], COLOR["button_primary_hover"]),
             "danger": (COLOR["button_danger"], COLOR["button_danger_text"], COLOR["button_danger_hover"]),
             "secondary": (PANEL_3, TEXT, COLOR["secondary_hover"]),
             "ghost": (PANEL, MUTED, PANEL_2),
@@ -376,12 +378,14 @@ def install_desktop_ui(engine_module):
         window._advanced_open = False
         toggle_row = tk.Frame(advanced, bg=PANEL)
         toggle_row.pack(fill="x")
-        window._advanced_toggle_var = tk.StringVar(value="高级下载工作台  ›")
+        from desktop_advanced_layout import CLOSED_TITLE, title_width
+        window._advanced_toggle_var = tk.StringVar(value=CLOSED_TITLE)
         toggle = tk.Button(
             toggle_row,
             textvariable=window._advanced_toggle_var,
             command=lambda: _toggle_advanced(window),
             font=("Segoe UI", 9, "bold"),
+            width=title_width(window, ("Segoe UI", 9, "bold")),
             bg=PANEL,
             fg=TEXT,
             activebackground=PANEL,
@@ -394,6 +398,7 @@ def install_desktop_ui(engine_module):
             pady=LAYOUT["micro"],
         )
         toggle.pack(side="left")
+        window._advanced_toggle_button = toggle
         window._advanced_summary_var = tk.StringVar(value="片段 · 章节 · 字幕/音轨 · SponsorBlock · aria2c")
         _label(toggle_row, variable=window._advanced_summary_var, size=8, color=SUBTLE).pack(side="right")
         window._advanced_panel = tk.Frame(
@@ -486,7 +491,7 @@ def install_desktop_ui(engine_module):
             title = str(status.get("status") or "")
             detail = str(status.get("detail") or "")
             display_title = {
-                "ready": "就绪", "starting": "正在准备", "downloading": "正在下载",
+                "ready": "就绪", "starting": "正在准备", "resuming": "正在继续", "downloading": "正在下载",
                 "processing": "正在处理", "completed": "下载完成", "pausing": "正在暂停",
                 "paused": "已暂停", "cancelling": "正在取消", "cancelled": "已取消",
                 "failed": "下载失败",
@@ -530,16 +535,23 @@ def install_desktop_ui(engine_module):
                 label = "0%"
             else:
                 label = "正在准备"
-            window._percent_text_var.set(label)
+            presenter = getattr(window, "_galaxy_transfer_presentation", None)
+            window._percent_text_var.set("" if state == "ready" and presenter is not None else label)
             bar = getattr(window, "_galaxy_progress_bar", None)
-            indeterminate = bool(status.get("busy")) and not determinate and state not in {"failed", "cancelled", "paused"}
+            # The current native workbench owns a state-aware compact
+            # presentation. Legacy native layouts retain their original bar.
+            if presenter is None:
+                indeterminate = bool(status.get("busy")) and not determinate and state not in {"failed", "cancelled", "paused"}
+            else:
+                indeterminate = presenter.update(status)
             if bar is not None and indeterminate != getattr(window, "_galaxy_progress_indeterminate", False):
                 if indeterminate:
                     bar.configure(variable="", mode="indeterminate")
                     bar.start(80)
                 else:
                     bar.stop()
-                    bar.configure(mode="determinate", variable=window.percent_var)
+                    variable = presenter.progress_value if presenter is not None else window.percent_var
+                    bar.configure(mode="determinate", variable=variable)
                 window._galaxy_progress_indeterminate = indeterminate
         except Exception:
             pass
@@ -580,10 +592,570 @@ def install_desktop_ui(engine_module):
     return window_cls
 
 
+def _queue_row_action(master, *, text: str, command, disabled: bool = False):
+    """The actual waiting-row command, with a measured native hit target."""
+    button = ActionButton(master, text=text, command=command, kind="ghost", compact=True)
+    # The shared native ActionButton normally supplies this already; retain
+    # a 44x44 target even for an older facade/font with very narrow glyphs.
+    for padding, requested in (("padx", button.winfo_reqwidth()), ("pady", button.winfo_reqheight())):
+        extra = max(0, (44 - requested + 1) // 2)
+        if extra:
+            button.configure(**{padding: int(button.cget(padding)) + extra})
+    if disabled:
+        button.state(["disabled"])
+        # The shared native ActionButton opts into focus explicitly. At a
+        # queue boundary that would leave an inert control in Tab order.
+        button.configure(takefocus=False)
+    return button
+
+
+def _capture_queue_row_focus(window, panel):
+    focus = str(window.tk.call("focus"))
+    for index, row in enumerate(panel.winfo_children()):
+        for action, button in getattr(row, "_galaxy_queue_action_buttons", {}).items():
+            if focus == str(button) and button.winfo_viewable():
+                return (getattr(row, "_galaxy_queue_job_id", ""), action, index, focus)
+    return None
+
+
+def _restore_queue_row_focus(window, panel, saved):
+    if saved is None:
+        return
+    job_id, action, index, old_path = saved
+    rows = [row for row in panel.winfo_children() if getattr(row, "_galaxy_queue_job_id", "")]
+    row = next((item for item in rows if item._galaxy_queue_job_id == job_id), None)
+    if row is None and rows:
+        # Removal: next waiting row at that position, otherwise previous.
+        row = rows[min(index, len(rows)-1)]
+    target = None
+    if row is not None:
+        buttons = row._galaxy_queue_action_buttons
+        # Moving to an endpoint can make the original direction disabled.
+        # Prefer its enabled opposite on the same logical item, not a
+        # different job or a dead widget.
+        opposite = {"up": "down", "down": "up", "remove": "remove"}[action]
+        for name in (action, opposite, "remove", "up", "down"):
+            candidate = buttons.get(name)
+            if candidate is not None and str(candidate.cget("state")) != "disabled":
+                target = candidate
+                break
+    if target is None:
+        target = getattr(window, "_queue_pause_button", None)
+    if target is None:
+        return
+
+    # New widgets map at idle. Cancel the prior one-shot on destruction or a
+    # newer render and do not override a different current user focus.
+    old_timer = getattr(window, "_galaxy_queue_focus_timer", None)
+    if old_timer is not None:
+        try:
+            window.after_cancel(old_timer)
+        except tk.TclError:
+            pass
+    if not getattr(panel, "_galaxy_queue_focus_cleanup_bound", False):
+        panel._galaxy_queue_focus_cleanup_bound = True
+        def dispose(event):
+            if event.widget is panel:
+                pending = getattr(window, "_galaxy_queue_focus_timer", None)
+                window._galaxy_queue_focus_timer = None
+                if pending is not None:
+                    try:
+                        window.after_cancel(pending)
+                    except tk.TclError:
+                        pass
+        panel.bind("<Destroy>", dispose, add="+")
+
+    def restore(attempt=0):
+        window._galaxy_queue_focus_timer = None
+        try:
+            focus = str(window.tk.call("focus"))
+            if (not target.winfo_exists() or str(target.cget("state")) == "disabled"
+                    or focus not in {"", str(window), old_path, str(target)}
+                    or not panel.winfo_viewable()):
+                return
+            if target.winfo_viewable():
+                target.focus_set()
+            elif attempt < 8:
+                # The wrapped row can need a second native geometry/map
+                # pass after idle. Retry only this owned focus target with
+                # a short finite budget, never after a different user focus.
+                window._galaxy_queue_focus_timer = window.after(16, lambda: restore(attempt+1))
+        except tk.TclError:
+            pass
+    # Do not restore in a nested idle flush while Tk's original Button
+    # key/mouse class binding is still unwinding on the destroyed widget.
+    # The next native frame is bounded and the same focus guards apply.
+    window._galaxy_queue_focus_timer = window.after(16, restore)
+
+
+def _queue_display_projection(value, width, measure, lines, unreliable, *, force=False):
+    """Display-only head/tail cuts; the original queue label stays on its job."""
+    from desktop_native_v17 import (_status_clusters, _status_fallback_candidate,
+                                    _status_fit_count, _status_fits_two_lines)
+
+    clusters = _status_clusters(value)
+    unsafe = [i for i, cluster in enumerate(clusters)
+              if _status_fallback_candidate(cluster) and unreliable(cluster)]
+    if not force and not unsafe and (measure(value) <= width or
+            (lines == 2 and _status_fits_two_lines(value, width, measure))):
+        return value, False
+    marker = "… " if lines == 2 else "…"
+    if measure(marker) > width:
+        marker = "…" if measure("…") <= width else ""
+    head = clusters[:unsafe[0]] if unsafe else clusters
+    if lines == 2:
+        leading = min(_status_fit_count(head, width, measure), max(0, len(clusters)-1))
+        first = "".join(head[:leading]).rstrip()
+        rest = clusters[max(leading, unsafe[-1]+1):] if unsafe else clusters[min(len(clusters), leading+1):]
+        trailing = _status_fit_count(rest, max(0, width-measure(marker)), measure, suffix=True)
+        tail = rest[-trailing:] if trailing else []
+        while tail and measure(marker+"".join(tail)) > width:
+            tail = tail[1:]
+        second = (marker + "".join(tail).lstrip()).rstrip()
+        return (first + "\n" + second if first else second), True
+    # Secondary hostname uses a single quiet line and keeps its domain end.
+    budget = max(0, width-measure(marker))
+    rest = clusters[unsafe[-1]+1:] if unsafe else clusters
+    trailing = min(_status_fit_count(rest, budget//2, measure, suffix=True),
+                   max(0, len(clusters)-1))
+    tail = rest[-trailing:] if trailing else []
+    if not unsafe and trailing:
+        head = head[:-trailing]
+    leading = min(_status_fit_count(head, max(0, budget-measure("".join(tail))), measure),
+                  max(0, len(clusters)-trailing-1))
+    result = "".join(head[:leading]) + marker + "".join(tail)
+    while leading and measure(result) > width:
+        leading -= 1
+        result = "".join(head[:leading]) + marker + "".join(tail)
+    return result, True
+
+
+class _QueueLabelProjection:
+    """One reusable unmapped native measuring Label for each queue font."""
+    def __init__(self, window, example):
+        options = {name: example.cget(name) for name in
+                   ("font", "padx", "pady", "borderwidth", "highlightthickness", "justify")}
+        self.probe = tk.Label(window, **options)
+        self.font = tkfont.Font(master=window, font=options["font"])
+        self.padding = 2 * sum(example.winfo_pixels(options[key]) for key in
+                               ("padx", "borderwidth", "highlightthickness"))
+        self.glyphs = {}
+
+    def native_size(self, value, wrap):
+        self.probe.configure(text=value, wraplength=wrap)
+        return self.probe.winfo_reqwidth(), self.probe.winfo_reqheight()
+
+    def glyph_checker(self):
+        from desktop_native_v17 import _status_native_glyph_unreliable
+        line_height = self.font.metrics("linespace")
+        sentinel = self.font.measure("M")
+        remaining = 24
+
+        def check(cluster):
+            nonlocal remaining
+            key = (line_height, cluster)
+            if key in self.glyphs:
+                return self.glyphs[key]
+            if remaining <= 0:
+                return True
+            remaining -= 1
+            if len(self.glyphs) >= 128:
+                self.glyphs.clear()
+            self.glyphs[key] = _status_native_glyph_unreliable(
+                cluster, self.font, line_height, self.padding, self.native_size, sentinel)
+            return self.glyphs[key]
+        return check
+
+    def natural_width(self, raw):
+        # Only genuinely short, reliably measured text may share the action
+        # row. An invalid font measurement must never force inline controls.
+        from desktop_native_v17 import _status_clusters, _status_fallback_candidate
+        unreliable = self.glyph_checker()
+        try:
+            if any(_status_fallback_candidate(c) and unreliable(c) for c in _status_clusters(raw)):
+                return float("inf")
+            width, height = self.native_size(raw, 0)
+            nominal = self.font.measure(raw)
+            if (width <= self.padding or nominal <= 0 or abs(width-self.padding-nominal)>2
+                    or height > self.font.metrics("linespace")+8):
+                return float("inf")
+            return width
+        finally:
+            self.probe.configure(text="")
+
+    def publish(self, label, value, width, lines, wrap):
+        from desktop_native_v17 import _status_clusters, _status_fallback_candidate
+        height_limit = lines*self.font.metrics("linespace")+8
+        native = self.native_size(value, wrap)
+        if native[0] > width or native[1]>height_limit or (value.strip() and native[0]<=self.padding):
+            return False
+        if any(_status_fallback_candidate(c) for c in _status_clusters(value)):
+            self.native_size("", 0)
+            if self.native_size(value, wrap) != native:
+                return False
+        if str(label.cget("text")) != value or int(label.cget("wraplength")) != wrap:
+            label.configure(text=value, wraplength=wrap)
+        return (label.winfo_reqwidth(), label.winfo_reqheight()) == native
+
+    def fit(self, label, raw, width, lines):
+        line_height = self.font.metrics("linespace")
+        key = (raw, width, lines, line_height)
+        if getattr(label, "_galaxy_queue_projection_key", None) == key:
+            return False
+        budget = max(1, width-self.padding-2)
+
+        def display(value, clipped):
+            return self.publish(label, value, width, lines, 0 if clipped else budget)
+
+        try:
+            value, clipped = _queue_display_projection(raw, budget, self.font.measure, lines, self.glyph_checker())
+            if display(value, clipped):
+                return True
+            # Preserve whole fallback clusters in the authoritative raw
+            # label. A native run that's inconsistent is omitted visibly.
+            for allowance in (budget, max(1,budget*3//4)):
+                value, clipped = _queue_display_projection(raw, allowance, self.font.measure,
+                                                            lines, lambda _: True, force=True)
+                if display(value, clipped):
+                    return True
+            if not display("…", True):
+                label.configure(text="", wraplength=0)
+            return True
+        finally:
+            self.probe.configure(text="")
+            label._galaxy_queue_projection_key = key
+            # Remember the normal, native-validated projection separately
+            # from any later collision-only decoration.
+            label._galaxy_queue_base_projection = (str(label.cget("text")), int(label.cget("wraplength")), width, lines)
+
+
+def _queue_label_projection(window, label):
+    key = tuple(str(label.cget(name)) for name in
+                ("font", "padx", "pady", "borderwidth", "highlightthickness", "justify"))
+    projectors = getattr(window, "_galaxy_queue_label_projectors", None)
+    if projectors is None:
+        projectors = window._galaxy_queue_label_projectors = {}
+    if key not in projectors:
+        projectors[key] = _QueueLabelProjection(window, label)
+    return projectors[key]
+
+
+def _queue_restore_base(entry):
+    label, raw, lines, projector = entry
+    base, wrap, width, _ = label._galaxy_queue_base_projection
+    if str(label.cget("text")) == base and int(label.cget("wraplength")) == wrap:
+        return
+    if not projector.publish(label, base, width, lines, wrap):
+        label._galaxy_queue_projection_key = None
+        projector.fit(label, raw, width, lines)
+    projector.probe.configure(text="")
+
+
+def _queue_collision_middle_title(entry, prefix, middle, suffix):
+    from desktop_native_v17 import _status_fallback_candidate, _status_fit_count
+
+    label, _raw, lines, projector = entry
+    base, _wrap, width, _ = label._galaxy_queue_base_projection
+    measure = projector.font.measure
+    budget = max(1, width-projector.padding-2)
+    unreliable = projector.glyph_checker()
+    # A differing glyph that cannot really be painted must not masquerade
+    # as a distinguishing label. Use the short-ID fallback instead.
+    if not middle or any(_status_fallback_candidate(c) and unreliable(c) for c in middle):
+        projector.probe.configure(text="")
+        return None
+    marker = "… "
+    mid = "".join(middle).strip()
+    allowance = budget-measure(marker)
+    if not mid or allowance <= 0:
+        projector.probe.configure(text="")
+        return None
+    if measure(mid)>allowance:
+        mid, _ = _queue_display_projection(mid, allowance, measure, 1, unreliable)
+    if not mid or mid.strip("… ")=="":
+        projector.probe.configure(text="")
+        return None
+    # Spend the first-line residual on real common context; the second
+    # line retains the already validated original distinguishing suffix.
+    unsafe = next((i for i,c in enumerate(prefix) if _status_fallback_candidate(c) and unreliable(c)), len(prefix))
+    first_budget = max(0, budget-measure(" … " + mid))
+    n = _status_fit_count(prefix[:unsafe], first_budget, measure)
+    head = "".join(prefix[:n]).rstrip()
+    first = head+" … "+mid if head else marker+mid
+    while head and measure(first)>budget:
+        n -= 1
+        head = "".join(prefix[:n]).rstrip()
+        first = head+" … "+mid if head else marker+mid
+    second = base.rsplit("\n",1)[-1] if "\n" in base else ""
+    if not second.startswith("…"):
+        unsafe_tail = max((i for i,c in enumerate(suffix) if _status_fallback_candidate(c) and unreliable(c)), default=-1)
+        tail = suffix[unsafe_tail+1:]
+        count = _status_fit_count(tail, max(0,budget-measure(marker)), measure, suffix=True)
+        second = marker+"".join(tail[-count:]).lstrip() if count else "…"
+    value = first+"\n"+second
+    projector.probe.configure(text="")
+    if lines != 2 or not projector.publish(label, value, width, lines, 0):
+        _queue_restore_base(entry)
+        projector.probe.configure(text="")
+        return None
+    projector.probe.configure(text="")
+    return value
+
+
+def _queue_collision_code(row, code):
+    # Reuse the quiet existing source label. Keep the full normal title and
+    # a bounded domain tail, never a raw URL or a new widget/hover layer.
+    from desktop_native_v17 import _status_clusters, _status_fallback_candidate, _status_fit_count
+
+    entries = row._galaxy_queue_projection_labels
+    prefix = "同名 " + code
+    if len(entries)>1:
+        entry = entries[1]
+        label, raw, lines, projector = entry
+        _base, _wrap, width, _ = label._galaxy_queue_base_projection
+        measure = projector.font.measure
+        budget = max(1, width-projector.padding-2)
+        remaining = budget-measure(prefix+" · ")
+        unreliable = projector.glyph_checker()
+        clusters = _status_clusters(raw)
+        cut = max((i for i,c in enumerate(clusters) if _status_fallback_candidate(c) and unreliable(c)), default=-1)
+        safe = clusters[cut+1:]
+        if cut<0 and measure(raw)<=remaining:
+            suffix = raw
+        else:
+            n = _status_fit_count(safe, max(0,remaining-measure("…")), measure, suffix=True)
+            suffix = "…"+"".join(safe[-n:]) if n else ""
+        values = (prefix+" · "+suffix, prefix) if suffix else (prefix,)
+    else:
+        entry = entries[0]
+        label, _raw, lines, projector = entry
+        base, _wrap, width, _ = label._galaxy_queue_base_projection
+        first = base.split("\n",1)[0]
+        values = (first+"\n"+prefix, prefix)
+    for value in values:
+        if projector.publish(label, value, width, lines, 0):
+            projector.probe.configure(text="")
+            return True
+    # An impossible transient width cannot silently show a failed alias.
+    _queue_restore_base(entry)
+    projector.probe.configure(text="")
+    return False
+
+
+def _prune_queue_collision_codes(window, pending):
+    from desktop_queue_collision import pending_queue_display_codes
+
+    job_ids = [str(getattr(item,"job_id","") or "") for item in pending]
+    counts = {job_id:job_ids.count(job_id) for job_id in set(job_ids)}
+    seen = getattr(window,"_galaxy_queue_seen_codes",{})
+    retired = getattr(window,"_galaxy_queue_retired_codes",set())
+    # A number a person actually saw can never silently identify another
+    # task later in this window. Never retain codes that were not shown.
+    retired.update(code for job_id,code in seen.items() if counts.get(job_id)!=1)
+    window._galaxy_queue_retired_codes = retired
+    issued = pending_queue_display_codes(job_ids,getattr(window,"_galaxy_queue_issued_codes",{}),retired=retired)
+    window._galaxy_queue_issued_codes = issued
+    ids = set(issued)
+    window._galaxy_queue_seen_codes = {job_id:code for job_id,code in seen.items()
+                                      if issued.get(job_id)==code}
+    # A group may survive a reorder but never retain a now solitary alias.
+    groups = [tuple(job_id for job_id in group if job_id in ids)
+              for group in getattr(window,"_galaxy_queue_alias_groups",())]
+    window._galaxy_queue_alias_groups = [group for group in groups if len(group)>1]
+    active = getattr(window,"_galaxy_queue_active_codes",{})
+    window._galaxy_queue_active_codes = {job_id:active[job_id] for group in window._galaxy_queue_alias_groups
+                                        for job_id in group if job_id in active}
+
+
+def _reconcile_queue_collisions(window):
+    from desktop_queue_collision import common_title_parts
+
+    window._galaxy_queue_collision_timer = None
+    panel = getattr(window,"_queue_panel",None)
+    if panel is None or not panel.winfo_exists():
+        return
+    rows = [row for row in panel.winfo_children() if getattr(row,"_galaxy_queue_projection_labels",None)]
+    if not rows:
+        return
+    # Wait for the actual text columns to finish their ordinary projection.
+    # A subsequent Configure supplies the missing row; never spin or call
+    # update() while the native grid is still laying out the labels.
+    for row in rows:
+        width = max(1,row._galaxy_queue_text_frame.winfo_width()-2)
+        if any(getattr(e[0],"_galaxy_queue_base_projection",(None,None,None,None))[2]!=width
+               for e in row._galaxy_queue_projection_labels):
+            return
+    signature = tuple((row._galaxy_queue_job_id, tuple((e[1],e[0]._galaxy_queue_base_projection)
+                       for e in row._galaxy_queue_projection_labels)) for row in rows)
+    if signature == getattr(window,"_galaxy_queue_collision_signature",None):
+        return
+    window._galaxy_queue_collision_signature = signature
+    for row in rows:
+        for entry in row._galaxy_queue_projection_labels:
+            _queue_restore_base(entry)
+
+    def groups(values):
+        by_view = {}
+        for row in values:
+            labels = row._galaxy_queue_projection_labels
+            identity = tuple(str(e[0].cget("text")) for e in labels)
+            if identity[0]:
+                by_view.setdefault(identity,[]).append(row)
+        return [group for group in by_view.values() if len(group)>1]
+
+    # First retain meaningful differences for distinct full names. A code
+    # is not a substitute for a real short distinguishing word that fits.
+    for group in groups(rows):
+        originals = [row._galaxy_queue_projection_labels[0][1] for row in group]
+        if len(set(originals))>1:
+            prefix,middles,suffix = common_title_parts(originals)
+            for row,middle in zip(group,middles):
+                _queue_collision_middle_title(row._galaxy_queue_projection_labels[0],prefix,middle,suffix)
+
+    # Remaining identical visible rows (including truly identical titles)
+    # need a transparent short local code, based solely on their random ID.
+    active = {}
+    alias_groups = []
+    issued = window._galaxy_queue_issued_codes
+    for group in groups(rows):
+        ids = tuple(row._galaxy_queue_job_id for row in group)
+        for row in group:
+            job_id = row._galaxy_queue_job_id
+            code = issued.get(job_id,"")
+            if code and _queue_collision_code(row,code):
+                active[job_id] = code
+            elif code:
+                # A residual *actual* projected collision may occur even
+                # for different raw names. If the existing inline column
+                # could not hold the full code, give the layout one bounded
+                # reserve for this row lifetime. Its Configure will publish
+                # a new base; never recurse or toggle the reserve back and
+                # forth while the same rendered list is alive.
+                label,_raw,lines,projector = row._galaxy_queue_projection_labels[-1]
+                width = label._galaxy_queue_base_projection[2]
+                reserve = projector.natural_width("同名 "+code)+4
+                if reserve>width and reserve>getattr(row,"_galaxy_queue_code_min_width",0):
+                    row._galaxy_queue_code_min_width = reserve
+                    row._galaxy_queue_fit_layout()
+        if any(job_id in active for job_id in ids):
+            alias_groups.append(ids)
+    window._galaxy_queue_active_codes = active
+    window._galaxy_queue_seen_codes.update(active)
+    window._galaxy_queue_alias_groups = alias_groups
+
+
+def _schedule_queue_collision(window):
+    if getattr(window,"_galaxy_queue_collision_timer",None) is None:
+        render_key = getattr(window,"_galaxy_queue_render_key",None)
+        def reconcile():
+            if render_key == getattr(window,"_galaxy_queue_render_key",None):
+                _reconcile_queue_collisions(window)
+        window._galaxy_queue_collision_timer = window.after_idle(reconcile)
+
+
+def _arrange_queue_row(row, badge, text, labels, actions):
+    """Measure the real title and controls, wrapping only when needed."""
+    row.grid_columnconfigure(1, weight=1)
+    gap = int(LAYOUT["inline"])
+    none = LAYOUT["none"]
+    badge.grid(row=0, column=0, sticky="nw", padx=(none, gap))
+    text.grid(row=0, column=1, sticky="ew")
+    ordered = [row._galaxy_queue_action_buttons[key]
+               for key in ("up", "down", "remove") if key in row._galaxy_queue_action_buttons]
+    natural_text = max((projector.natural_width(raw) for w, raw, lines, projector in labels), default=1)
+    # Exact duplicate title+host tasks always need an entire short code.
+    # Reserve its measured width before deciding whether the existing
+    # actions fit inline. The code is never clipped to make inline fit.
+    natural_text = max(natural_text, getattr(row,"_galaxy_queue_code_min_width",0))
+    layout = None
+
+    row._galaxy_queue_projection_labels = labels
+    row._galaxy_queue_text_frame = text
+    def fit_text(event):
+        width = max(1, event.width-2)
+        changed = False
+        for label, raw, lines, projector in labels:
+            if projector.fit(label, raw, width, lines):
+                changed = True
+        if changed:
+            _schedule_queue_collision(row.winfo_toplevel())
+    text.bind("<Configure>", fit_text, add="+")
+
+    def fit(event=None):
+        nonlocal layout
+        width = max(1, (event.width if event is not None else row.winfo_width())
+                    - 2 * (int(row.cget("padx")) + int(row.cget("bd")) + int(row.cget("highlightthickness"))))
+        if not ordered:
+            text.grid_configure(columnspan=2)
+            return
+        total = sum(w.winfo_reqwidth() for w in ordered) + gap*(len(ordered)-1)
+        required_text = max(natural_text,getattr(row,"_galaxy_queue_code_min_width",0))
+        inline = width >= badge.winfo_reqwidth() + gap + required_text + gap + total
+        columns = len(ordered)
+        if not inline:
+            # Normally the three actions fit below even in the wide rail's
+            # narrow column. Very narrow widths get extra rows, never tiny
+            # targets or clipped titles.
+            for count in range(len(ordered), 0, -1):
+                required = sum(max(w.winfo_reqwidth() for w in ordered[i::count])
+                               for i in range(count)) + gap*(count-1)
+                if required <= width or count == 1:
+                    columns = count
+                    break
+        key = (inline, columns)
+        if key == layout:
+            return
+        layout = key
+        if inline:
+            text.grid_configure(columnspan=1)
+            actions.grid(row=0, column=2, sticky="e", padx=(gap, none), pady=none)
+        else:
+            text.grid_configure(columnspan=2)
+            actions.grid(row=1, column=0, columnspan=3, sticky="e", padx=none, pady=(gap, none))
+        # Reconfigure already-managed controls in place. Unmapping every
+        # button during a width change loses native keyboard focus on some
+        # Tk/font/window-manager combinations even when the identity survives.
+        for idx, button in enumerate(ordered):
+            col = idx % columns
+            button.grid(row=idx//columns, column=col, sticky="e",
+                        padx=(none, gap if col < columns-1 else none), pady=(gap if idx >= columns else none, none))
+    row._galaxy_queue_fit_layout = fit
+    row.bind("<Configure>", fit, add="+")
+    fit()
+
+
 def _render_queue(window, pending: list[Any]) -> None:
     panel = window._queue_panel
+    compact = getattr(window, "_galaxy_transfer_presentation", None) is not None
+    if compact and not pending:
+        existing = getattr(window, "_galaxy_queue_empty_label", None)
+        if existing is not None and existing.winfo_exists() and existing.master is panel:
+            # An unchanged empty queue should not rebuild every timer tick.
+            return
+    # An unchanged waiting list must not destroy focused cancel/reorder
+    # widgets on every 650 ms timer (including while the other compact pane
+    # is shown). A new identity/order or visible label still rebuilds it.
+    key = tuple((id(item), str(getattr(item, "job_id", "")),
+                 str(getattr(item, "label", "")), str(getattr(item, "source_host", "")))
+                for item in pending)
+    if compact and pending and getattr(window, "_galaxy_queue_render_key", None) == key and panel.winfo_children():
+        return
+    window._galaxy_queue_render_key = key
+    timer = getattr(window,"_galaxy_queue_collision_timer",None)
+    if timer is not None:
+        window.after_cancel(timer)
+        window._galaxy_queue_collision_timer = None
+    window._galaxy_queue_collision_signature = None
+    _prune_queue_collision_codes(window,pending)
+    saved_focus = _capture_queue_row_focus(window, panel)
     for child in panel.winfo_children():
         child.destroy()
+    if compact:
+        # Grid keeps the complete vertical list while a canvas reports
+        # its old height during width-dependent row wrapping. Pack can
+        # temporarily unmap the focused last row when earlier rows grow.
+        panel.grid_columnconfigure(0, weight=1)
+    window._galaxy_queue_empty_label = None
     if not pending:
         empty = tk.Frame(
             panel,
@@ -591,19 +1163,42 @@ def _render_queue(window, pending: list[Any]) -> None:
             padx=LAYOUT["micro"],
             pady=LAYOUT["inline"],
         )
-        empty.pack(fill="x")
-        _label(empty, "暂无等待任务", size=9, weight="bold", bg=PANEL).pack(anchor="w")
-        _label(
-            empty,
-            "提交新任务后自动排队。",
-            size=8,
-            color=MUTED,
-            bg=PANEL,
-            wraplength=245,
-            justify="left",
-        ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        if compact:
+            empty.grid(row=0, column=0, sticky="ew")
+        else:
+            empty.pack(fill="x")
+        if compact:
+            label = _label(empty, "暂无等待任务。提交新任务后会自动排队。", size="body",
+                           color=MUTED, bg=PANEL, wraplength=245, justify="left", anchor="w")
+            label.pack(fill="x", anchor="w")
+
+            def fit_empty(event):
+                width = max(1, event.width)
+                if int(label.cget("wraplength")) != width:
+                    label.configure(wraplength=width)
+
+            label.bind("<Configure>", fit_empty, add="+")
+            window._galaxy_queue_empty_label = empty
+        else:
+            _label(empty, "暂无等待任务", size=9, weight="bold", bg=PANEL).pack(anchor="w")
+            _label(
+                empty,
+                "提交新任务后自动排队。",
+                size=8,
+                color=MUTED,
+                bg=PANEL,
+                wraplength=245,
+                justify="left",
+            ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        _restore_queue_row_focus(window, panel, saved_focus)
         return
 
+    from collections import Counter
+    # Only true duplicate raw display pairs require the up-front code
+    # allowance. Distinct long names/hosts already use their full measured
+    # natural column width; ordinary short rows keep the earlier layout.
+    raw_counts = Counter((str(getattr(item,"label","Queued download") or "Queued download"),
+                          str(getattr(item,"source_host","") or "")) for item in pending[:8])
     for index, queued in enumerate(pending[:8], start=1):
         row = tk.Frame(
             panel,
@@ -613,43 +1208,47 @@ def _render_queue(window, pending: list[Any]) -> None:
             highlightthickness=1,
             highlightbackground=BORDER_SOFT,
         )
-        row.pack(fill="x", pady=(LAYOUT["none"], LAYOUT["inline"]))
+        if compact:
+            row.grid(row=index-1, column=0, sticky="ew", pady=(LAYOUT["none"], LAYOUT["inline"]))
+        else:
+            row.pack(fill="x", pady=(LAYOUT["none"], LAYOUT["inline"]))
         number = tk.Frame(row, bg=PANEL_3, padx=LAYOUT["inline"], pady=LAYOUT["micro"])
-        number.pack(side="left", padx=(LAYOUT["none"], LAYOUT["inline"]))
         _label(number, f"{index:02d}", size=7, weight="bold", color=ACCENT_HOVER, bg=PANEL_3).pack()
         text = tk.Frame(row, bg=PANEL_2)
-        text.pack(side="left", fill="x", expand=True)
         label = str(getattr(queued, "label", "Queued download") or "Queued download")
         host = str(getattr(queued, "source_host", "") or "")
-        _label(text, label[:34], size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
+        title = _label(text, "…", size=8, weight="bold", bg=PANEL_2,
+                       wraplength=220, justify="left", anchor="w")
+        title.pack(fill="x")
+        labels = [(title, label, 2, _queue_label_projection(window, title))]
         if host:
-            _label(text, host[:32], size=7, color=SUBTLE, bg=PANEL_2).pack(
-                anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"])
-            )
+            host_label = _label(text, "…", size=7, color=SUBTLE, bg=PANEL_2,
+                                wraplength=220, justify="left", anchor="w")
+            host_label.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+            labels.append((host_label, host, 1, _queue_label_projection(window, host_label)))
         job_id = str(getattr(queued, "job_id", "") or "")
-        if job_id:
-            cancel = tk.Button(
-                row,
-                text="×",
-                command=lambda value=job_id: _cancel_queued_from_ui(window, value),
-                font=("Segoe UI", 10, "bold"),
-                bg=PANEL_2,
-                fg=SUBTLE,
-                activebackground=PANEL_3,
-                activeforeground=DANGER,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-                padx=LAYOUT["micro"],
-                pady=LAYOUT["micro"],
-            )
-            cancel.pack(side="right", padx=(LAYOUT["micro"], LAYOUT["none"]))
+        row._galaxy_queue_job_id = job_id
+        if raw_counts[(label,host)]>1:
+            code = window._galaxy_queue_issued_codes.get(job_id,"")
+            if code:
+                # The same native font as the eventual existing source
+                # line, plus the Configure column margin. No new widget.
+                row._galaxy_queue_code_min_width = labels[-1][3].natural_width("同名 "+code)+4
+        row._galaxy_queue_action_buttons = {}
+        actions = tk.Frame(row, bg=PANEL_2)
+        row._galaxy_queue_action_area = actions
         run_queue_row_hooks(window, row, queued, index - 1, pending)
+        if job_id:
+            row._galaxy_queue_action_buttons["remove"] = _queue_row_action(
+                actions, text="移除", command=lambda value=job_id: _cancel_queued_from_ui(window, value))
+        _arrange_queue_row(row, number, text, labels, actions)
     if len(pending) > 8:
-        _label(panel, f"另有 {len(pending) - 8} 项等待", size=8, color=MUTED).pack(
-            anchor="w", padx=LAYOUT["micro"], pady=(LAYOUT["micro"], LAYOUT["none"])
-        )
+        more = _label(panel, f"另有 {len(pending) - 8} 项等待", size=8, color=MUTED)
+        if compact:
+            more.grid(row=8, column=0, sticky="w", padx=LAYOUT["micro"], pady=(LAYOUT["micro"], LAYOUT["none"]))
+        else:
+            more.pack(anchor="w", padx=LAYOUT["micro"], pady=(LAYOUT["micro"], LAYOUT["none"]))
+    _restore_queue_row_focus(window, panel, saved_focus)
 
 
 def _cancel_queued_from_ui(window, job_id: str) -> None:
@@ -680,6 +1279,8 @@ def _clear_queue_from_ui(window) -> None:
 
 
 def _build_advanced_panel(window, engine_module) -> None:
+    from desktop_advanced_layout import field_rows, flow_controls, section_columns, wrap_check, wrap_label
+
     panel = window._advanced_panel
     preferences = load_preferences(engine_module)
     sponsor_values = set(preferences.get("sponsorBlockCategories") or [])
@@ -697,12 +1298,13 @@ def _build_advanced_panel(window, engine_module) -> None:
 
     presets = tk.Frame(panel, bg=PANEL_2)
     presets.pack(fill="x")
-    _label(presets, "快捷方案", size=8, weight="bold", bg=PANEL_2).pack(
-        side="left", padx=(LAYOUT["none"], LAYOUT["inline"])
-    )
+    _label(presets, "快捷方案", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
+    preset_actions = tk.Frame(presets, bg=PANEL_2)
+    preset_actions.pack(fill="x", pady=(LAYOUT["micro"], LAYOUT["none"]))
+    preset_buttons = []
     for key, label in (("standard", "标准"), ("course", "课程/播客"), ("clean", "去赞助"), ("fast", "高速")):
         button = ActionButton(
-            presets,
+            preset_actions,
             text=label,
             command=lambda value=key: _apply_preset(window, engine_module, value),
             kind="ghost",
@@ -710,12 +1312,13 @@ def _build_advanced_panel(window, engine_module) -> None:
         )
         if key == "fast" and not aria2c_available(engine_module):
             button.state(["disabled"])
-        button.pack(side="left", padx=(LAYOUT["none"], LAYOUT["micro"]))
+        preset_buttons.append(button)
+    flow_controls(preset_actions, preset_buttons)
 
     window._preset_status_var = tk.StringVar(value="所有高级项默认关闭；快捷方案只修改下面这些默认值。")
-    _label(panel, variable=window._preset_status_var, size=7, color=SUBTLE, bg=PANEL_2).pack(
-        anchor="w", pady=(LAYOUT["inline"], LAYOUT["content"])
-    )
+    preset_status = _label(panel, variable=window._preset_status_var, size=7, color=SUBTLE, bg=PANEL_2)
+    preset_status.pack(anchor="w", pady=(LAYOUT["inline"], LAYOUT["content"]))
+    wrap_label(panel, preset_status)
 
     columns = tk.Frame(panel, bg=PANEL_2)
     columns.pack(fill="x")
@@ -730,94 +1333,91 @@ def _build_advanced_panel(window, engine_module) -> None:
     _label(left, "片段与章节", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     segment = tk.Frame(left, bg=PANEL_2)
     segment.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-    _label(segment, "开始", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=0, sticky="w")
-    _entry(segment, window._media_pref_vars["segmentStart"], width=11).grid(
-        row=0, column=1, padx=(LAYOUT["inline"], LAYOUT["content"])
-    )
-    _label(segment, "结束", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=2, sticky="w")
-    _entry(segment, window._media_pref_vars["segmentEnd"], width=11).grid(
-        row=0, column=3, padx=(LAYOUT["inline"], LAYOUT["none"])
-    )
-    _label(left, "例如 01:20 → 03:45；留空表示完整视频。", size=7, color=SUBTLE, bg=PANEL_2).pack(
-        anchor="w", pady=(LAYOUT["micro"], LAYOUT["micro"])
-    )
-    _check(left, "按章节拆分", window._media_pref_vars["splitChapters"]).pack(anchor="w")
+    field_rows(segment, (
+        (_label(segment, "开始", size=7, color=MUTED, bg=PANEL_2),
+         _entry(segment, window._media_pref_vars["segmentStart"], width=11)),
+        (_label(segment, "结束", size=7, color=MUTED, bg=PANEL_2),
+         _entry(segment, window._media_pref_vars["segmentEnd"], width=11)),
+    ), allow_two=True)
+    segment_hint = _label(left, "例如 01:20 → 03:45；留空表示完整视频。", size=7, color=SUBTLE, bg=PANEL_2)
+    segment_hint.pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["micro"]))
+    wrap_label(left, segment_hint)
+    chapters = _check(left, "按章节拆分", window._media_pref_vars["splitChapters"])
+    chapters.pack(anchor="w")
+    wrap_check(left, chapters)
 
     _divider(left, bg=PANEL_2).pack(fill="x", pady=(LAYOUT["content"], LAYOUT["inline"]))
     _label(left, "字幕与音轨", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     subtitle = tk.Frame(left, bg=PANEL_2)
     subtitle.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-    _label(subtitle, "字幕来源", size=7, color=MUTED, bg=PANEL_2).pack(side="left")
-    ttk.Combobox(
-        subtitle,
-        textvariable=window._media_pref_vars["subtitleMode"],
-        values=("manual", "auto", "both"),
-        width=9,
-        state="readonly",
-        style="Galaxy.TCombobox",
-    ).pack(side="left", padx=(LAYOUT["inline"], LAYOUT["none"]))
+    field_rows(subtitle, (
+        (_label(subtitle, "字幕来源", size=7, color=MUTED, bg=PANEL_2),
+         ttk.Combobox(
+             subtitle,
+             textvariable=window._media_pref_vars["subtitleMode"],
+             values=("manual", "auto", "both"),
+             width=9,
+             state="readonly",
+             style="Galaxy.TCombobox",
+         )),
+    ))
     language = tk.Frame(left, bg=PANEL_2)
     language.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-    _label(language, "字幕语言", size=7, color=MUTED, bg=PANEL_2).grid(row=0, column=0, sticky="w")
-    _entry(language, window._media_pref_vars["subtitleLanguages"], width=22).grid(
-        row=0, column=1, padx=(LAYOUT["inline"], LAYOUT["none"]), sticky="ew"
-    )
-    _label(language, "音轨语言", size=7, color=MUTED, bg=PANEL_2).grid(
-        row=1, column=0, sticky="w", pady=(LAYOUT["inline"], LAYOUT["none"])
-    )
-    _entry(language, window._media_pref_vars["audioLanguages"], width=22).grid(
-        row=1,
-        column=1,
-        padx=(LAYOUT["inline"], LAYOUT["none"]),
-        pady=(LAYOUT["inline"], LAYOUT["none"]),
-        sticky="ew",
-    )
+    field_rows(language, (
+        (_label(language, "字幕语言", size=7, color=MUTED, bg=PANEL_2),
+         _entry(language, window._media_pref_vars["subtitleLanguages"], width=22)),
+        (_label(language, "音轨语言", size=7, color=MUTED, bg=PANEL_2),
+         _entry(language, window._media_pref_vars["audioLanguages"], width=22)),
+    ))
 
     _label(right, "SponsorBlock", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
-    _label(right, "按分类移除区段，默认全部关闭。", size=7, color=SUBTLE, bg=PANEL_2).pack(
-        anchor="w", pady=(LAYOUT["micro"], LAYOUT["inline"])
-    )
+    sponsor_hint = _label(right, "按分类移除区段，默认全部关闭。", size=7, color=SUBTLE, bg=PANEL_2)
+    sponsor_hint.pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["inline"]))
+    wrap_label(right, sponsor_hint)
     sponsor_grid = tk.Frame(right, bg=PANEL_2)
     sponsor_grid.pack(fill="x")
-    for index, (category, label_text) in enumerate(SPONSOR_LABELS):
-        _check(sponsor_grid, label_text, window._media_pref_vars[f"sb:{category}"]).grid(
-            row=index // 2,
-            column=index % 2,
-            sticky="w",
-            padx=(LAYOUT["none"], LAYOUT["content"]),
-            pady=LAYOUT["micro"],
-        )
+    sponsor_controls = [
+        _check(sponsor_grid, label_text, window._media_pref_vars[f"sb:{category}"])
+        for category, label_text in SPONSOR_LABELS
+    ]
+    flow_controls(sponsor_grid, sponsor_controls, maximum=2)
 
     _divider(right, bg=PANEL_2).pack(fill="x", pady=(LAYOUT["content"], LAYOUT["inline"]))
     _label(right, "下载器", size=8, weight="bold", bg=PANEL_2).pack(anchor="w")
     aria2 = _check(right, "aria2c 多连接加速（yt-dlp 仍负责解析）", window._media_pref_vars["useAria2c"])
     aria2.pack(anchor="w", pady=(LAYOUT["inline"], LAYOUT["none"]))
+    wrap_check(right, aria2)
     if not aria2c_available(engine_module):
-        aria2.configure(state="disabled", disabledforeground=SUBTLE)
-        _label(
+        aria2.configure(state="disabled", disabledforeground=SUBTLE, takefocus=False)
+        aria2_hint = _label(
             right,
             "未检测到 aria2c；安装后重新启动 Engine 即可启用。",
             size=7,
             color=SUBTLE,
             bg=PANEL_2,
-        ).pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        )
+        aria2_hint.pack(anchor="w", pady=(LAYOUT["micro"], LAYOUT["none"]))
+        wrap_label(right, aria2_hint)
 
+    section_columns(columns, left, right)
     buttons = tk.Frame(panel, bg=PANEL_2)
     buttons.pack(fill="x", pady=(LAYOUT["content"], LAYOUT["none"]))
-    ActionButton(
-        buttons,
-        text="恢复默认",
-        command=lambda: _reset_media_preferences(window, engine_module),
-        kind="ghost",
-        compact=True,
-    ).pack(side="left")
-    ActionButton(
-        buttons,
-        text="保存默认设置",
-        command=lambda: _save_media_preferences(window, engine_module),
-        kind="secondary",
-        compact=True,
-    ).pack(side="right")
+    flow_controls(buttons, (
+        ActionButton(
+            buttons,
+            text="恢复默认",
+            command=lambda: _reset_media_preferences(window, engine_module),
+            kind="ghost",
+            compact=True,
+        ),
+        ActionButton(
+            buttons,
+            text="保存默认设置",
+            command=lambda: _save_media_preferences(window, engine_module),
+            kind="secondary",
+            compact=True,
+        ),
+    ))
 
 
 def _entry(master, variable: tk.Variable, width: int) -> tk.Entry:
@@ -855,13 +1455,23 @@ def _check(master, text: str, variable: tk.BooleanVar) -> tk.Checkbutton:
 
 
 def _toggle_advanced(window) -> None:
+    from desktop_advanced_layout import CLOSED_TITLE, OPEN_TITLE
+
     window._advanced_open = not bool(getattr(window, "_advanced_open", False))
     if window._advanced_open:
         window._advanced_panel.pack(fill="x", pady=(LAYOUT["inline"], LAYOUT["none"]))
-        window._advanced_toggle_var.set("高级下载工作台  ⌄")
+        window._advanced_toggle_var.set(OPEN_TITLE)
     else:
-        window._advanced_panel.pack_forget()
-        window._advanced_toggle_var.set("高级下载工作台  ›")
+        panel = window._advanced_panel
+        # A native mouse click need not focus its Button. Return an input's
+        # focus to the owning disclosure before hiding the subtree.
+        focus = str(window.tk.call("focus"))
+        path = str(panel)
+        toggle = getattr(window, "_advanced_toggle_button", None)
+        if toggle is not None and (focus == path or focus.startswith(path + ".")):
+            toggle.focus_set()
+        panel.pack_forget()
+        window._advanced_toggle_var.set(CLOSED_TITLE)
 
 
 def _apply_preset(window, engine_module, preset: str) -> None:
@@ -919,16 +1529,66 @@ def _save_media_preferences(window, engine_module) -> None:
         values[f"sb:{category}"].set(category in cleaned_categories)
     values["useAria2c"].set(bool(cleaned.get("useAria2c", False)))
     window._preset_status_var.set("已保存。新任务在网页没有单独覆盖时会使用这些默认值。")
-    window.set_status(
-        "Ready" if not window.running else window.status_var.get(),
-        "高级下载默认设置已保存。当前运行任务不会被修改。",
-    )
 
 
 def _reset_media_preferences(window, engine_module) -> None:
     _apply_preset(window, engine_module, "standard")
     _save_media_preferences(window, engine_module)
     window._preset_status_var.set("已恢复并保存标准默认设置。")
+
+
+_DIAGNOSTICS_COPY_FEEDBACK_MS = 1800
+
+
+def _show_diagnostics_copy_feedback(window) -> None:
+    """A local action receipt must not replace the current transfer status."""
+    button = getattr(window, "_copy_diag_button", None)
+    if button is None or not button.winfo_exists():
+        return
+    previous = getattr(button, "_galaxy_diagnostics_copy_feedback", None)
+    original = str(button.cget("text"))
+    if previous is not None:
+        if original == previous[2]:
+            original = previous[1]
+        try:
+            button.after_cancel(previous[3])
+        except tk.TclError:
+            pass
+
+    # The two existing navigation captions get same-length feedback. Keep
+    # the native command, icon, focus, style and measured target unchanged.
+    notice = "复制成功" if len(original) <= 4 else "诊断复制成功"
+    token = object()
+    button.configure(text=notice)
+
+    def restore():
+        current = getattr(button, "_galaxy_diagnostics_copy_feedback", None)
+        if current is None or current[0] is not token:
+            return
+        button._galaxy_diagnostics_copy_feedback = None
+        try:
+            if button.winfo_exists() and str(button.cget("text")) == notice:
+                button.configure(text=original)
+        except tk.TclError:
+            pass
+
+    timer = button.after(_DIAGNOSTICS_COPY_FEEDBACK_MS, restore)
+    button._galaxy_diagnostics_copy_feedback = (token, original, notice, timer)
+    if not getattr(button, "_galaxy_diagnostics_copy_cleanup_bound", False):
+        button._galaxy_diagnostics_copy_cleanup_bound = True
+
+        def dispose(event):
+            if event.widget is not button:
+                return
+            pending = getattr(button, "_galaxy_diagnostics_copy_feedback", None)
+            button._galaxy_diagnostics_copy_feedback = None
+            if pending is not None:
+                try:
+                    button.after_cancel(pending[3])
+                except tk.TclError:
+                    pass
+
+        button.bind("<Destroy>", dispose, add="+")
 
 
 def _copy_diagnostics(window, engine_module) -> None:
@@ -949,7 +1609,7 @@ def _copy_diagnostics(window, engine_module) -> None:
         window.clipboard_clear()
         window.clipboard_append(text)
         window.update_idletasks()
-        window.set_status(window.status_var.get(), "诊断信息已复制到剪贴板。")
+        _show_diagnostics_copy_feedback(window)
     except tk.TclError:
         pass
 

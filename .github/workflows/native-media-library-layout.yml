@@ -1,0 +1,181 @@
+name: Native Media Library Layout
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/desktop_library.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'scripts/test-native-media-library-layout.py'
+      - 'scripts/test-native-library-visual-priority.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
+      - 'scripts/test-native-media-library-combined-query.py'
+      - 'scripts/test-native-media-library-row-intent.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-media-library-layout.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/desktop_library.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/desktop_ui.py'
+      - 'local-engine/desktop_native_v17.py'
+      - 'local-engine/desktop_design_tokens.py'
+      - 'local-engine/desktop_appearance.py'
+      - 'scripts/test-native-media-library-layout.py'
+      - 'scripts/test-native-library-visual-priority.py'
+      - 'scripts/test-native-media-library-stable-filters.py'
+      - 'scripts/test-native-media-library-combined-query.py'
+      - 'scripts/test-native-media-library-row-intent.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/native_test_runtime.py'
+      - '.github/workflows/native-media-library-layout.yml'
+permissions:
+  contents: read
+jobs:
+  actual-media-library:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: 100
+            scale: '1.333'
+          - profile: 200
+            scale: '2.6667'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6 ffmpeg
+      - name: Actual media library filters, tags, path resolution and layout
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18240
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-layout.py --geometry 1120x690 --tk-scale "${{ matrix.scale }}" --appearance light --screens "${{ runner.temp }}/media-library/normal"
+          export GALAXY_LOCAL_BRIDGE_PORT=18241
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-layout.py --geometry 880x520 --tk-scale "${{ matrix.scale }}" --appearance light --screens "${{ runner.temp }}/media-library/compact"
+      - name: Actual dark compact high-DPI
+        if: matrix.profile == 200
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18242'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-layout.py --geometry 880x520 --tk-scale 2.6667 --appearance dark --screens "${{ runner.temp }}/media-library/dark-compact"
+      - name: Actual media row activation, complete titles and SQLite failure
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          export GALAXY_LOCAL_BRIDGE_PORT=18243
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-row-intent.py --geometry 1120x690 --tk-scale "${{ matrix.scale }}" --theme light --screens "${{ runner.temp }}/media-library/row-normal"
+          export GALAXY_LOCAL_BRIDGE_PORT=18244
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-row-intent.py --geometry 880x520 --tk-scale "${{ matrix.scale }}" --theme light --screens "${{ runner.temp }}/media-library/row-compact"
+      - name: Actual dark compact row activation and title intent
+        if: matrix.profile == 200
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18245'
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-row-intent.py --geometry 880x520 --tk-scale 2.6667 --theme dark --screens "${{ runner.temp }}/media-library/row-dark-compact"
+      - name: Actual media library adaptive visual priority and full title navigation
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          port=18255
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            if [ "${{ matrix.profile }}" = 200 ]; then
+              xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-library-visual-priority.py --geometry 770x520 --scale "${{ matrix.scale }}" --theme "$theme" --out "${{ runner.temp }}/media-library/priority-compact-$theme"
+              port=$((port+1))
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-library-visual-priority.py --geometry 994x688 --scale "${{ matrix.scale }}" --theme "$theme" --out "${{ runner.temp }}/media-library/priority-medium-$theme"
+            else
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-library-visual-priority.py --geometry 1120x690 --scale "${{ matrix.scale }}" --theme "$theme" --out "${{ runner.temp }}/media-library/priority-wide-$theme"
+            fi
+            port=$((port+1))
+          done
+      - name: Actual stable library filter IDs and explicit status tone
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          port=18265
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            if [ "${{ matrix.profile }}" = 200 ]; then
+              xvfb-run -a -s '-screen 0 800x600x24' python scripts/test-native-media-library-stable-filters.py --geometry 770x520 --tk-scale "${{ matrix.scale }}" --appearance "$theme" --screens "${{ runner.temp }}/media-library/stable-compact-$theme"
+              port=$((port+1))
+              export GALAXY_LOCAL_BRIDGE_PORT="$port"
+              xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-media-library-stable-filters.py --geometry 994x688 --tk-scale "${{ matrix.scale }}" --appearance "$theme" --screens "${{ runner.temp }}/media-library/stable-medium-$theme"
+            else
+              xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-stable-filters.py --geometry 1120x690 --tk-scale "${{ matrix.scale }}" --appearance "$theme" --screens "${{ runner.temp }}/media-library/stable-wide-$theme"
+            fi
+            port=$((port+1))
+          done
+      - name: Real compound query boundary with actual clicks and 501 local fixtures
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+          GALAXY_LOCAL_BRIDGE_PORT: '18271'
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          if [ "${{ matrix.profile }}" = "200" ]; then
+            xvfb-run -a -s '-screen 0 1024x768x24' python scripts/test-native-media-library-combined-query.py --geometry 994x688 --tk-scale 2.6667 --appearance dark --screens "${{ runner.temp }}/media-library/compound-dark"
+          else
+            xvfb-run -a -s '-screen 0 1440x960x24' python scripts/test-native-media-library-combined-query.py --geometry 1120x690 --tk-scale 1.333 --appearance light --screens "${{ runner.temp }}/media-library/compound-light"
+          fi
+      - name: Upload actual screenshots and reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-media-library-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/media-library/**/*.png
+            ${{ runner.temp }}/media-library/**/report.json
+            ${{ runner.temp }}/media-library/**/result.json
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import unittest
 
 from desktop_learning import (
@@ -40,6 +41,64 @@ class DesktopLearningModelTests(unittest.TestCase):
         self.assertEqual(rows[0]["title"], "未分组课时")
         self.assertEqual({row.get("itemId") for row in rows[1:]}, {"manual", "orphan"})
         self.assertTrue(all(row["parent"] == rows[0]["key"] for row in rows[1:]))
+
+    def test_complete_authority_orders_all_groups_and_retains_api_section_ties(self) -> None:
+        # The API resolves section position ties by ID, not display title;
+        # desktop must not perform a second alphabetical section ordering.
+        sections = [
+            {"id": "a", "title": "Zulu", "position": 1},
+            {"id": "b", "title": "Alpha", "position": 1},
+        ]
+        items = [
+            {"id": "U2", "title": "U2", "providerPosition": 0, "courseItemIndex": 6},
+            {"id": "B2", "title": "B2", "sectionId": "b", "providerPosition": 0, "courseItemIndex": 4},
+            {"id": "A2", "title": "A2", "sectionId": "a", "providerPosition": 0, "courseItemIndex": 2},
+            {"id": "B1", "title": "B1", "sectionId": "b", "providerPosition": 9, "courseItemIndex": 3},
+            {"id": "A1", "title": "A1", "sectionId": "a", "providerPosition": 9, "courseItemIndex": 1},
+            {"id": "U1", "title": "U1", "sectionId": "unknown", "providerPosition": 9, "courseItemIndex": 5},
+        ]
+        frozen_sections, frozen_items = copy.deepcopy((sections, items))
+        rows = build_course_tree_rows(sections, items)
+        self.assertEqual([r["title"] for r in rows], ["Zulu", "A1", "A2", "Alpha", "B1", "B2", "未分组课时", "U1", "U2"])
+        self.assertEqual([r["parent"] for r in rows if r["kind"] == "item"],
+                         ["section:a", "section:a", "section:b", "section:b", "section:unsectioned", "section:unsectioned"])
+        self.assertEqual((sections, items), (frozen_sections, frozen_items))
+
+    def test_invalid_or_incomplete_authority_keeps_existing_legacy_order(self) -> None:
+        sections = [{"id": "a", "title": "Zulu", "position": 1}, {"id": "b", "title": "Alpha", "position": 1}]
+        item_template = [
+            {"id": "A1", "title": "A1", "sectionId": "a", "providerPosition": 9},
+            {"id": "A2", "title": "A2", "sectionId": "a", "providerPosition": 0},
+            {"id": "B1", "title": "B1", "sectionId": "b", "providerPosition": 9},
+            {"id": "B2", "title": "B2", "sectionId": "b", "providerPosition": 0},
+        ]
+        missing = object()
+        cases = {
+            "all absent": [missing] * 4,
+            "mixed absent": [1, missing, 3, 4],
+            "duplicate": [1, 2, 2, 4],
+            "zero": [1, 0, 3, 4],
+            "negative": [1, -2, 3, 4],
+            "fraction": [1, 2.5, 3, 4],
+            "numeric string": [1, "2", 3, 4],
+            "bool": [True, 2, 3, 4],
+            "null": [1, None, 3, 4],
+            "unsafe": [1, 2**53, 3, 4],
+            "invalid type": [1, [], 3, 4],
+        }
+        for label, ordinals in cases.items():
+            with self.subTest(label=label):
+                items = [dict(item) for item in item_template]
+                for item, ordinal in zip(items, ordinals):
+                    if ordinal is not missing:
+                        item["courseItemIndex"] = ordinal
+                original = copy.deepcopy(items)
+                rows = build_course_tree_rows(sections, items)
+                # Legacy title tie and provider position behavior must not
+                # change for mixed or malformed payloads, even if some
+                # individual ordinals appear usable.
+                self.assertEqual([r["title"] for r in rows], ["Alpha", "B2", "B1", "Zulu", "A2", "A1"])
+                self.assertEqual(items, original)
 
     def test_status_text_uses_only_public_state_fields(self) -> None:
         payload = {
