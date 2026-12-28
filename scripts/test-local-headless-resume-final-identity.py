@@ -214,8 +214,38 @@ def browser_terminal_readback(args, origin, runtime, downloads, report, check, m
                     and (value==0 or (b['display']!='none' and b['visibility']=='visible' and float(b['opacity'])>0
                                       and b['background'] not in ('transparent','rgba(0, 0, 0, 0)',t['background']))))
         def badge(node):
-            measured=node.evaluate("""n=>{const r=document.createRange();r.selectNodeContents(n);return Array.from(r.getClientRects()).some(x=>x.width>0&&x.height>0)}""")
-            return {'state':node.get_attribute('data-state'),'text':node.inner_text().strip(),'visible':node.is_visible(),'measured':measured}
+            # Diagnostic only: measure the same actual DOM badge atomically.
+            # Never retry a connected badge with absent/nontrivial text rects.
+            # Keep the original result shape and all original gate expressions.
+            deadline=time.monotonic()+2; attempts=[]
+            while True:
+                sampled=node.evaluate("""n=>{
+                    const connectedBefore=n.isConnected;
+                    const r=document.createRange();r.selectNodeContents(n);
+                    const rect=x=>({x:x.x,y:x.y,width:x.width,height:x.height});
+                    const rangeRects=Array.from(r.getClientRects()).map(rect);
+                    const b=n.getBoundingClientRect(),style=getComputedStyle(n);
+                    const parent=n.closest('.recent-row,[data-job-row],#downloadDetailState')||n.parentElement;
+                    const state=n.getAttribute('data-state'),text=n.innerText.trim();
+                    return {connectedBefore,connected:n.isConnected,atMs:performance.now(),fonts:document.fonts.status,
+                        readyState:document.readyState,dom:{tag:n.tagName,className:n.className,
+                            parentTag:parent?.tagName||null,parentClass:parent?.className||null,
+                            parentId:parent?.id||null,jobId:parent?.getAttribute('data-job-row')||null,
+                            rowIndex:parent?.parentElement?Array.from(parent.parentElement.children).indexOf(parent):-1,
+                            title:parent?.querySelector('.title-primary,[data-job-detail] strong')?.textContent||null,
+                            aria:parent?.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow')||null},
+                        rangeRects,elementRect:rect(b),display:style.display,visibility:style.visibility,opacity:style.opacity,
+                        state,text,visible:b.width>0&&b.height>0&&style.visibility!=='hidden'&&style.visibility!=='collapse'&&style.display!=='none',
+                        measured:rangeRects.some(x=>x.width>0&&x.height>0)};
+                }""",timeout=max(1,int((deadline-time.monotonic())*1000)))
+                attempts.append(sampled)
+                # Only a positively observed detached node permits reselection.
+                if sampled['connectedBefore'] and sampled['connected']:
+                    browser_report.setdefault('atomicBadgeSamples',[]).append({'attempts':attempts,'detachedRefreshRetries':len(attempts)-1})
+                    return {k:sampled[k] for k in ('state','text','visible','measured')}
+                if time.monotonic()>=deadline:
+                    browser_report.setdefault('atomicBadgeSamples',[]).append({'attempts':attempts,'detachedRefreshRetries':len(attempts)-1})
+                    raise AssertionError('badge node kept detaching during real refresh')
         try:
             navigation=page.goto(origin+'/dashboard/',wait_until='domcontentloaded',timeout=20000)
             csp=navigation.headers.get('content-security-policy','')

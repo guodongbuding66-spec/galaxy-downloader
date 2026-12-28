@@ -15,7 +15,9 @@ on:
       - 'scripts/test-local-headless-skin-preview-csp.py'
       - 'scripts/test-local-headless-skin-modal-focus.py'
       - 'scripts/test-local-headless-skin-upload.py'
+      - 'scripts/test-local-skin-upload-order-contract.cjs'
       - 'scripts/test-local-headless-skin-undo.py'
+      - 'scripts/test-local-headless-appearance-ax-reload.py'
       - 'scripts/native_test_runtime.py'
       - 'local-engine/requirements.txt'
       - 'local-engine/test_workbench_r29_subscriptions_browser.py'
@@ -48,7 +50,9 @@ on:
       - 'scripts/test-local-headless-skin-preview-csp.py'
       - 'scripts/test-local-headless-skin-modal-focus.py'
       - 'scripts/test-local-headless-skin-upload.py'
+      - 'scripts/test-local-skin-upload-order-contract.cjs'
       - 'scripts/test-local-headless-skin-undo.py'
+      - 'scripts/test-local-headless-appearance-ax-reload.py'
       - 'scripts/native_test_runtime.py'
       - 'local-engine/requirements.txt'
       - 'local-engine/test_workbench_r29_subscriptions_browser.py'
@@ -286,5 +290,65 @@ jobs:
         with:
           name: local-engine-skin-modal-keyboard
           path: ${{ runner.temp }}/skin-modal-keyboard/
+          if-no-files-found: warn
+          retention-days: 7
+
+
+  skin-upload-order-contract:
+    # Exact product orchestration in a Node VM with controlled async decode
+    # completion. This is not a browser, image decoder or natural timing gate.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Controlled newest local wallpaper intent and undo contract
+        run: |
+          set -euo pipefail
+          node --check scripts/test-local-skin-upload-order-contract.cjs
+          node scripts/test-local-skin-upload-order-contract.cjs --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/skin-upload-order-contract.json"
+      - name: Upload controlled wallpaper ordering evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: local-engine-skin-upload-order-contract
+          path: ${{ runner.temp }}/skin-upload-order-contract.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  skin-ax-persistence:
+    # Actual Chromium accessibility tree and real navigation, independent of
+    # the existing visual, gesture, upload and modal keyboard gates.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install existing Headless runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install CJK fonts for actual appearance screenshots
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Actual AX names, pressed state and immediate real reload
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export no_proxy="$NO_PROXY"
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for profile in 'desktop 1440 900' 'narrow 390 844'; do
+            read -r name width height <<< "$profile"
+            python -B scripts/test-local-headless-appearance-ax-reload.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "$width" --height "$height" --scene both --out "${{ runner.temp }}/skin-ax-persistence/$name"
+          done
+      - name: Upload actual isolated accessibility and reload evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: local-engine-skin-ax-persistence
+          path: ${{ runner.temp }}/skin-ax-persistence/
           if-no-files-found: warn
           retention-days: 7
