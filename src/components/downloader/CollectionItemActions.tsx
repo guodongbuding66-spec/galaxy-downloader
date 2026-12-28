@@ -101,7 +101,7 @@ export function CollectionItemActions({
         <>
             {actions}
             {rejectedCurrentLink && (
-                <p role="alert" className="min-w-0 break-words text-xs leading-snug text-destructive [overflow-wrap:anywhere] md:col-span-2">
+                <p role="alert" className="min-w-0 break-words text-xs leading-snug text-destructive [overflow-wrap:anywhere] dark:text-[hsl(2_75%_70%)] md:col-span-2">
                     {dict.result.collectionDownloadSourceUnavailable}
                 </p>
             )}
