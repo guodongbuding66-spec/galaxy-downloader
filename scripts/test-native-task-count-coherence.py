@@ -43,7 +43,9 @@ def run(args):
     assert not args.expect_commit or commit == args.expect_commit, (commit, args.expect_commit)
     sys.path[:0] = [str(source / "scripts"), str(source / "local-engine")]
     args.out.mkdir(parents=True, exist_ok=False)
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import (
+        isolated_runtime, task_center_model_values, TaskCenterProjectionGeometryMismatch,
+    )
 
     report = dict(sourceCommit=commit, sourceTree=tree, geometry=args.geometry,
                   theme=args.theme, scale=args.scale, checks={}, events={},
@@ -382,27 +384,108 @@ def run(args):
                     combo = next(w for w in descendants(dialog) if isinstance(w, ttk.Combobox))
                     assert combo.get() == "全部", combo.get()
                     settle(.07)
-                    rows = [list(table.item(i, "values")) for i in table.get_children()]
-                    count_label = []
-                    for w in descendants(dialog):
-                        if not isinstance(w, tk.Label):
-                            continue
-                        var = str(w.cget("textvariable"))
-                        value = str(dialog.getvar(var)) if var else str(w.cget("text"))
-                        if re.fullmatch(r"\d+ / \d+ 项", value):
-                            count_label.append(value)
+                    started_projection = time.monotonic()
+                    deadline = started_projection + 2.0
+
+                    def count_snapshot():
+                        # No event pumping or product refresh. Counts and
+                        # canonical identity must already be correct on the
+                        # original sampled frame, not after repaint settles.
+                        assert combo.get() == "全部", combo.get()
+                        iids = tuple(table.get_children())
+                        assert len(iids) == len(set(iids)), iids
+                        rows = []
+                        for iid in iids:
+                            raw = dialog._task_center_row_values(iid)
+                            assert raw is not None and table.exists(iid), iid
+                            raw = tuple(map(str, raw))
+                            shown = tuple(map(str, table.item(iid, "values")))
+                            assert len(raw) == len(shown) == 6, (iid, raw, shown)
+                            assert all(shown[i] == raw[i] for i in (0, 2, 3)), (iid, raw, shown)
+                            rows.append(raw)
+                        count_label = []
+                        for w in descendants(dialog):
+                            if not isinstance(w, tk.Label):
+                                continue
+                            var = str(w.cget("textvariable"))
+                            value = str(dialog.getvar(var)) if var else str(w.cget("text"))
+                            if re.fullmatch(r"\d+ / \d+ 项", value):
+                                count_label.append(value)
+                        return iids, tuple(rows), count_label, badge_text()
+
+                    initial = count_snapshot()
+                    iids, rows, count_label, sampled_badge = initial
                     expected_label = f"{expected_count} / {expected_count} 项"
                     check(name + "_actual_all_row_count", len(rows) == expected_count)
                     check(name + "_actual_count_label", count_label == [expected_label])
-                    check(name + "_badge_matches_unfiltered_table", badge_text() == f"任务 {len(rows)}")
+                    check(name + "_badge_matches_unfiltered_table", sampled_badge == f"任务 {len(rows)}")
                     titles = [r[4] for r in rows]
                     if absent_titles:
                         check(name + "_removed_fixture_titles_absent", all(t not in titles for t in absent_titles))
                     if expected_titles is not None:
                         check(name + "_expected_fixture_titles_unique", all(titles.count(t) == 1 for t in expected_titles))
-                    events[name] = dict(actualCount=len(rows), displayedCount=count_label, badge=badge_text(),
+                    events[name] = dict(actualCount=len(rows), displayedCount=count_label, badge=sampled_badge,
                                         states=dict(Counter(r[0] for r in rows)),
                                         ownedWaiterTitles=[r[4] for r in rows if r[4].startswith("Owned waiter ")])
+                    # A failed first-frame count/identity check cannot be
+                    # rescued by waiting for the decorative projection.
+                    assert all(result for key, result in checks.items() if key.startswith(name + "_")), events[name]
+
+                    audit = events[name]["projectionAudit"] = {
+                        "deadlineSeconds": 2.0, "rows": len(iids), "passes": 0,
+                        "firstPending": None, "lastPending": None, "allRowsMeasured": 0,
+                    }
+                    while True:
+                        audit["passes"] += 1
+                        assert count_snapshot() == initial, (name, "count or canonical row changed during projection")
+                        assert table.winfo_viewable() and table.winfo_height() > 0
+                        # Real native viewport intersection, including
+                        # partial rows corroborated by each pixel's hit row.
+                        boxes = {iid: tuple(table.bbox(iid)) for iid in iids}
+                        visible = {iid for iid, box in boxes.items()
+                                   if box and box[1] < table.winfo_height() and box[1] + box[3] > 0}
+                        visible.update(table.identify_row(y) for y in range(table.winfo_height()))
+                        visible.discard("")
+                        assert bool(visible) == bool(iids) and visible <= set(iids), (name, visible)
+                        if audit["passes"] == 1:
+                            audit["firstVisible"] = {iid: boxes[iid] for iid in iids if iid in visible}
+                        for iid in iids:
+                            if iid in visible:
+                                task_center_model_values(table, iid)
+
+                        # Only a measured mismatch of an exact original or
+                        # honest ellipsis on a genuinely offscreen row is
+                        # eligible for the normal asynchronous repaint wait.
+                        pending = []
+                        for iid in iids:
+                            if iid in visible:
+                                continue
+                            try:
+                                task_center_model_values(table, iid)
+                            except TaskCenterProjectionGeometryMismatch as exc:
+                                pending.append((iid, str(exc)))
+                        if pending:
+                            first_iid, first_error = pending[0]
+                            detail = {"iid": first_iid, "bbox": boxes[first_iid],
+                                      "elapsedSeconds": time.monotonic() - started_projection,
+                                      "count": len(pending), "error": first_error}
+                            if audit["firstPending"] is None:
+                                audit["firstPending"] = detail
+                            audit["lastPending"] = detail
+                        assert time.monotonic() <= deadline, (name, "projection timeout", audit)
+                        assert not errors, errors
+                        if not pending:
+                            # The original strict actual-widget helper still
+                            # checks every row and every field, atomically,
+                            # with no event pump in between measurements.
+                            final_rows = tuple(task_center_model_values(table, iid) for iid in iids)
+                            assert final_rows == rows and count_snapshot() == initial, (name, "row identity changed")
+                            audit["allRowsMeasured"] = len(final_rows)
+                            audit["elapsedSeconds"] = time.monotonic() - started_projection
+                            assert time.monotonic() <= deadline, (name, "projection audit timeout", audit)
+                            break
+                        pump()
+                        time.sleep(.006)
                     shot(name + "-actual-task-center")
                     # Xvfb without a window manager cannot click an OS title
                     # bar close button. Invoke the registered WM close

@@ -47,7 +47,7 @@ def walk(widget):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument("--screens",type=Path,required=True);args=parser.parse_args();args.screens.mkdir(parents=True,exist_ok=True)
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     runtime=tempfile.TemporaryDirectory(prefix="galaxy-r20-fixture-");os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     import entrypoint
     from task_center import _show_task_center
@@ -175,7 +175,7 @@ def main():
             assert req["range"] and req["ifMatch"]==TAG and not any(req["start"]<b and req["end"]+1>a for a,b,_ in old),req
     def show(case):
         _show_task_center(app,engine);d=app._task_center_window;d.geometry("1366x860+20+12");d.lift();app.update();tree=next(w for w in walk(d) if isinstance(w,ttk.Treeview))
-        def row():return next((r for r in tree.get_children() if "R20 "+case in " ".join(map(str,tree.item(r,"values")))),None)
+        def row():return next((r for r in tree.get_children() if "R20 "+case in " ".join(map(str,task_center_model_values(tree,r)))),None)
         wait_for(lambda:bool(row()),"actual task row "+case);tree.see(row());tree.selection_set(row());tree.event_generate("<<TreeviewSelect>>");app.update();return d
     def click(dialog,label):
         def button():return next((w for w in walk(dialog) if isinstance(w,tk.Button) and w.cget("text")==label and str(w.cget("state"))!="disabled"),None)

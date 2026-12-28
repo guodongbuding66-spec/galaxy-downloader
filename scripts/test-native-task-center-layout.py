@@ -20,7 +20,7 @@ from tkinter import ttk
 from types import SimpleNamespace
 
 from PIL import ImageGrab
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE / "local-engine"))
@@ -200,7 +200,7 @@ def main():
             assert row_height >= cell_font.metrics("linespace") + 8
 
             def select(label):
-                iid = next(i for i in tree.get_children() if tree.item(i, "values")[4] == label)
+                iid = next(i for i in tree.get_children() if task_center_model_values(tree,i)[4] == label)
                 tree.see(iid)
                 tree.xview_moveto(0)
                 settle()
@@ -313,7 +313,7 @@ def main():
             settle()
             combo.current(list(task_center.FILTERS).index("完成"))
             settle()
-            assert [tree.item(i, "values")[4] for i in tree.get_children()] == ["Owned history"]
+            assert [task_center_model_values(tree,i)[4] for i in tree.get_children()] == ["Owned history"]
             combo.current(0)
             settle()
             checks.append("搜索/范围")

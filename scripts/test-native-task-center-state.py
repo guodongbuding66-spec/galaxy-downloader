@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parent
 SOURCE=ROOT.parent if (ROOT.parent/'local-engine').exists() else ROOT/'source'
 sys.path.insert(0,str(SOURCE/'local-engine'))
 sys.path.insert(0,str(SOURCE/'scripts'))
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 
 
 def main():
@@ -142,7 +142,7 @@ def main():
    assert len(seen)==1 and seen[0]['beforeState'] in {'normal','active'},(label,seen)
    return seen[0]
   def row(label):
-   return next((i,tree.item(i,'values')) for i in tree.get_children() if tree.item(i,'values')[4]==label)
+   return next((i,tree.item(i,'values')) for i in tree.get_children() if task_center_model_values(tree,i)[4]==label)
   def select(label):
    iid,_=row(label);tree.see(iid);tree.xview_moveto(0);settle()
    settle(.52)
@@ -259,11 +259,30 @@ def main():
    checks['adviceRefresh']='owned-old-B' in new and 'owned-old-A' not in new
    checks['selectionPreserved']=tree.selection()==(selected_id,)
    # Same running row/progress, provider transport proof advances.
-   select('Owned active');active=sessions['Owned active'];old_active=list(row(active.title)[1])
+   source_iid=select('Owned active');active=sessions['Owned active'];old_active=list(row(active.title)[1])
+   old_raw=task_center_model_values(tree,source_iid);old_detail=details()
    active.current=replace(active.current,strong_etag_verified=True,verified_range_bytes=1024,verified_range_total=10240)
-   settle(1.0);new_active=list(row(active.title)[1]);shot('10-source-display-refresh')
-   evidence['sourceRefresh']={'old':old_active,'new':new_active,'detail':details()}
-   checks['sourceColumnRefresh']=old_active[1]=='HTTP 单流' and new_active[1]=='HTTP 核验区间'
+   settle(1.0);new_iid,new_active=row(active.title);new_active=list(new_active);shot('10-source-display-refresh')
+   new_raw=task_center_model_values(tree,new_iid)
+   budget=int(tree.column('source','width'))-16
+   def source_visual(raw,shown):
+    if metrics.measure(raw)<=budget:
+     return shown==raw
+    tail_fits=metrics.measure('…'+raw[-1])<=budget
+    return ('…' in shown and 0<metrics.measure(shown)<=budget
+            and (not tail_fits or shown.endswith(raw[-1])))
+   both_tails_fit=all(metrics.measure('…'+v[-1])<=budget for v in (old_raw[1],new_raw[1]))
+   # The actual 900x580@200 regression had budget 54 and both tails 48px.
+   # Do not let a later width regression silently evade its visual proof.
+   expected_distinct_tail=bool(a.tk_scale>1.8 and dialog.winfo_width()>=900)
+   checks['sourceRefreshPhysicalTailPrecondition']=not expected_distinct_tail or both_tails_fit
+   evidence['sourceRefresh']={'old':old_active,'new':new_active,'oldRaw':old_raw,'newRaw':new_raw,
+      'oldDetail':old_detail,'detail':details(),'sameIid':new_iid==source_iid,'budget':budget,
+      'tailWidths':[metrics.measure('…'+v[-1]) for v in (old_raw[1],new_raw[1])]}
+   checks['sourceColumnRefresh']=(old_raw[1]=='HTTP 单流' and new_raw[1]=='HTTP 核验区间'
+      and source_visual(old_raw[1],old_active[1]) and source_visual(new_raw[1],new_active[1])
+      and (not both_tails_fit or old_active[1]!=new_active[1]) and new_iid==source_iid
+      and tree.selection()==(source_iid,) and old_raw[1] in old_detail and new_raw[1] in details())
    # Same history columns, mutable retry eligibility, source link, detail/advice.
    select('Owned history refresh');hist_before=details();before_buttons=button_state()
    history.update(sourceUrl='https://owned.fixture.invalid/second',detail='Owned history second detail',failureAdvice='Owned history second advice',retryable=False,smartRetryable=False)

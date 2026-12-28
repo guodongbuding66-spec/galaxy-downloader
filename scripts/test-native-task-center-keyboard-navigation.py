@@ -9,7 +9,7 @@ a=P.parse_args();root=Path(__file__).resolve().parents[1];source=(a.base_source 
 # Sparse QA replaces only task_center.py; every other module is the exact
 # unchanged base. In a normal checkout root==source and no overlay is needed.
 sys.path[:0]=[str(root/"local-engine"),str(source/"scripts"),str(source/"local-engine")]
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 tmp=tempfile.TemporaryDirectory();os.environ.update(isolated_runtime(Path(tmp.name)/"runtime"))
 from desktop_appearance import save_mode
 save_mode(a.theme);orig=tk.Tk.__init__
@@ -90,7 +90,7 @@ def case():
         settle(.25);show_desktop_presenter(app,"history");d=app._task_center_window;d.geometry(a.geometry+"+5+5");d.focus_force();settle(.4)
         tree=next(w for w in walk(d) if isinstance(w,ttk.Treeview));detail=next(w for w in walk(d) if isinstance(w,tk.Text))
         btn=lambda name:next((w for w in walk(d) if isinstance(w,tk.Button) and text(w)==name),None)
-        def selected():return [str(tree.item(i,"values")[4]) for i in tree.selection()]
+        def selected():return [str(task_center_model_values(tree,i)[4]) for i in tree.selection()]
         def select_index(i):
             iid=tree.get_children()[i]
             bounds=tree.bbox(iid)

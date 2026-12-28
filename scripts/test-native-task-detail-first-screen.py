@@ -41,7 +41,7 @@ def main():
     p.add_argument("--roomy",action="store_true",help="Assert stable roomy detail geometry and at least six physically complete rows")
     a=p.parse_args();root=a.source.resolve();out=a.screens.resolve();out.mkdir(parents=True,exist_ok=False)
     sys.path[:0]=[str(root/"scripts"),str(root/"local-engine")]
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     def fingerprint():
         c,t=subprocess.check_output(["git","-C",str(root),"rev-parse","HEAD","HEAD^{tree}"],text=True).splitlines()
         return {"commit":c,"tree":t,"clean":not subprocess.check_output(["git","-C",str(root),"diff","HEAD","--",*["local-engine/"+f for f in FILES]]),
@@ -156,7 +156,7 @@ def main():
                 min_rows=6 if a.roomy else 2
                 check("dialog_physically_in_screen",0<=bounds(dialog)[0]<bounds(dialog)[2]<=screen[0] and 0<=bounds(dialog)[1]<bounds(dialog)[3]<=screen[1])
                 def select(title):
-                    matches=[i for i in tree.get_children() if str(tree.item(i,"values")[4])==title]
+                    matches=[i for i in tree.get_children() if str(task_center_model_values(tree,i)[4])==title]
                     assert len(matches)==1,(title,matches);iid=matches[0];tree.see(iid);settle(.12)
                     x,y,w,h=tree.bbox(iid,"state");px=tree.winfo_rootx()+x+min(w//2,12);py=tree.winfo_rooty()+y+h//2
                     assert y>=0 and y+h<=tree.winfo_height() and app.winfo_containing(px,py) is tree and tree.identify_row(y+h//2)==iid
@@ -296,7 +296,7 @@ def main():
                     check("real_readonly_text_selection_copy_exact",False)
                 point((x0+x1)//2,(y0+y1)//2,button=5,repeat=45)
                 old=detail.yview()
-                reading={"beforeView":old,"beforeSelection":tree.selection(),"beforeSelectedLabels":[tree.item(k,"values")[4] for k in tree.selection()],
+                reading={"beforeView":old,"beforeSelection":tree.selection(),"beforeSelectedLabels":[task_center_model_values(tree,k)[4] for k in tree.selection()],
                          "beforeFocus":str(dialog.focus_displayof()),"beforeDetailRect":bounds(detail),"beforeMarker":marker_boxes(),"expectedIid":iid}
                 check("reading_refresh_real_bottom_precondition",old[1]>=.999)
                 if old[1]>=.999:
@@ -313,7 +313,7 @@ def main():
                     fresh_marker="OWNED-DIAGNOSTIC-NEXT-END";new_index=detail.search(fresh_marker,"1.0","end",exact=True)
                     new_glyphs=[detail.bbox(new_index),detail.bbox(detail.index(new_index+f"+{len(fresh_marker)-1}c"))] if new_index else []
                     same=sel==(iid,);atbottom=view[1]>=.999;updated=fresh_marker in text_after
-                    reading.update({"afterView":view,"afterSelection":sel,"afterSelectedLabels":[tree.item(k,"values")[4] for k in sel],
+                    reading.update({"afterView":view,"afterSelection":sel,"afterSelectedLabels":[task_center_model_values(tree,k)[4] for k in sel],
                          "afterFocus":str(dialog.focus_displayof()),"afterDetailRect":bounds(detail),"changedExactIds":changed_ids,
                          "sameSelection":same,"stillAtBottom":atbottom,"newMarkerPresent":updated,"newMarkerGlyphs":new_glyphs,
                          "elapsedMs":round((time.monotonic()-t0)*1000,2)})

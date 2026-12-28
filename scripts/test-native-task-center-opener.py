@@ -21,7 +21,7 @@ from PIL import ImageGrab
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'local-engine')]
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 
 
 def run(args):
@@ -87,7 +87,7 @@ def run(args):
             ImageGrab.grab().save(args.screens / (name + '.png'))
 
         def chosen():
-            return [str(tree.item(i, 'values')[4]) for i in tree.selection()]
+            return [str(task_center_model_values(tree,i)[4]) for i in tree.selection()]
 
         def focus_snapshot(name):
             focused = dialog.focus_displayof()
@@ -97,7 +97,7 @@ def run(args):
                          'cursor': str(tree.focus())}
 
         def active_point():
-            iid = next(i for i in tree.get_children() if tree.item(i, 'values')[4] == rows[0]['label'])
+            iid = next(i for i in tree.get_children() if task_center_model_values(tree,i)[4] == rows[0]['label'])
             tree.see(iid)
             settle(.05)
             x, y, w, h = tree.bbox(iid)

@@ -29,6 +29,8 @@ def main():
     parser.add_argument("--appearance", choices=("light", "dark"), default="light")
     parser.add_argument("--geometry", default="1120x720")
     parser.add_argument("--tk-scale", type=float, default=1.333)
+    parser.add_argument("--expected-density", choices=("ordinary", "dense"), default="ordinary",
+                        help="Independent fixture expectation; never infer it from hidden controls.")
     args = parser.parse_args()
     output = args.screens.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -66,7 +68,9 @@ def main():
         task_center.load_history = lambda *_: records
         errors: list[str] = []
         app.report_callback_exception = lambda *exc: errors.append(str(exc[1]))
-        report = {"appearance": args.appearance, "size": args.geometry, "tkScale": args.tk_scale, "errors": errors, "checks": {}}
+        report = {"appearance": args.appearance, "size": args.geometry, "tkScale": args.tk_scale,
+                  "expectedDensity": args.expected_density, "errors": errors, "checks": {},
+                  "actionAudits": {}, "passed": False}
         checks = report["checks"]
 
         def settle(seconds=.06):
@@ -93,7 +97,90 @@ def main():
             search = next(w for w in descendants(dialog) if isinstance(w, tk.Entry))
             detail = next(w for w in descendants(dialog) if isinstance(w, tk.Text))
             buttons = [w for w in descendants(dialog) if isinstance(w, tk.Button)]
-            assert len(buttons) == 14
+            report["actionInstances"] = [{"path": str(w), "label": str(w.cget("text"))} for w in buttons]
+            assert len(buttons) == 14, report["actionInstances"]
+            all_labels = ("暂停当前", "完成后暂停", "移到顶部", "上移", "下移", "移除等待",
+                          "继续任务", "放弃恢复", "原参数重试", "智能重试", "任务详情",
+                          "复制来源", "打开文件", "定位文件")
+            assert tuple(str(w.cget("text")) for w in buttons) == all_labels
+
+            def audit_actions(name, expected_live, expected_selection):
+                # These fixtures are history-only, with no source/path and
+                # no retry invocation. The failed row alone is retryable;
+                # the dense in-flight retry exception cannot occur here.
+                expected_mapped = all_labels if args.expected_density == "ordinary" else expected_live
+                actual = []
+                for w in buttons:
+                    actual.append({
+                        "label": str(w.cget("text")), "bounds": list(bounds(w)),
+                        "enabled": str(w.cget("state")) != "disabled",
+                        "mapped": bool(w.winfo_ismapped()), "viewable": bool(w.winfo_viewable()),
+                        "manager": w.winfo_manager(), "takefocus": str(w.cget("takefocus")),
+                        "required": [w.winfo_reqwidth(), w.winfo_reqheight()],
+                    })
+                audit = report["actionAudits"][name] = {
+                    "expectedLive": list(expected_live), "expectedMapped": list(expected_mapped),
+                    "expectedSelection": list(expected_selection), "selected": list(tree.selection()),
+                    "controls": actual, "tabVisited": [], "passed": False,
+                }
+                # Preserve all fourteen original instances and their exact
+                # labels. Neither accessibility nor applicable actions may
+                # silently disappear under the responsive layout.
+                assert tuple(w for w in descendants(dialog) if isinstance(w, tk.Button)) == tuple(buttons)
+                assert tuple(item["label"] for item in actual) == all_labels, audit
+                assert tuple(tree.selection()) == expected_selection, audit
+                assert tuple(item["label"] for item in actual if item["enabled"]) == expected_live, audit
+                assert tuple(item["label"] for item in actual if item["mapped"]) == expected_mapped, audit
+                assert tuple(item["label"] for item in actual if item["viewable"]) == expected_mapped, audit
+                rectangles = []
+                dx, dy, dr, db = bounds(dialog)
+                for w, item in zip(buttons, actual):
+                    assert bool(w.tk.getboolean(item["takefocus"])) == item["enabled"], item
+                    if not item["mapped"]:
+                        assert args.expected_density == "dense" and not item["enabled"] and not item["manager"], item
+                        continue
+                    x, y, r, b = item["bounds"]
+                    # Keep the original physical target and overlap checks
+                    # for EVERY mapped button, even disabled ordinary ones.
+                    assert w.winfo_viewable() and w.winfo_height() >= 44 and w.winfo_width() >= w.winfo_reqwidth(), item
+                    assert dx <= x < r <= dr and dy <= y < b <= db, item
+                    assert 0 <= x < r <= app.winfo_screenwidth() and 0 <= y < b <= app.winfo_screenheight(), item
+                    item["hit"] = app.winfo_containing((x+r)//2, (y+b)//2) is w
+                    assert item["hit"], item
+                    rectangles.append((x, y, r, b))
+                for i, a in enumerate(rectangles):
+                    for b in rectangles[i+1:]:
+                        assert max(a[0], b[0]) >= min(a[2], b[2]) or max(a[1], b[1]) >= min(a[3], b[3]), audit
+
+                # Real XTest Tab traversal, not just a takefocus flag.
+                # Restore the original focus afterwards; the audited
+                # history rows and selection remain the same throughout.
+                original_focus = dialog.focus_displayof()
+                original_cursor = tree.focus()
+                search.focus_force()
+                settle(.035)
+                assert dialog.focus_displayof() is search, audit
+                seen = {search}
+                for _ in range(64):
+                    pointer.key("Tab")
+                    settle(.035)
+                    focused = dialog.focus_displayof()
+                    if focused is search:
+                        break
+                    assert focused is not None and focused not in seen, audit
+                    seen.add(focused)
+                    if focused in buttons:
+                        audit["tabVisited"].append(str(focused.cget("text")))
+                else:
+                    raise AssertionError(("Tab traversal did not return to search", audit))
+                assert tuple(audit["tabVisited"]) == expected_live, audit
+                assert tuple(tree.selection()) == expected_selection and tree.focus() == original_cursor, audit
+                if original_focus is not None:
+                    original_focus.focus_force()
+                    settle(.035)
+                    assert dialog.focus_displayof() is original_focus, audit
+                audit["passed"] = True
+                return [item for item in actual if item["mapped"]]
 
             def shot(name):
                 settle()
@@ -128,6 +215,7 @@ def main():
             checks["alternatingRows"] = len({tree.item(i, "tags") for i in tree.get_children()}) >= 2
             select(0)
             shot("selected-long")
+            audit_actions("completed", ("完成后暂停",), ("0",))
             checks["completeName"] = title in detail.get("1.0", "end-1c")
             wheel_to_bottom()
             shot("scroll-before-refresh")
@@ -145,6 +233,7 @@ def main():
             select(1)
             checks["newSelectionStartsAtTop"] = detail.yview()[0] == 0.
             shot("failed")
+            audit_actions("failed", ("完成后暂停", "原参数重试"), ("1",))
             search.focus_force()
             settle()
             for key in "verified":
@@ -166,23 +255,14 @@ def main():
                 tx, ty, tr, tb = bounds(tree)
                 checks["emptyHintInsideResults"] = tx <= x <= r <= tr and ty <= y <= b <= tb
             shot("no-match")
+            audit_actions("no-match", ("完成后暂停",), ())
             search.delete(0, "end")
             settle()
             checks["noHintOverRows"] = not any(isinstance(w, tk.Label) and w.cget("text") == "没有匹配的任务" for w in descendants(dialog))
             checks["tableHasVisibleRows"] = any(tree.bbox(i) for i in tree.get_children())
             checks["horizontalNoOverflow"] = tree.xview() == (0., 1.)
             report["treeHeight"], report["detailHeight"] = tree.winfo_height(), detail.winfo_height()
-            rectangles = [bounds(w) for w in buttons]
-            dx, dy, dr, db = bounds(dialog)
-            report["controls"] = []
-            for w, (x, y, r, b) in zip(buttons, rectangles):
-                assert w.winfo_viewable() and w.winfo_height() >= 44 and w.winfo_width() >= w.winfo_reqwidth()
-                assert dx <= x <= r <= dr and dy <= y <= b <= db
-                assert app.winfo_containing((x+r)//2, (y+b)//2) is w
-                report["controls"].append({"label": w.cget("text"), "bounds": [x, y, r, b], "enabled": w.cget("state") != "disabled"})
-            for i, a in enumerate(rectangles):
-                for b in rectangles[i+1:]:
-                    assert max(a[0], b[0]) >= min(a[2], b[2]) or max(a[1], b[1]) >= min(a[3], b[3])
+            report["controls"] = audit_actions("restored", ("完成后暂停",), ())
             checks["noCallbackErrors"] = not errors
             assert all(checks.values()), checks
             shot("restored-results")

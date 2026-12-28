@@ -47,7 +47,7 @@ def main():
     args=parser.parse_args()
     args.screens.mkdir(parents=True,exist_ok=True)
     binary=shutil.which("aria2c");assert binary,"aria2c required for SHA regression"
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     runtime=tempfile.TemporaryDirectory(prefix="galaxy-r19-fixture-")
     os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     if args.tk_scale is not None:
@@ -198,7 +198,7 @@ def main():
         return False
     def select(dialog,case):
         tree=next(w for w in walk(dialog) if isinstance(w,ttk.Treeview))
-        def row():return next((r for r in tree.get_children() if "R19 "+case in " ".join(map(str,tree.item(r,"values")))),None)
+        def row():return next((r for r in tree.get_children() if "R19 "+case in " ".join(map(str,task_center_model_values(tree,r)))),None)
         wait(lambda:bool(row()),"task row "+case);tree.see(row());tree.selection_set(row());tree.event_generate("<<TreeviewSelect>>");app.update()
     def click(dialog,label):
         def button():return next((w for w in walk(dialog) if isinstance(w,tk.Button) and w.cget("text")==label and str(w.cget("state"))!="disabled"),None)

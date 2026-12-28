@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 import re
 import time
 import tkinter as tk
@@ -412,6 +413,69 @@ def _tree_values(row: dict[str, Any], *, short_time: bool = False) -> tuple[str,
     )
 
 
+def _cell_display(value: str, width: int, measure, *, middle: bool, code: str = "", unreliable=None, fit_count=None, clusters_for=None) -> str:
+    """Only the visible Treeview cell changes; every cut is at a cluster boundary."""
+    from desktop_native_v17 import _status_clusters, _status_fit_count, _status_fallback_candidate
+
+    fit_count = fit_count or _status_fit_count
+    clusters_for = clusters_for or _status_clusters
+    has_fallback = unreliable is not None and _status_fallback_candidate(value)
+    clusters = clusters_for(value) if has_fallback else None
+    unsafe = [i for i, part in enumerate(clusters or ())
+              if _status_fallback_candidate(part) and unreliable(part)]
+    if not unsafe and measure(value) <= width:
+        return value
+    mark = "…"
+    if measure(mark) > width:
+        return ""
+    clusters = clusters if clusters is not None else clusters_for(value)
+    if not clusters:
+        return value
+    mandatory = 0
+    if code and value.startswith(code + " · "):
+        if measure(code + mark) <= width:
+            mandatory = len(clusters_for(code))
+            # A full issued code is more useful than fragments of both ends.
+            middle = False
+        else:
+            # Keep the clipping marker honest. If the code and marker do
+            # not both fit, show only an actual title tail, never a partial
+            # code. The original exact identifier remains in detail/search.
+            tail = clusters[len(clusters_for(code + " · ")):]
+            if unsafe:
+                tail = clusters[max(len(clusters)-len(tail), unsafe[-1]+1):]
+            n = fit_count(tail, width - measure(mark), measure, suffix=True)
+            while n and measure(mark + "".join(tail[-n:])) > width:
+                n -= 1
+            return mark + ("".join(tail[-n:]) if n else "")
+
+    allowance = width - measure(mark)
+    head = clusters[:unsafe[0]] if unsafe else clusters
+    rest = clusters[unsafe[-1]+1:] if unsafe else clusters
+    trailing = (min(len(rest) if unsafe else len(rest)-1,
+                    fit_count(rest, allowance // 2, measure, suffix=True)) if middle else 0)
+    # A narrow CJK/transport column may fit a complete distinguishing last
+    # glyph plus the marker, yet neither half fits that glyph by itself.
+    # Prefer its truthful tail instead of displaying identical prefixes.
+    if middle and not trailing and rest and (unsafe or len(rest) > 1) and measure(mark + rest[-1]) <= width:
+        trailing = 1
+    tail = rest[-trailing:] if trailing else []
+    if not unsafe and trailing:
+        head = head[:-trailing]
+    leading = max(mandatory, min(len(head) if unsafe else max(0, len(head) - 1),
+                  fit_count(head, max(0, allowance - measure("".join(tail))), measure)))
+    result = "".join(head[:leading]) + mark + "".join(tail)
+    # Actual shaped width is authoritative: kerning/combining glyphs
+    # do not necessarily have additive advances.
+    while measure(result) > width and (leading > mandatory or tail):
+        if leading > mandatory:
+            leading -= 1
+        else:
+            tail = tail[1:]
+        result = "".join(head[:leading]) + mark + "".join(tail)
+    return result
+
+
 def _queue_code_match_count(rows, query: str, retired=()) -> int:
     if not re.fullmatch(r"q-[0-9a-f]{8,64}",query):
         return 0
@@ -595,12 +659,43 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         tree.heading(key, text=column_title, anchor="w")
         preferred_widths[key] = max(width, minimum)
         tree.column(key, width=preferred_widths[key], minwidth=minimum, stretch=False, anchor="w")
-    vertical = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Galaxy.Vertical.TScrollbar")
+    cell_projection_scrolled = None
+
+    def scroll_tree_vertical(*args):
+        tree.yview(*args)
+        if cell_projection_scrolled is not None:
+            cell_projection_scrolled()
+
+    vertical = ttk.Scrollbar(card, orient="vertical", command=scroll_tree_vertical, style="Galaxy.Vertical.TScrollbar")
     horizontal = ttk.Scrollbar(card, orient="horizontal", command=tree.xview, style=horizontal_style)
     detail_budget_changed = None
+    density_budget_changed = None
+    cell_hover_cancel = None
+    cell_projection_changed = None
+    cell_projection_x_changed = None
+    scroll_fractions = {"x": None, "y": None}
+
+    def remember_scroll(axis, first, last):
+        view = (float(first), float(last))
+        if view != scroll_fractions[axis]:
+            scroll_fractions[axis] = view
+            if cell_hover_cancel is not None:
+                cell_hover_cancel()
+            if axis == "y" and cell_projection_scrolled is not None:
+                cell_projection_scrolled()
+            elif axis == "x" and cell_projection_x_changed is not None:
+                # A native column-width change can update xview without
+                # resizing the Treeview itself (or a mouse release).
+                # Coalesce the check; pure scrolling keeps the same geometry.
+                cell_projection_x_changed()
+
+    def update_vertical(first, last):
+        vertical.set(first, last)
+        remember_scroll("y", first, last)
 
     def update_horizontal(first, last):
         horizontal.set(first, last)
+        remember_scroll("x", first, last)
         needed = float(first) > 0 or float(last) < 1
         shown = horizontal.winfo_manager() == "grid"
         if needed != shown:
@@ -613,8 +708,10 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             # whether it is needed, so this cannot feed a height loop.
             if detail_budget_changed is not None:
                 detail_budget_changed()
+            if density_budget_changed is not None:
+                density_budget_changed()
 
-    tree.configure(yscrollcommand=vertical.set, xscrollcommand=update_horizontal)
+    tree.configure(yscrollcommand=update_vertical, xscrollcommand=update_horizontal)
     tree.grid(row=0, column=0, sticky="nsew")
     vertical.grid(row=0, column=1, sticky="ns")
     horizontal.grid(row=1, column=0, sticky="ew")
@@ -688,6 +785,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if visible < available:
                 allocate(visible)
         sync_time_density()
+        if cell_projection_changed is not None:
+            cell_projection_changed()
 
     tree.bind("<ButtonRelease-1>", sync_time_density, add="+")
     tree.bind("<Configure>", fit_tree_columns, add="+")
@@ -726,11 +825,13 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     dense_anchor_after = None
     dense_anchor_pending = None
 
-    def capture_dense_anchor(*, detail_resize=False):
+    def capture_dense_anchor(*, detail_resize=False, require_tree_focus=False):
         # Only a *previously fully visible*, focused, single selection may be
         # kept in view when the detail/compact toolbar takes more space.
         # Never reveal an intentionally offscreen selection or change focus.
         if not dense_layout and not detail_resize:
+            return None
+        if require_tree_focus and dialog.focus_displayof() is not tree:
             return None
         iid = tree.focus()
         if not iid or tree.selection() != (iid,):
@@ -739,10 +840,16 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         height = tree.winfo_height()
         if not bounds or bounds[1] < 0 or bounds[1] + bounds[3] > height:
             return None
+        if require_tree_focus:
+            x = max(1, min(12, tree.winfo_width() - 2))
+            y = bounds[1] + bounds[3] // 2
+            if (tree.identify_row(y) != iid or
+                    dialog.winfo_containing(tree.winfo_rootx() + x, tree.winfo_rooty() + y) is not tree):
+                return None
         row = row_by_iid.get(iid)
         if row is None:
             return None
-        return iid, _row_identity(row), height, tree.yview()[0], detail_resize
+        return iid, _row_identity(row), height, tree.yview()[0], detail_resize, require_tree_focus
 
     def cancel_dense_anchor(_event=None):
         nonlocal dense_anchor_after, dense_anchor_pending
@@ -767,17 +874,30 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     def after_dense_tree_resize(event):
         if dense_anchor_pending is None:
             return
-        iid, identity, old_height, first, detail_resize = dense_anchor_pending
+        iid, identity, old_height, first, detail_resize, require_tree_focus = dense_anchor_pending
         if event.height >= old_height:
             return
-        cancel_dense_anchor()
         row = row_by_iid.get(iid)
         if ((not dense_layout and not detail_resize) or row is None or _row_identity(row) != identity
                 or tree.focus() != iid or tree.selection() != (iid,)
+                or (require_tree_focus and dialog.focus_displayof() is not tree)
                 or abs(tree.yview()[0] - first) > 1e-6):
+            cancel_dense_anchor()
             return
         bounds = tree.bbox(iid)
-        if not bounds or bounds[1] < 0 or bounds[1] + bounds[3] > tree.winfo_height():
+        clipped = not bounds or bounds[1] < 0 or bounds[1] + bounds[3] > tree.winfo_height()
+        first_visible, last_visible = tree.yview()
+        if require_tree_focus and (not clipped or last_visible <= first_visible):
+            # A density switch can produce several real Configure events:
+            # an early smaller tree may still show the row completely, or
+            # momentarily have *no* complete body row (equal yview bounds).
+            # Scrolling during that zero-capacity frame can skip the target
+            # when the final viewport opens. Keep this original, expiring
+            # intent without scrolling; user input/focus, changed identity
+            # or the existing short expiry still cancel it.
+            return
+        cancel_dense_anchor()
+        if clipped:
             tree.see(iid)
             # Some Tk themes regard a row clipped by one pixel as already
             # seen. In that case move only one row, not a whole viewport.
@@ -890,24 +1010,127 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
     render_details()
 
-    def compact_vertical(event):
-        nonlocal compact_layout, roomy_layout, dense_layout
-        if event.widget is not dialog:
+    normal_footer_counterfactual = None
+    density_action_texts = ()
+    density_recheck_after = None
+    last_density_context = None
+
+    def normal_minimum_height(width, compact, roomy):
+        """Native normal-layout budget, independent of the current density.
+
+        The ordinary surface must have room for two complete list rows and
+        two detail lines (the existing roomy target is six rows/three
+        detail lines). Keep the decision based on its proposed geometry,
+        never on the shorter actual dense heading/footer that results.
+        """
+        if normal_footer_counterfactual is None:
+            return None
+
+        def inset(widget, axis, padding=None):
+            if padding is None:
+                padding = widget.winfo_pixels(widget.cget("pad" + axis))
+            return 2 * (padding + widget.winfo_pixels(widget.cget("borderwidth"))
+                        + widget.winfo_pixels(widget.cget("highlightthickness")))
+
+        def wrapped_label_height(widget, text, wrap, metrics):
+            # Same normal Label font and intended wrap allocation. Count
+            # complete rendered lines without changing a live Label.
+            lines = 0
+            for physical in text.split("\n"):
+                rest = physical
+                while metrics.measure(rest) > wrap and len(rest) > 1:
+                    lo, hi = 1, len(rest)
+                    while lo < hi:
+                        mid = (lo + hi + 1) // 2
+                        if metrics.measure(rest[:mid]) <= wrap:
+                            lo = mid
+                        else:
+                            hi = mid - 1
+                    cut = rest[:lo].rfind(" ")
+                    rest = rest[cut if cut > 0 else lo:].lstrip()
+                    lines += 1
+                lines += 1
+            return lines * metrics.metrics("linespace") + inset(widget, "y")
+
+        # The normal heading uses a title/counts row and its original
+        # introductory row, not the currently mapped dense arrangement.
+        heading_width = max(1, width - inset(shell, "x") - LAYOUT["micro"])
+        title_font = tkfont.Font(master=dialog, font=font("title_sm" if compact else "title", bold=True))
+        summary_font = tkfont.Font(master=dialog, font=summary.cget("font"))
+        intro_font = tkfont.Font(master=dialog, font=introduction.cget("font"))
+        title_width = title_font.measure(str(title.cget("text"))) + inset(title, "x")
+        summary_width = max(1, heading_width - title_width - LAYOUT["content"])
+        heading_height = (
+            max(title_font.metrics("linespace") + inset(title, "y"),
+                wrapped_label_height(summary, summary_var.get(), summary_width, summary_font))
+            + LAYOUT["micro"]
+            + wrapped_label_height(introduction, retry_feedback_text or full_introduction, heading_width, intro_font)
+        )
+        normal_footer_height = normal_footer_counterfactual(max(1, width - inset(shell, "x")))
+        if normal_footer_height is None:
+            return None
+        row_height = int(style.lookup("Galaxy.TaskCenter.Treeview", "rowheight"))
+        table_chrome = max(0, tree.winfo_reqheight() - row_height * int(tree.cget("height")))
+        # Reserve naturally necessary horizontal chrome at this width; a
+        # user widening a column is still handled by the real detail budget
+        # without changing the window's density or overriding manual widths.
+        table_width = width - inset(shell, "x") - inset(card, "x") - vertical.winfo_reqwidth()
+        minimum_columns = sum(int(tree.column(key, "minwidth")) for key in columns)
+        # Width is the same in either density. When that actual native
+        # width has settled, manual column expansion may also require a
+        # real horizontal bar. Do not use the old width's bar during resize
+        # or reset a user's manual column widths.
+        settled_width = abs(tree.winfo_width() - table_width) <= 2
+        actual_scroll = settled_width and horizontal.winfo_manager() == "grid"
+        scroll_height = horizontal.winfo_reqheight() if minimum_columns > table_width or actual_scroll else 0
+        # Mirror detail_line_budget, but substitute the proposed NORMAL
+        # chrome/spacing, independently of dense's currently live padding.
+        rows, lines = (6, 3) if roomy else (2, 2)
+        return (inset(shell, "y", LAYOUT["content"]) + heading_height + filters.winfo_reqheight()
+                + 4 * LAYOUT["inline"] + normal_footer_height + inset(card, "y", LAYOUT["inline"])
+                + scroll_height + table_chrome + rows * row_height
+                + inset(detail_card, "y", LAYOUT["micro"]) + inset(detail_text, "y")
+                + lines * detail_metrics.metrics("linespace"))
+
+    def compact_vertical(event=None):
+        nonlocal compact_layout, roomy_layout, dense_layout, last_density_context
+        if event is not None and event.widget is not dialog:
             return
+        width = event.width if event is not None else dialog.winfo_width()
+        height = event.height if event is not None else dialog.winfo_height()
         scaling = float(dialog.tk.call("tk", "scaling"))
-        compact = event.height < 650 and scaling > 1.8
-        roomy = event.height >= max(700, 300 + 180 * scaling)
+        compact = height < 650 and scaling > 1.8
+        roomy = height >= max(700, 300 + 180 * scaling)
+        # This stamp covers only actual changes to the proposed NORMAL
+        # layout, not its current dense result (no height feedback loop).
+        context = (width, height, scaling, summary_var.get(), retry_feedback_text,
+                   density_action_texts, filters.winfo_reqheight(), tree.winfo_width(),
+                   horizontal.winfo_manager() == "grid", normal_footer_counterfactual is not None)
+        if context == last_density_context:
+            fit_detail()
+            return
+        last_density_context = context
         # Below the existing 900px compact profile, three rows of disabled
         # controls used to consume almost the entire 520px-high viewport.
         # Very small physical windows also need the applicable-action surface
         # at 100/125% DPI. Keep their existing body font/44px controls; size,
         # not display scaling alone, determines whether the table can breathe.
-        ultra_small = event.width < 700 and event.height < 460
-        dense = (compact and event.width < 875 and event.height < 570) or ultra_small
+        ultra_small = width < 700 and height < 460
+        # Choose the ordinary surface whenever its predicted native
+        # chrome can preserve two complete table rows plus two detail
+        # lines. In high DPI both narrow AND wide-short windows can need
+        # dense controls; neither a fixed height nor a width alone is a
+        # reliable criterion. Never measure the currently dense result.
+        required = normal_minimum_height(width, compact, roomy) if scaling > 1.8 else None
+        needs_dense = (height < required if required is not None
+                       else compact and width < 875 and height < 570)
+        dense = (scaling > 1.8 and needs_dense) or ultra_small
         if compact == compact_layout and roomy == roomy_layout and dense == dense_layout:
             fit_detail()
             return
         changed_density = dense != dense_layout
+        density_anchor = (capture_dense_anchor(detail_resize=True, require_tree_focus=True)
+                          if changed_density else None)
         compact_layout, roomy_layout, dense_layout = compact, roomy, dense
         title.configure(font=font("title_sm" if compact else "title", bold=True))
         if changed_density:
@@ -930,13 +1153,386 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             detail_card.configure(pady=max(1, LAYOUT["micro"] // 2) if dense else LAYOUT["micro"])
             detail_card.pack_configure(pady=(space, 0))
             footer.pack_configure(pady=(space, 0))
-            wrap_heading()
             layout_actions()
+        # The title changes size on crossing the compact height boundary.
+        # A same-width heading may not emit Configure, so its normal count
+        # allocation must be rewrapped explicitly even without density change.
+        wrap_heading()
         fit_detail()
+        # Expanding the ordinary footer can shrink the table even when the
+        # window grew. Keep only a previously fully visible actual tree
+        # selection, never a deliberately scrolled-off row.
+        if density_anchor is not None:
+            restore_dense_anchor(density_anchor)
 
+    def recheck_density():
+        nonlocal density_recheck_after
+        density_recheck_after = None
+        if _window_exists(dialog):
+            compact_vertical()
+
+    def schedule_density_recheck(_event=None):
+        nonlocal density_recheck_after
+        if (density_recheck_after is None and _window_exists(dialog)
+                and float(dialog.tk.call("tk", "scaling")) > 1.8):
+            density_recheck_after = dialog.after_idle(recheck_density)
+
+    density_budget_changed = schedule_density_recheck
     dialog.bind("<Configure>", compact_vertical, add="+")
 
     row_by_iid: dict[str, dict[str, Any]] = {}
+    painted_by_iid: dict[str, tuple[str, ...]] = {}
+    painted_geometry_by_iid = {}
+    projected_columns = (("source", 1), ("task", 4), ("recovery", 5))
+    projection_geometry = None
+    projection_font = None
+    projection_after = None
+    projection_batch_after = None
+    projection_epoch = 0
+    projection_rows = ()
+    projection_cursor = 0
+    syncing_projection = False
+    hover_key = None
+    hover_after = None
+    hover_tip = None
+    glyph_reliability = {}
+    def native_measure(value, _wrap=0):
+        # The bounded caches avoid native probing for ordinary cells. A
+        # fallback probe is synchronous and transient, never a hidden,
+        # persistent Label in the Task Center layout.
+        probe = tk.Label(dialog, font=cell_font, text=value, padx=0, pady=0, bd=0,
+                         highlightthickness=0, wraplength=0, takefocus=False)
+        try:
+            return probe.winfo_reqwidth(), probe.winfo_reqheight()
+        finally:
+            probe.destroy()
+
+    @lru_cache(maxsize=8192)
+    def safe_measure(value):
+        width = cell_metrics.measure(value)
+        # Some Tk/X11 color-font fallback runs return negative or corrupted
+        # advances. Such a value is never evidence that text fits.
+        line_height = projection_font[1] if projection_font is not None else cell_metrics.metrics("linespace")
+        return float("inf") if value and (width <= 0 or width > max(64, len(value) * line_height * 4)) else width
+
+    @lru_cache(maxsize=4096)
+    def clusters_for(value):
+        from desktop_native_v17 import _status_clusters
+        return tuple(_status_clusters(value))
+
+    def fit_cell_count(clusters, width, measure, *, suffix=False):
+        # Estimate candidate boundaries from cached standalone native
+        # cluster advances rather than repeated Tcl substring measurement.
+        # _cell_display verifies the actual shaped final text and shortens
+        # it at whole-cluster boundaries if kerning increases its width.
+        total = 0
+        count = 0
+        for cluster in reversed(clusters) if suffix else clusters:
+            advance = measure(cluster)
+            if total + advance > width:
+                break
+            total += advance
+            count += 1
+        return count
+
+    def unreliable_glyph(cluster):
+        from desktop_native_v17 import _status_native_glyph_unreliable
+        if cluster not in glyph_reliability:
+            if len(glyph_reliability) >= 128:
+                return True
+            try:
+                height = projection_font[1]
+                glyph_reliability[cluster] = _status_native_glyph_unreliable(
+                    cluster, cell_metrics, height, 0, native_measure, cell_metrics.measure("M"))
+            except (tk.TclError, ValueError):
+                glyph_reliability[cluster] = True
+        return glyph_reliability[cluster]
+
+    @lru_cache(maxsize=4096)
+    def measured_cell(value, budget, middle, code):
+        from desktop_native_v17 import _status_fallback_candidate
+        result = _cell_display(value, budget, safe_measure, middle=middle, code=code, unreliable=unreliable_glyph,
+                               fit_count=fit_cell_count, clusters_for=clusters_for)
+        if _status_fallback_candidate(result):
+            width, height = native_measure(result)
+            nominal = safe_measure(result)
+            if width <= 0 or width > budget or abs(width - nominal) > 2 or height > projection_font[1] + 8:
+                result = _cell_display(value, budget, safe_measure, middle=middle, code=code, unreliable=lambda _: True,
+                                       fit_count=fit_cell_count, clusters_for=clusters_for)
+        return result
+
+    def column_geometry():
+        nonlocal projection_font
+        signature = (tuple(sorted(cell_metrics.actual().items())), cell_metrics.metrics("linespace"),
+                     float(dialog.tk.call("tk", "scaling")))
+        if signature != projection_font:
+            measured_cell.cache_clear()
+            safe_measure.cache_clear()
+            clusters_for.cache_clear()
+            glyph_reliability.clear()
+            projection_font = signature
+        # Actual column allocation minus the same 16px breathing room
+        # already used by the existing heading/recovery minima.
+        return signature, tuple(max(0, int(tree.column(key, "width")) - 16) for key, _ in projected_columns)
+
+    def visual_values(raw, row, geometry, *, previous=None, displayed=None, prior_geometry=None):
+        values = list(raw)
+        code = str(row.get("queueDisplayCode") or "") if row.get("kind") == "queued" else ""
+        for position, ((key, index), width) in enumerate(zip(projected_columns, geometry[1])):
+            # A progress-only update or an unaffected column width must
+            # not reread an unchanged font even after a cache eviction.
+            unchanged_geometry = (prior_geometry is not None and prior_geometry[0] == geometry[0]
+                                  and prior_geometry[1][position] == width)
+            if (unchanged_geometry and previous is not None and displayed is not None
+                    and previous[index] == raw[index]):
+                values[index] = displayed[index]
+            else:
+                values[index] = measured_cell(raw[index], width, key != "recovery", code if key == "task" else "")
+        return tuple(values)
+
+    def raw_values(iid):
+        row = row_by_iid.get(iid)
+        return _tree_values(row, short_time=short_time) if row is not None else None
+
+    # Presentation-neutral snapshot for local full-field disclosure. Only
+    # the six existing public table values, never the original job payload.
+    dialog._task_center_row_values = raw_values
+
+    def full_cell(iid, column):
+        raw = raw_values(iid)
+        if raw is None:
+            return None
+        row = row_by_iid[iid]
+        index = dict(projected_columns)[column]
+        value = raw[index]
+        shown = str(tree.set(iid, column))
+        if shown == value:
+            return None
+        full = str(row.get("labelDetail") or value) if column == "task" and row.get("kind") != "queued" else value
+        return iid, _row_identity(row), column, full, value, shown, int(tree.column(column, "width"))
+
+    def hide_cell_hover(_event=None):
+        nonlocal hover_key, hover_after, hover_tip
+        hover_key = None
+        if hover_after is not None:
+            try:
+                dialog.after_cancel(hover_after)
+            except tk.TclError:
+                pass
+            hover_after = None
+        if hover_tip is not None:
+            try:
+                hover_tip.destroy()
+            except tk.TclError:
+                pass
+            hover_tip = None
+
+    cell_hover_cancel = hide_cell_hover
+
+    def hover_hit(x, y):
+        if tree.identify_region(x, y) != "cell":
+            return None
+        column_id = tree.identify_column(x)
+        if not column_id.startswith("#"):
+            return None
+        index = int(column_id[1:]) - 1
+        if not 0 <= index < len(columns) or columns[index] not in dict(projected_columns):
+            return None
+        iid = tree.identify_row(y)
+        if not iid:
+            return None
+        bounds = tree.bbox(iid, columns[index])
+        if not bounds or bounds[1] < 0 or bounds[1] + bounds[3] > tree.winfo_height():
+            return None
+        return full_cell(iid, columns[index])
+
+    def show_cell_hover(wanted):
+        nonlocal hover_after, hover_tip
+        hover_after = None
+        if hover_key != wanted or not _window_exists(dialog) or not tree.winfo_viewable():
+            return
+        px, py = tree.winfo_pointerxy()
+        x, y = px - tree.winfo_rootx(), py - tree.winfo_rooty()
+        if dialog.winfo_containing(px, py) is not tree or hover_hit(x, y) != wanted:
+            hide_cell_hover()
+            return
+        iid, _identity, column, value, _raw, _shown, _width = wanted
+        bounds = tree.bbox(iid, column)
+        if not bounds:
+            hide_cell_hover()
+            return
+        # One restrained, non-grabbing tip positioned away from the cell,
+        # inside the physical screen and above the action footer.
+        tip = tk.Toplevel(dialog, takefocus=False, bg=ui.BORDER_SOFT)
+        tip.withdraw()
+        tip.overrideredirect(True)
+        padding = LAYOUT["inline"]
+        max_width = max(1, min(int(dialog.winfo_width() * .80), dialog.winfo_screenwidth() - 2 * padding))
+        body = tk.Label(tip, text=value, font=font("caption"), bg=ui.PANEL, fg=ui.TEXT,
+                        justify="left", anchor="w", padx=padding, pady=padding,
+                        wraplength=max(1, max_width - 2 * padding - 2), takefocus=False)
+        body.pack(fill="both", expand=True, padx=1, pady=1)
+        hint = tk.Label(tip, text="F2 查看选中任务完整信息", font=font("caption"), bg=ui.PANEL,
+                        fg=ui.MUTED, anchor="w", padx=padding, pady=LAYOUT["micro"], takefocus=False)
+        hint.pack(fill="x", padx=1, pady=(0, 1))
+
+        def size_and_position():
+            width = max(body.winfo_reqwidth(), hint.winfo_reqwidth()) + 2
+            height = body.winfo_reqheight() + hint.winfo_reqheight() + 3
+            left = max(0, dialog.winfo_rootx() + padding)
+            right = min(dialog.winfo_screenwidth(), dialog.winfo_rootx() + dialog.winfo_width() - padding)
+            top = max(0, dialog.winfo_rooty() + padding)
+            bottom = min(dialog.winfo_screenheight(), footer.winfo_rooty() - padding)
+            cell_top = tree.winfo_rooty() + bounds[1]
+            below = cell_top + bounds[3] + LAYOUT["micro"]
+            above = cell_top - height - LAYOUT["micro"]
+            top_y = below if below + height <= bottom else above if above >= top else None
+            if top_y is None or width > right - left:
+                return None
+            return width, height, max(left, min(px, right - width)), top_y
+
+        position = size_and_position()
+        if position is None:
+            # An arbitrary unbounded field cannot always fit in a transient
+            # screen tip. Be explicit rather than clipping the full preview.
+            body.configure(text="字段较长，选中任务后按 F2 查看全部内容")
+            position = size_and_position()
+        if position is None:
+            tip.destroy()
+            hide_cell_hover()
+            return
+        width, height, root_x, root_y = position
+        tip.geometry(f"{width}x{height}+{root_x}+{root_y}")
+        hover_tip = tip
+        tip.deiconify()
+
+    def cell_motion(event):
+        nonlocal hover_key, hover_after
+        wanted = hover_hit(event.x, event.y)
+        if wanted == hover_key:
+            return
+        hide_cell_hover()
+        if wanted is not None:
+            hover_key = wanted
+            hover_after = dialog.after(450, lambda: show_cell_hover(wanted))
+
+    def paint_for_geometry(iid):
+        row = row_by_iid.get(iid)
+        prior_geometry = painted_geometry_by_iid.get(iid)
+        if row is None or projection_geometry is None or prior_geometry == projection_geometry:
+            return
+        raw = _tree_values(row, short_time=short_time)
+        prior = painted_by_iid.get(iid)
+        values = visual_values(raw, row, projection_geometry, previous=raw, displayed=prior,
+                               prior_geometry=prior_geometry)
+        if prior != values:
+            tree.item(iid, values=values)
+            painted_by_iid[iid] = values
+        painted_geometry_by_iid[iid] = projection_geometry
+
+    def sync_visible_cells(_event=None):
+        nonlocal syncing_projection
+        if syncing_projection or projection_batch_after is None and not projection_rows:
+            return
+        count = len(row_by_iid)
+        if not count:
+            return
+        syncing_projection = True
+        try:
+            # Native Treeview fractions describe the current flat row range.
+            # Include a small boundary on both sides for partial/theme rows
+            # and for an immediately arriving next scroll step.
+            first, last = tree.yview()
+            lower = max(0, int(count * first) - 2)
+            upper = min(count, int(count * last) + 3)
+            for index in range(lower, upper):
+                paint_for_geometry(str(index))
+        finally:
+            syncing_projection = False
+
+    cell_projection_scrolled = sync_visible_cells
+
+    def cancel_projection_batch():
+        nonlocal projection_batch_after, projection_epoch, projection_rows, projection_cursor
+        projection_epoch += 1
+        projection_rows = ()
+        projection_cursor = 0
+        if projection_batch_after is not None:
+            try:
+                dialog.after_cancel(projection_batch_after)
+            except tk.TclError:
+                pass
+            projection_batch_after = None
+
+    def project_offscreen(epoch):
+        nonlocal projection_batch_after, projection_cursor, projection_rows
+        if epoch != projection_epoch or not _window_exists(dialog):
+            return
+        projection_batch_after = None
+        # A visible row is painted synchronously by the real scroll path.
+        # Yield between bounded batches of the remaining native cell updates.
+        deadline = time.perf_counter() + .008
+        steps = 0
+        while projection_cursor < len(projection_rows) and steps < 64:
+            if steps and time.perf_counter() >= deadline:
+                break
+            paint_for_geometry(projection_rows[projection_cursor])
+            projection_cursor += 1
+            steps += 1
+        if projection_cursor < len(projection_rows):
+            projection_batch_after = dialog.after(8, lambda: project_offscreen(epoch))
+        else:
+            projection_rows = ()
+
+    def begin_projection_batch():
+        nonlocal projection_rows, projection_batch_after
+        cancel_projection_batch()
+        # Assign the current model order before syncing so it also works
+        # in the resize callback itself, before the idle draw.
+        projection_rows = tuple(row_by_iid)
+        sync_visible_cells()
+        projection_rows = tuple(iid for iid in projection_rows
+                                if painted_geometry_by_iid.get(iid) != projection_geometry)
+        if projection_rows:
+            epoch = projection_epoch
+            projection_batch_after = dialog.after(8, lambda: project_offscreen(epoch))
+
+    def update_cell_projections():
+        nonlocal projection_geometry, projection_after
+        projection_after = None
+        if not _window_exists(dialog):
+            return
+        geometry = column_geometry()
+        if geometry != projection_geometry:
+            projection_geometry = geometry
+            hide_cell_hover()
+            begin_projection_batch()
+
+    def schedule_cell_projections(_event=None):
+        nonlocal projection_after
+        if projection_after is None:
+            projection_after = dialog.after_idle(update_cell_projections)
+
+    def immediate_geometry_change():
+        nonlocal projection_after
+        # The layout function has committed the real column widths.
+        # Paint current rows before Tk's next native draw.
+        if projection_after is not None:
+            try:
+                dialog.after_cancel(projection_after)
+            except tk.TclError:
+                pass
+            projection_after = None
+        update_cell_projections()
+
+    cell_projection_changed = immediate_geometry_change
+    cell_projection_x_changed = schedule_cell_projections
+    tree.bind("<ButtonRelease-1>", schedule_cell_projections, add="+")
+    tree.bind("<Motion>", cell_motion, add="+")
+    tree.bind("<Leave>", hide_cell_hover, add="+")
+    tree.bind("<Configure>", hide_cell_hover, add="+")
+    dialog.bind("<Configure>", lambda event: hide_cell_hover() if event.widget is dialog else None, add="+")
+
     last_signature: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
     last_total_count = -1
     last_filter_scope: tuple[str, str] | None = None
@@ -980,6 +1576,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
 
     def invalidate_terminal_intent(event=None):
         nonlocal terminal_origin, terminal_blocked_token, terminal_arm_after, terminal_click_token
+        hide_cell_hover()
         had_pending = terminal_follow is not None
         if event is None or event.type != tk.EventType.FocusOut:
             terminal_click_token = None
@@ -1026,12 +1623,63 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     normal_action_font = tkfont.Font(master=dialog, font=font("body_sm", bold=True))
     compact_action_font = tkfont.Font(master=dialog, font=font("caption", bold=True))
 
+    def measure_normal_footer(width):
+        if not action_widgets:
+            return None
+        # All fourteen ordinary controls, regardless of current selection
+        # or dense's mapped subset. Derive their native residual border/
+        # internal spacing from actual widget requests, and substitute the
+        # exact ordinary font/padding plan used by layout_actions below.
+        current_fonts = {}
+        native = []
+        for button in action_widgets:
+            descriptor = str(button.cget("font"))
+            if descriptor not in current_fonts:
+                current_fonts[descriptor] = tkfont.Font(master=dialog, font=button.cget("font"))
+            metric = current_fonts[descriptor]
+            text = str(button.cget("text"))
+            px = button.winfo_pixels(button.cget("padx"))
+            py = button.winfo_pixels(button.cget("pady"))
+            border = 2 * (button.winfo_pixels(button.cget("bd"))
+                          + button.winfo_pixels(button.cget("highlightthickness")))
+            native.append((text, border,
+                           max(0, button.winfo_reqwidth() - metric.measure(text) - 2 * px),
+                           max(0, button.winfo_reqheight() - metric.metrics("linespace") - 2 * py)))
+
+        def measure(metrics, small=False):
+            widths, heights = [], []
+            for text, border, extra_x, extra_y in native:
+                linespace = metrics.metrics("linespace")
+                py = max(4, (44 - linespace - border + 1) // 2)
+                px = LAYOUT["micro"] + 1 if small else 11
+                widths.append(metrics.measure(text) + 2 * px + extra_x)
+                heights.append(linespace + 2 * py + extra_y)
+            gap = LAYOUT["micro"]
+            rows = 1
+            used = 0
+            for size in widths:
+                if used and used + gap + size > width:
+                    rows += 1
+                    used = 0
+                used += size + (gap if used else 0)
+            return rows, rows * max(heights) + (rows - 1) * gap
+
+        rows, height = measure(normal_action_font)
+        if rows > 2:
+            _, height = measure(compact_action_font, small=True)
+        return height
+
+    normal_footer_counterfactual = measure_normal_footer
+
     def layout_actions(_event=None):
-        nonlocal action_signature, action_hint
+        nonlocal action_signature, action_hint, density_action_texts
         width = footer.winfo_width()
         if width < 10 or not action_widgets:
             return
         texts = tuple(str(button.cget("text")) for button in action_widgets)
+        if texts != density_action_texts:
+            density_action_texts = texts
+            schedule_density_recheck()
         enabled = tuple(str(button.cget("state")) != "disabled" for button in action_widgets)
         has_selection = bool(tree.selection()) if dense_layout else False
         signature = (width, texts, dense_layout, enabled if dense_layout else (), has_selection, history_retry_pending)
@@ -1133,6 +1781,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
     # binding the detail/table itself would feed layout back into the budget.
     for fixed_widget in (heading, filters, footer):
         fixed_widget.bind("<Configure>", fit_detail, add="+")
+        fixed_widget.bind("<Configure>", schedule_density_recheck, add="+")
 
     active_pause_button: ui.ActionButton | None = None
     resume_button: ui.ActionButton | None = None
@@ -1219,6 +1868,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         introduction_text = retry_feedback_text or (compact_introduction if dense_layout else full_introduction)
         if str(introduction.cget("text")) != introduction_text:
             introduction.configure(text=introduction_text)
+            schedule_density_recheck()
         resume = selected_resume()
         provider = selected_provider()
         provider_actions = tuple(provider.get("providerActions") or ()) if provider else ()
@@ -1384,25 +2034,39 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             integrity_first or recovery_warnings or one.get("kind") == "resume"
             or (one.get("kind") == "history" and one.get("state") in ("failed", "cancelled"))
         ))
+        # Only add a public table field if the exact value is absent
+        # from existing advice/metadata (some provider labels differ).
+        summary = detail_var.get()
+        public = _tree_values(one, short_time=short_time)
+        for label, value in (("来源", public[1]), ("恢复判断", public[5])):
+            if value != "—" and value not in summary and value not in message:
+                summary += f"\n{label}：{value}"
+        if summary != detail_var.get():
+            detail_var.set(summary)
         advice_var.set(message)
         render_details()
 
     def refresh(force: bool = False) -> None:
         nonlocal last_signature, last_total_count, last_filter_scope, empty_table_hint
-        nonlocal last_history_generation, terminal_follow
+        nonlocal last_history_generation, terminal_follow, projection_geometry
         direct_terminal_action = False
         probe = terminal_follow[0] if terminal_follow is not None else terminal_origin
         receipt_before = task_ui_terminal(window, probe.token) if probe is not None else None
         generation_before = history_generation()
         rows = _task_rows(window, engine_module)
         generation_after = history_generation()
-        summary_var.set(_summary_text(rows))
+        summary_text = _summary_text(rows)
+        if summary_var.get() != summary_text:
+            summary_var.set(summary_text)
+            schedule_density_recheck()
         if pause_button is not None:
             pause_button.configure(text="继续队列" if bool(getattr(window, "queue_paused", False)) else "完成后暂停")
 
         query = query_var.get().strip().lower()
         filter_key = active_filter_id
         filter_scope = (filter_key, query)
+        if filter_scope != last_filter_scope:
+            hide_cell_hover()
         if terminal_follow is not None:
             intent, deadline = terminal_follow
             if (filter_scope != ("", "") or last_filter_scope != filter_scope
@@ -1429,6 +2093,12 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             empty_table_hint.destroy()
             empty_table_hint = None
         signature = tuple((_row_identity(row), _tree_values(row, short_time=short_time)) for row in visible)
+        geometry = column_geometry()
+        previous_geometry = projection_geometry
+        projection_changed = geometry != projection_geometry
+        if projection_changed:
+            projection_geometry = geometry
+            hide_cell_hover()
         changed = signature != last_signature or len(rows) != last_total_count
         previous_keys = tuple(item[0] for item in last_signature)
         current_keys = tuple(item[0] for item in signature)
@@ -1441,8 +2111,26 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 iid = str(index)
                 row_by_iid[iid] = row
                 if entry != last_signature[index]:
-                    tree.item(iid, values=entry[1])
+                    displayed = painted_by_iid.get(iid)
+                    # Retain already-measured offscreen geometry during a
+                    # width-only reflow. Actual data changes still update
+                    # that row immediately; visible rows use new widths.
+                    prior_geometry = painted_geometry_by_iid.get(iid)
+                    row_geometry = prior_geometry or geometry
+                    values = visual_values(entry[1], row, row_geometry,
+                                           previous=last_signature[index][1],
+                                           displayed=displayed, prior_geometry=prior_geometry)
+                    if displayed != values:
+                        tree.item(iid, values=values)
+                        painted_by_iid[iid] = values
+                    painted_geometry_by_iid[iid] = row_geometry
+            if projection_changed:
+                begin_projection_batch()
+            else:
+                sync_visible_cells()
         else:
+            cancel_projection_batch()
+            hide_cell_hover()
             previous_selection = tree.selection()
             selected_keys = {_row_identity(row_by_iid[iid]) for iid in previous_selection if iid in row_by_iid}
             # A filter or provider refresh may move a surviving row to a
@@ -1498,11 +2186,16 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             if children:
                 tree.delete(*children)
             row_by_iid.clear()
+            painted_by_iid.clear()
+            painted_geometry_by_iid.clear()
             restored_selection = []
             for index, (row, entry) in enumerate(zip(visible, signature)):
                 iid = str(index)
                 row_by_iid[iid] = row
-                tree.insert("", "end", iid=iid, values=entry[1], tags=("row-even" if index % 2 == 0 else "row-odd",))
+                values = visual_values(entry[1], row, geometry)
+                tree.insert("", "end", iid=iid, values=values, tags=("row-even" if index % 2 == 0 else "row-odd",))
+                painted_by_iid[iid] = values
+                painted_geometry_by_iid[iid] = geometry
                 if entry[0] in selected_keys:
                     restored_selection.append(iid)
                 if entry[0] == focused_key:
@@ -1520,6 +2213,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 # Native See minimally scrolls the surviving row into view
                 # after all insertions. It does not move a visible row.
                 tree.see(reveal_iid)
+        if hover_key is not None and full_cell(hover_key[0], hover_key[2]) != hover_key:
+            hide_cell_hover()
         # The active row can disappear before the history append completes.
         # Keep only a short-lived *intent*, not an active/operable phantom row.
         # This also runs when row keys haven't changed since the previous read
@@ -1554,6 +2249,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                     # Receipt existed before this read but its row is absent:
                     # removed, cleared, truncated or unreadable. Never guess.
                     cancel_terminal_follow()
+        sync_visible_cells()
         count_var.set(f"{len(visible)} / {len(rows)} 项")
         last_signature = signature
         last_total_count = len(rows)
@@ -1830,6 +2526,34 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
         if sequence != "<FocusOut>":
             dialog.bind(sequence, terminal_background_input, add="+")
     tree.bind("<<TreeviewSelect>>", update_actions)
+    tree.bind("<<TreeviewSelect>>", hide_cell_hover, add="+")
+    tree.bind("<<TreeviewSelect>>", sync_visible_cells, add="+")
+
+    # The native class handles ordinary wheel/Page/arrow navigation. The
+    # post-class tag synchronizes the new visible range in that same event,
+    # supplementing the direct scrollbar and native yscrollcommand paths.
+    projection_post_tag = f"GalaxyCellPresentation:{dialog}"
+    tags = list(tree.bindtags())
+    tags.insert(tags.index(tree.winfo_class()) + 1, projection_post_tag)
+    tree.bindtags(tuple(tags))
+    projection_post_sequences = ("<Button-4>", "<Button-5>", "<MouseWheel>", "<KeyPress>",
+                                 "<B1-Motion>", "<ButtonRelease-1>")
+    for sequence in projection_post_sequences[:4]:
+        dialog.bind_class(projection_post_tag, sequence, sync_visible_cells)
+    for sequence in projection_post_sequences[4:]:
+        dialog.bind_class(projection_post_tag, sequence, lambda _event: immediate_geometry_change())
+
+    def focus_complete_detail(_event=None):
+        # Explicit keyboard access to the genuinely selected row in the
+        # existing read-only/copyable native detail.
+        iid = tree.focus()
+        if dialog.focus_displayof() is tree and iid and tree.selection() == (iid,) and iid in row_by_iid:
+            hide_cell_hover()
+            detail_text.focus_set()
+            detail_text.yview_moveto(0)
+            return "break"
+
+    tree.bind("<F2>", focus_complete_detail)
 
     first_press_identity: tuple | None = None
 
@@ -1970,6 +2694,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             tree.focus(children[target])
             tree.selection_set(children[target])
         tree.see(children[target])
+        sync_visible_cells()
         update_actions()
         return "break"
 
@@ -2073,10 +2798,33 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             pending_tick = dialog.after(750, tick)
 
     def dispose(event=None) -> None:
-        nonlocal pending_tick, disposed
+        nonlocal pending_tick, disposed, projection_after, density_recheck_after
         if disposed or (event is not None and event.widget is not dialog):
             return
         disposed = True
+        if density_recheck_after is not None:
+            try:
+                dialog.after_cancel(density_recheck_after)
+            except tk.TclError:
+                pass
+            density_recheck_after = None
+        hide_cell_hover()
+        cancel_projection_batch()
+        for sequence in projection_post_sequences:
+            try:
+                dialog.unbind_class(projection_post_tag, sequence)
+            except tk.TclError:
+                pass
+        if projection_after is not None:
+            try:
+                dialog.after_cancel(projection_after)
+            except tk.TclError:
+                pass
+            projection_after = None
+        measured_cell.cache_clear()
+        safe_measure.cache_clear()
+        clusters_for.cache_clear()
+        glyph_reliability.clear()
         manager._unregister_history_retry_listener(window, "task-center", refresh_history_retry_actions)
         invalidate_terminal_intent()
         for sequence in terminal_intent_sequences:

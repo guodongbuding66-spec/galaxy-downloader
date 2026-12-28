@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from tkinter import ttk
 from PIL import ImageGrab
 ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'local-engine')]
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 from desktop_task_identity import begin_task_ui_run, invalidate_task_ui_run, mark_task_ui_metrics_ready, task_ui_run, task_ui_metrics_ready
 
 @dataclass(frozen=True)
@@ -82,9 +82,9 @@ def run(a):
         for c in w.winfo_children():yield c;yield from walk(c)
     settle(.35);tree=next(w for w in walk(dialog) if isinstance(w,ttk.Treeview));combo=next(w for w in walk(dialog) if isinstance(w,ttk.Combobox));detail=next(w for w in walk(dialog) if isinstance(w,tk.Text));search=next(w for w in walk(dialog) if isinstance(w,tk.Entry));assert combo.get()=='全部'
     def shot(name):ImageGrab.grab().save(a.screens/(name+'.png'))
-    def rows():return [list(tree.item(i,'values')) for i in tree.get_children()]
-    def chosen():return [str(tree.item(i,'values')[4]) for i in tree.selection()]
-    def focus_name():return str(tree.item(tree.focus(),'values')[4]) if tree.focus() else ''
+    def rows():return [list(task_center_model_values(tree,i)) for i in tree.get_children()]
+    def chosen():return [str(task_center_model_values(tree,i)[4]) for i in tree.selection()]
+    def focus_name():return str(task_center_model_values(tree,tree.focus())[4]) if tree.focus() else ''
     def text():return detail.get('1.0','end-1c')
     def snap(name):obs[name]={'selected':chosen(),'focus':focus_name(),'detail':text(),'rows':rows(),'filter':combo.get()};shot(name)
     def point(x,y,ctrl=False,wheel=None):

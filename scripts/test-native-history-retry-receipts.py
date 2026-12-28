@@ -42,7 +42,7 @@ def main():
     import tkinter as tk
     from tkinter import ttk
     from PIL import ImageGrab
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     checks,errors,unexpected,shots,observations,modals,attempts=[],[],[],[],{},[],[]
     report={"scope":__doc__,"source_before":before,"checks":{},"errors":errors,"unexpectedTransfers":unexpected,
             "screens":shots,"observations":observations,"modals":modals,"attempts":attempts}
@@ -224,7 +224,7 @@ def main():
                 # is the independent fixture's identity precondition.
                 matches=[iid for iid in tree.get_children()
                          if str(tree.set(iid,"state"))=="失败"
-                         and title in tuple(str(v) for v in tree.item(iid,"values"))]
+                         and title in (tuple(str(v) for v in tree.item(iid,"values")) if legacy else task_center_model_values(tree,iid))]
                 assert len(matches)<=1,("ambiguous owned history fixture",title,matches)
                 return matches[0] if matches else None
             # A real queue clear/refresh may legally replace Treeview iids.

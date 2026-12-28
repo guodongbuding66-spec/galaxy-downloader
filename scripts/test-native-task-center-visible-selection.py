@@ -18,7 +18,9 @@ from PIL import ImageGrab
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SOURCE / "local-engine"), str(SOURCE / "scripts")]
-from native_test_runtime import isolated_runtime
+from native_test_runtime import (
+    isolated_runtime, task_center_model_values, TaskCenterProjectionGeometryMismatch,
+)
 
 
 def main():
@@ -112,11 +114,11 @@ def main():
                 return f"Fixture Sample {index:05}"
 
             def snapshot():
-                chosen = [tree.item(i, "values")[4] for i in tree.selection()]
+                chosen = [task_center_model_values(tree,i)[4] for i in tree.selection()]
                 cursor = tree.focus()
-                return {"selected": chosen, "focus": tree.item(cursor, "values")[4] if cursor else "",
+                return {"selected": chosen, "focus": task_center_model_values(tree,cursor)[4] if cursor else "",
                         "focusBox": list(tree.bbox(cursor)) if cursor else [],
-                        "selectedBoxes": {tree.item(i, "values")[4]: list(tree.bbox(i)) for i in tree.selection()},
+                        "selectedBoxes": {task_center_model_values(tree,i)[4]: list(tree.bbox(i)) for i in tree.selection()},
                         "xview": list(tree.xview()), "yview": list(tree.yview()), "rows": len(tree.get_children())}
 
             def screenshot(tag):
@@ -124,7 +126,7 @@ def main():
                 ImageGrab.grab(xdisplay=os.environ["DISPLAY"], bbox=bounds(dialog)).save(out / f"{tag}.png")
 
             def select(index, multiple=False):
-                iid = next(i for i in tree.get_children() if tree.item(i, "values")[4] == name(index))
+                iid = next(i for i in tree.get_children() if task_center_model_values(tree,i)[4] == name(index))
                 tree.see(iid)
                 settle()
                 x, y, w, h = tree.bbox(iid, "state")
@@ -186,6 +188,95 @@ def main():
             def case(key, before, after):
                 report["cases"][key] = {"before": before, "after": after}
 
+            # The initial responsive resize can leave deliberately deferred
+            # offscreen projections. Audit the actual viewport immediately;
+            # only honest, measured offscreen geometry mismatches may wait.
+            started = time.monotonic()
+            deadline = started + 2.0
+            expected = [
+                ("等待", "—", "—", f"#{i+1}", f"Queue item {i}", "—")
+                for i in range(3)
+            ] + [
+                ("失败" if i % 5 == 0 else "完成", "—", "—", None, name(i), "—")
+                for i in range(count)
+            ]
+            expected_iids = tuple(str(i) for i in range(len(expected)))
+            audit = report["initialProjectionAudit"] = {
+                "deadlineSeconds": 2.0, "rows": len(expected), "passes": 0,
+                "firstPending": None, "lastPending": None, "allRowsMeasured": 0,
+            }
+            while True:
+                audit["passes"] += 1
+                assert tuple(tree.get_children()) == expected_iids
+                assert tree.winfo_viewable() and tree.winfo_height() > 0
+                # Include any partially visible boundary row. Native hit
+                # testing supplements bbox intersection rather than using a
+                # full-row-only test or a product projection-batch flag.
+                boxes = {iid: tuple(tree.bbox(iid)) for iid in expected_iids}
+                visible = {
+                    iid for iid, box in boxes.items()
+                    if box and box[1] < tree.winfo_height() and box[1] + box[3] > 0
+                }
+                visible.update(tree.identify_row(y) for y in range(tree.winfo_height()))
+                visible.discard("")
+                assert visible and visible <= set(expected_iids), visible
+                if audit["passes"] == 1:
+                    audit["firstVisible"] = {iid: boxes[iid] for iid in expected_iids if iid in visible}
+                for iid in expected_iids:
+                    if iid in visible:
+                        task_center_model_values(tree, iid)
+
+                # A projection exception must not postpone a loss of row
+                # identity, order, canonical text, or a non-projected field.
+                # These expectations come directly from this synthetic fixture.
+                history_times = set()
+                for iid, canonical in zip(expected_iids, expected):
+                    raw = tuple(map(str, dialog._task_center_row_values(iid)))
+                    shown = tuple(map(str, tree.item(iid, "values")))
+                    assert len(raw) == len(shown) == 6, (iid, raw, shown)
+                    assert all(actual == wanted for actual, wanted in zip(raw, canonical)
+                               if wanted is not None), (iid, canonical, raw)
+                    if canonical[3] is None:
+                        assert raw[3] in ("12-27 07:20 UTC", "07:20 UTC"), (iid, raw)
+                        history_times.add(raw[3])
+                    assert all(shown[index] == raw[index] for index in (0, 2, 3)), (iid, raw, shown)
+                assert len(history_times) == 1, history_times
+                assert (waiting, records) == pristine
+                assert not errors, errors
+
+                pending = []
+                for iid in expected_iids:
+                    if iid in visible:
+                        continue
+                    try:
+                        task_center_model_values(tree, iid)
+                    except TaskCenterProjectionGeometryMismatch as exc:
+                        pending.append((iid, str(exc)))
+                elapsed = time.monotonic() - started
+                if pending:
+                    first_iid, first_error = pending[0]
+                    detail = {"iid": first_iid, "bbox": boxes[first_iid],
+                              "elapsedSeconds": elapsed, "count": len(pending),
+                              "error": first_error}
+                    if audit["firstPending"] is None:
+                        audit["firstPending"] = detail
+                        print("initial offscreen projection pending:", json.dumps(detail, ensure_ascii=False), flush=True)
+                    audit["lastPending"] = detail
+                assert time.monotonic() <= deadline, ("initial projection timeout", audit)
+                if not pending:
+                    # No event pump between these exhaustive measurements:
+                    # all rows and all six actual values must now pass the
+                    # original strict helper together, before any interaction.
+                    for iid in expected_iids:
+                        task_center_model_values(tree, iid)
+                        audit["allRowsMeasured"] += 1
+                    audit["elapsedSeconds"] = time.monotonic() - started
+                    assert time.monotonic() <= deadline, ("initial projection audit timeout", audit)
+                    print("initial projection settled:", json.dumps(audit, ensure_ascii=False), flush=True)
+                    break
+                app.update()
+                time.sleep(.005)
+
             select(high)
             before = snapshot()
             screenshot("visible-before")
@@ -195,7 +286,7 @@ def main():
             case("visibleSelectionSurvives", before, after)
             checks["visibleSurvivorStaysOnScreen"] = bool(before["focusBox"] and after["focusBox"])
             checks["logicalSelectionUnchanged"] = after["focus"] == name(high) and after["selected"] == [name(high)]
-            checks["filteredOrderUnchanged"] = [tree.item(i, "values")[4] for i in tree.get_children()] == filtered_names
+            checks["filteredOrderUnchanged"] = [task_center_model_values(tree,i)[4] for i in tree.get_children()] == filtered_names
 
             # When the person scrolled away deliberately, preserve that
             # viewport instead of jumping back to an old selection.

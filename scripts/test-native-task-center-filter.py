@@ -19,7 +19,7 @@ from tkinter import ttk
 import traceback
 
 from PIL import ImageGrab
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE / "local-engine"))
@@ -110,7 +110,7 @@ def main():
                 ImageGrab.grab(xdisplay=os.environ["DISPLAY"], bbox=bounds(dialog)).save(out / f"{name}.png")
 
             def labels():
-                return [tree.item(i, "values")[4] for i in tree.get_children()]
+                return [task_center_model_values(tree,i)[4] for i in tree.get_children()]
 
             def filter_click(index):
                 """Use actual X11 mouse on the native combobox popup item."""
@@ -146,7 +146,7 @@ def main():
                 assert not errors, errors
 
             def select_row(label):
-                iid = next(i for i in tree.get_children() if tree.item(i, "values")[4] == label)
+                iid = next(i for i in tree.get_children() if task_center_model_values(tree,i)[4] == label)
                 tree.see(iid)
                 settle()
                 x, y, w, h = tree.bbox(iid, "state")

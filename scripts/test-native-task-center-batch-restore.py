@@ -83,7 +83,7 @@ def run(a):
         raise RuntimeError("Require an exact clean source tree")
     a.output.mkdir(parents=True,exist_ok=False)
     sys.path[:0]=[str(a.source/"local-engine"),str(a.source/"scripts")]
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     temp=tempfile.TemporaryDirectory(prefix="galaxy-select-perf-")
     root=Path(temp.name)/"runtime"
     os.environ.update(isolated_runtime(root))
@@ -191,11 +191,11 @@ def run(a):
         children=tuple(tree.get_children())
         require("actual_tree_iid_count_order",children==tuple(str(i) for i in range(len(rows))))
         for iid,row in zip(children,rows):
-            vals=tuple(tree.item(iid,"values"))
+            vals=task_center_model_values(tree,iid)
             full=task_center._tree_values(row,short_time=False)
             short=task_center._tree_values(row,short_time=True)
             if vals not in (full,short):
-                raise AssertionError(f"Actual row projection differs from model at iid {iid}")
+                raise AssertionError(f"Canonical actual row differs from model at iid {iid}")
         require("every_actual_projection_matches",True)
         actual=selected_identities(rows)
         require("exact_selected_identities",actual==want_ids)
@@ -267,7 +267,7 @@ def run(a):
         children=tree.get_children()
         if len(children)!=count or len(tree.selection())!=selected or combo.get()!=filter_label:
             return False
-        return first_label is None or (bool(children) and str(tree.item(children[0],"values")[4])==first_label)
+        return first_label is None or (bool(children) and str(task_center_model_values(tree,children[0])[4])==first_label)
     def hit_tree(index,after):
         status["case"]="pointer_anchor"
         iid=tree.get_children()[index];tree.see(iid);tree.focus_force()

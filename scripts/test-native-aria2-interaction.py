@@ -43,7 +43,7 @@ def main():
     parser.add_argument("--only-directory-recovery", action="store_true")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
-    from native_test_runtime import isolated_runtime
+    from native_test_runtime import isolated_runtime, task_center_model_values
     runtime = tempfile.TemporaryDirectory(prefix="galaxy-native-fixture-")
     os.environ.update(isolated_runtime(Path(runtime.name)/"runtime"))
     executable = shutil.which("aria2c")
@@ -157,13 +157,13 @@ def main():
         def visible_status(dialog,name,label):
             tree = next(w for w in walk(dialog) if isinstance(w,ttk.Treeview))
             wait(lambda: any((values:=tree.item(item,"values"))[0]==label
-                       and "QA "+name in " ".join(map(str,values)) for item in tree.get_children()),
+                       and "QA "+name in " ".join(task_center_model_values(tree,item)) for item in tree.get_children()),
                  "rendered state "+name+" "+label)
 
         def selected(dialog, name):
             tree = next(w for w in walk(dialog) if isinstance(w,ttk.Treeview))
             def row():
-                return next((item for item in tree.get_children() if "QA "+name in " ".join(map(str,tree.item(item,"values")))),None)
+                return next((item for item in tree.get_children() if "QA "+name in " ".join(task_center_model_values(tree,item))),None)
             wait(lambda: bool(row()), "visible row "+name)
             item = row()
             tree.see(item)

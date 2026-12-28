@@ -5,7 +5,7 @@ from pathlib import Path
 from tkinter import ttk
 from PIL import ImageGrab
 ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT/'scripts'),str(ROOT/'local-engine')]
-from native_test_runtime import isolated_runtime
+from native_test_runtime import isolated_runtime, task_center_model_values
 
 
 def run(a):
@@ -51,9 +51,9 @@ def run(a):
             if b:
                 x,y,w,h=b;pixels=max(0,min(y+h,tree.winfo_height())-max(0,y));px=tree.winfo_rootx()+min(x+12,tree.winfo_width()-2);py=tree.winfo_rooty()+y+h//2
                 full=pixels>=h and tree.identify_row(py-tree.winfo_rooty())==i and tree.winfo_containing(px,py)==tree
-            out.append({'iid':i,'name':str(tree.item(i,'values')[4]),'bbox':list(b),'visible_height':pixels,'full':full})
+            out.append({'iid':i,'name':str(task_center_model_values(tree,i)[4]),'bbox':list(b),'visible_name':str(tree.item(i,'values')[4]),'visible_height':pixels,'full':full})
         return out
-    def chosen():return [str(tree.item(i,'values')[4]) for i in tree.selection()]
+    def chosen():return [str(task_center_model_values(tree,i)[4]) for i in tree.selection()]
     def footer_state():return [{'label':label(w),'enabled':str(w.cget('state'))!='disabled','mapped':bool(w.winfo_ismapped()),'rect':rect(w),'required':[w.winfo_reqwidth(),w.winfo_reqheight()],'hit':on(w)} for w in buttons]
     def audit(name,minrows=1,expect_dense=True):
         data=footer_state();enabled=[x for x in data if x['enabled']];mapped=[x for x in data if x['mapped']];rr=rowsnap();
@@ -78,7 +78,7 @@ def run(a):
             settle(.06);inp.xtst.XTestFakeKeyEvent(inp.d,c,0,0);inp.x11.XSync(inp.d,0)
         settle(.12)
     def select(name,ctrl=False):
-        i=next(x for x in tree.get_children() if str(tree.item(x,'values')[4])==name);tree.focus_force();tree.see(i);settle(.10);r=next(x for x in rowsnap() if x['iid']==i);assert r['full'],r
+        i=next(x for x in tree.get_children() if str(task_center_model_values(tree,x)[4])==name);tree.focus_force();tree.see(i);settle(.10);r=next(x for x in rowsnap() if x['iid']==i);assert r['full'],r
         x,y,w,h=r['bbox'];click(tree.winfo_rootx()+min(x+12,tree.winfo_width()-2),tree.winfo_rooty()+y+h//2,ctrl);assert name in chosen(),chosen()
     def choose_filter(value):
         click(combo.winfo_rootx()+combo.winfo_width()-9,combo.winfo_rooty()+combo.winfo_height()//2);pop=str(combo.tk.call('ttk::combobox::PopdownWindow',str(combo)))
@@ -103,7 +103,7 @@ def run(a):
     try:
         assert not a.expect_dense or (sw>=640 and sh>=480)
         audit('01-default',2,a.expect_dense);check('default_hint_visible',not a.expect_dense or any(isinstance(w,tk.Label) and label(w)=='选择任务后显示可用操作' and on(w) for w in walk(dialog)))
-        select(active['label']);audit('02-current-selected',2,a.expect_dense);check('selected_current_focus',chosen()==[active['label']] and str(tree.item(tree.focus(),'values')[4])==active['label'])
+        select(active['label']);audit('02-current-selected',2,a.expect_dense);check('selected_current_focus',chosen()==[active['label']] and str(task_center_model_values(tree,tree.focus())[4])==active['label'])
         if a.expect_dense:
             check('all_current_metrics_physical_complete',all(token_visible(x) for x in ('12.3 MiB/s','00:42','512 MiB / 1.2 GiB')))
         else:check('all_current_metrics_in_details',all(x in detail.get('1.0','end') for x in active['transferMetrics']))
@@ -145,9 +145,9 @@ def run(a):
         if a.roundtrip:
             select(q1['label']);main_before=app.geometry()
             dialog.geometry('900x580+5+5');settle(.50);audit('13-normal-restored',2,False)
-            check('resize_preserves_selection_focus',chosen()==[q1['label']] and bool(tree.focus()) and str(tree.item(tree.focus(),'values')[4])==q1['label'])
+            check('resize_preserves_selection_focus',chosen()==[q1['label']] and bool(tree.focus()) and str(task_center_model_values(tree,tree.focus())[4])==q1['label'])
             dialog.geometry(a.geometry+'+5+5');settle(.50);audit('14-dense-restored',1,True)
-            check('resize_roundtrip_preserves_selection_focus',chosen()==[q1['label']] and bool(tree.focus()) and str(tree.item(tree.focus(),'values')[4])==q1['label'])
+            check('resize_roundtrip_preserves_selection_focus',chosen()==[q1['label']] and bool(tree.focus()) and str(task_center_model_values(tree,tree.focus())[4])==q1['label'])
             check('main_window_geometry_unmodified',app.geometry()==main_before)
         check('no_extra_task_windows',sum(isinstance(w,tk.Toplevel) for w in app.winfo_children() if w.winfo_ismapped())==1);check('no_callbacks',not errors)
     except Exception as exc:checks['unhandled_test_exception']=False;obs['exception']=repr(exc);obs['traceback']=traceback.format_exc();shot('test-exception')
