@@ -65,6 +65,30 @@ class EvidenceContract(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
                 verify_module.verify_check_inventory(invalid,expected)
 
+    def test_collection_row_transfer_source_track_and_receipt(self):
+        import copy
+        from urllib.parse import urlencode
+        backend="https://backend.owned.invalid"
+        query={"url":["https://owned.invalid/p2"],"type":["audio"],"quality":["best"]}
+        anchor={"kind":"anchor","href":backend+"/api/download?"+urlencode(query,doseq=True),"download":"","fixturePreventedUnsafeLocal":False}
+        request={"method":"GET","origin":backend,"path":"/api/download","phase":"row-download","status":200,
+                 "forwarded":False,"kind":"typed-resolver","fixtureKey":"p2-audio","query":query}
+        scene={"actualDownloadGETs":[request],"downloadRequests":[request],"generatedAnchors":[anchor],"clicks":[anchor]}
+        self.assertEqual(verify_module.verify_collection_row_transfer(scene,backend,query,"fixtureKey","p2-audio","typed-resolver"),request)
+        for invalid in ("wrong-track","wrong-source","forwarded","wrong-anchor","blank-extra-url","missing-download","extra-wrong-head","unsafe-local"):
+            with self.subTest(invalid=invalid):
+                changed=copy.deepcopy(scene)
+                if invalid=="wrong-track":changed["downloadRequests"][0]["query"]["type"]=["video"]
+                elif invalid=="wrong-source":changed["downloadRequests"][0]["query"]["url"]=["https://owned.invalid/p1"]
+                elif invalid=="forwarded":changed["downloadRequests"][0]["forwarded"]=True
+                elif invalid=="wrong-anchor":changed["generatedAnchors"][0]["href"]=backend+"/api/download?url=https%3A%2F%2Fowned.invalid%2Fp1"
+                elif invalid=="blank-extra-url":changed["generatedAnchors"][0]["href"]+="&url="
+                elif invalid=="missing-download":changed["generatedAnchors"][0]["download"]=None
+                elif invalid=="extra-wrong-head":changed["downloadRequests"].append({**request,"method":"HEAD","fixtureKey":"p1-video"})
+                else:changed["generatedAnchors"][0]["fixturePreventedUnsafeLocal"]=True
+                with self.assertRaises(AssertionError):
+                    verify_module.verify_collection_row_transfer(changed,backend,query,"fixtureKey","p2-audio","typed-resolver")
+
     def test_valid_png_crc_dimensions_and_corruption(self):
         def chunk(kind, value):
             return struct.pack(">I", len(value))+kind+value+struct.pack(">I",zlib.crc32(kind+value))

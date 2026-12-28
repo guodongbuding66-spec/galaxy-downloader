@@ -97,6 +97,12 @@ jobs:
               python3 scripts/test-web-collection-export-identity.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-export-$viewport" --width "$width" --height "$height"
               require_owned_bridge_ports_idle
               python3 scripts/test-web-native-collection-dispatch.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-native-$viewport" --width "$width" --height "$height"
+              require_owned_bridge_ports_idle
+              # Keep the historical same-origin Worker-404 anchor case out of
+              # this controlled fixture; its runnable absolute case tests real bytes.
+              python3 scripts/test-web-row-download-identity-v2.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-row-core-$viewport" --width "$width" --height "$height" --cases p2-stale-absolute,p2-direct,s2-direct
+              require_owned_bridge_ports_idle
+              python3 scripts/test-web-row-download-expanded.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-row-expanded-$viewport" --width "$width" --height "$height" --cases p2-audio-wrong-type,p2-audio-wrong-source,s2-video-stale-job,nonbili-p2-unknown-job,p2-valid-scoped-typed,s2-valid-raw-proxy
             done
           else
             exit 1

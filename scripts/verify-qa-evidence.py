@@ -153,11 +153,28 @@ def verify_readiness(root: Path) -> int:
 # the exact assertion ID inventory, not only a count of arbitrary green keys.
 COLLECTION_EXPORT_CHECKS = (143, "e91740c70042bbcf2193f264ef5dc08b685496624f281cc5ac2d3b4b682d8eda")
 COLLECTION_NATIVE_CHECKS = (52, "5b65a77491c5f3fed1f597ae150ef90edf46c1e82dc3dedd4827e100047bf283")
+COLLECTION_ROW_CORE_CHECKS = (47, "e2a182c5fe43221edc2321f53cb5c4942b0440a287f5d1c89cdc684805c30f39")
+COLLECTION_ROW_EXPANDED_CHECKS = (99, "d9675f3b2d7581012e2923b3910947616da80b802a1270f3d402d3dd015eb3e0")
 
 
 def verify_check_inventory(checks, expected):
     assert isinstance(checks, dict) and len(checks)==expected[0] and all(v is True for v in checks.values())
     assert hashlib.sha256("\n".join(sorted(checks)).encode()).hexdigest()==expected[1], "Exact collection assertion IDs changed"
+
+
+def verify_collection_row_transfer(scene, backend, expected_query, fixture_field, expected_item, kind):
+    from urllib.parse import parse_qs, urlsplit
+    requests=scene["actualDownloadGETs"]
+    assert len(requests)==1 and requests==[r for r in scene["downloadRequests"] if r["method"]=="GET"]
+    for request in scene["downloadRequests"]:
+        assert request["method"] in ("GET","HEAD") and request["origin"]==backend and request["path"]=="/api/download" and request["phase"]=="row-download"
+        assert request["status"]==200 and request["forwarded"] is False and request["kind"]==kind and request[fixture_field]==expected_item and request["query"]==expected_query
+    anchors=scene["generatedAnchors"]
+    assert len(anchors)==1 and anchors==[x for x in scene["clicks"] if x["kind"]=="anchor"]
+    anchor=anchors[0]; url=urlsplit(anchor["href"])
+    assert f"{url.scheme}://{url.netloc}"==backend and url.path=="/api/download" and not url.fragment
+    assert parse_qs(url.query,keep_blank_values=True)==expected_query and anchor.get("download") is not None and not anchor.get("fixturePreventedUnsafeLocal")
+    return requests[0]
 
 
 def verify_collection_export(root: Path, build: dict) -> int:
@@ -295,9 +312,89 @@ def verify_collection_export(root: Path, build: dict) -> int:
             screenshots(folder,case,s["screens"],suffixes,dims,files)
         assert {p.name for p in folder.iterdir()}==files
 
+    # Never lower the complete original R143 gate when adding the adjacent
+    # row-download regression. The two suites exercise different buttons.
     assert total_screens==54 and total_outputs==10
+    core=import_module("test-web-row-download-identity-v2")
+    expanded=import_module("test-web-row-download-expanded")
+    core_counts={"p2-stale-absolute":15,"p2-direct":15,"s2-direct":16}
+    expanded_counts={"p2-audio-wrong-type":16,"p2-audio-wrong-source":16,"s2-video-stale-job":17,
+                     "nonbili-p2-unknown-job":16,"p2-valid-scoped-typed":16,"s2-valid-raw-proxy":17}
+    assert tuple(core_counts)==core.RUNNABLE_CASES and tuple(expanded_counts)==expanded.RUNNABLE_CASES
+    # Each evidence report identifies the actual artifact and current checkout.
+    # CI builds this exact commit, never uses the historical CI-only exception.
+    repo=Path(__file__).resolve().parents[1]
+    assert tuple(core.PRODUCTS)==tuple(expanded.PRODUCTS)
+    product_blobs={}
+    for path in core.PRODUCTS:
+        data=core.command("git","-C",str(repo),"show",build["commit"]+":"+path)
+        product_blobs[path]={"gitBlob":core.git(repo,"rev-parse",build["commit"]+":"+path),"sha256":hashlib.sha256(data).hexdigest()}
+    row_identity={"artifactCommit":build["commit"],"artifactTree":build["tree"],"actualHead":build["commit"],
+                  "actualHeadTree":build["tree"],"trackedClean":True,"ciOnlyHeadDelta":[],"productBlobs":product_blobs}
+    exact_refusal="无法确认此条目的下载来源，未发起下载。请重新解析原链接。"
+    for name,dims in (("wide",(1440,900)),("mobile",(390,844))):
+        for mode,fixture_script,case_counts,inventory in (
+            ("core",core,core_counts,COLLECTION_ROW_CORE_CHECKS),
+            ("expanded",expanded,expanded_counts,COLLECTION_ROW_EXPANDED_CHECKS)):
+            folder=root/f"collection-row-{mode}-{name}"
+            raw=(folder/"report.json").read_bytes(); report=json.loads(raw)
+            assert report["passed"] is True and not report.get("exception") and report["viewport"]==list(dims)
+            assert report["sourceBefore"]==report["sourceAfter"]==row_identity and report["build"]==build
+            assert report["buildInfoSha256"]==build_sha and report["servedChunk"]==chunk
+            assert tuple(report["cases"])==tuple(case_counts)
+            verify_check_inventory(report["checks"],inventory)
+            for case,n in case_counts.items():
+                assert sum(k.startswith(case+"/") for k in report["checks"])==n
+            files={"report.json"}; records.append({"file":f"{folder.name}/report.json","sha256":hashlib.sha256(raw).hexdigest()})
+            proof=report["ownedFixture"]
+            expected_keys={"p1","p2","s2"} if mode=="core" else {f"{item}-{track}" for item in ("p1","p2","s2") for track in ("video","audio")}
+            assert set(proof)==expected_keys and len({x["sha256"] for x in proof.values()})==len(expected_keys)
+            for case,s in report["cases"].items():
+                if mode=="core": item=core.CASES[case]; track="video"
+                else: item,track,_=expanded.CASES[case]
+                assert not s.get("exception") and not s["pageErrors"]
+                assert not any(x["method"] not in ("GET","HEAD","OPTIONS") for x in s["blocked"])
+                assert not any(x["url"].startswith("galaxy-downloader:") for x in s["cdp"])
+                verify_continuations(s)
+                verify_blocked_stats([x for x in s["optional"] if x["method"]=="POST"])
+                assert all(x["stable"] is True and len(x["samples"])>=2 and all(z["ok"] is True for z in x["samples"][-2:]) for x in s["hitProbes"])
+                label=("下载音频: " if track=="audio" else "下载视频: ")+fixture_script.ITEMS[item][0]
+                assert any(x["kind"]=="button" and x["trusted"] is True and x.get("name")==label for x in s["clicks"])
+                screenshots(folder,case,s["screens"],("before","after"),dims,files)
+                if case=="nonbili-p2-unknown-job":
+                    # Intentional failure: a physically reachable row produced
+                    # its explicit alert, and no anchor, transfer or artifact.
+                    assert s["visibleFeedback"]==[exact_refusal] and len(s["hitProbes"])==3
+                    assert not s["generatedAnchors"] and not any(x["kind"]=="anchor" for x in s["clicks"])
+                    assert not s["actualDownloadGETs"] and not s["downloadRequests"] and "actualFile" not in s
+                    continue
+                assert len(s["hitProbes"])==(2 if item=="s2" else 1)
+                raw_cases={"p2-direct","s2-direct","s2-valid-raw-proxy"}
+                if case in raw_cases:
+                    media_url=core.media_url(item) if mode=="core" else expanded.media_url(item,track)
+                    query={"url":[media_url]}; kind="raw-proxy"
+                else:
+                    source=core.P2_SOURCE if mode=="core" else expanded.CASES[case][2]
+                    query={"url":[source],"type":[track],"quality":["720" if case=="p2-valid-scoped-typed" else "best"]}
+                    if case=="p2-valid-scoped-typed":query["formatId"]=["137"]
+                    kind="typed-resolver"
+                expected=item if mode=="core" else f"{item}-{track}"
+                request=verify_collection_row_transfer(s,expanded.BACKEND,query,"item" if mode=="core" else "fixtureKey",expected,kind)
+                assert s["matchingItem" if mode=="core" else "matching"]==[expected]
+                assert s["actualFilename"]==f"owned-{expected}."+("wav" if track=="audio" else "mp4")
+                file=f"{case}-actual."+("mp4" if mode=="core" else "bin"); files.add(file)
+                actual=fixture_script.media_info(folder/file)
+                assert actual==s["actualFile"]==proof[expected] and actual["sha256"]==request["sha256"] and actual["bytes"]==request["bytes"]
+                assert actual["duration"]==2
+                if track=="audio":
+                    assert actual["track"]=="audio" and actual["codec"]=="pcm_s16le" and actual["sampleRate"]==16000 and actual["frames"]==32000 and actual["channels"]==1 and actual["silent"] is True
+                else:
+                    assert actual["codec"]=="h264" and actual["frames"]==16 and (actual["width"],actual["height"])==fixture_script.ITEMS[item][1:3]
+                records.append({"file":f"{folder.name}/{file}","sha256":actual["sha256"]}); total_outputs+=1
+            assert {p.name for p in folder.iterdir()}==files
+    assert total_screens==90 and total_outputs==26 and len(records)==124
     (root/"collection-export-hashes.json").write_text(json.dumps(records,indent=2)+"\n")
-    print("collection-export: 286 real export checks, 104 controlled bridge checks, 54 complete screenshots, 10 re-decoded MP4s, 2 expected missing-media refusals; 4 native POST fixtures rejected, not native downloads")
+    print("collection-export: 286 real export checks, 104 controlled bridge checks, 292 real row checks, 90 complete screenshots, 26 re-read media files (22 MP4, 4 silent WAV); 2 missing-media and 2 unknown-row refusals; 4 native POST fixtures rejected, not native downloads")
     return total_screens
 
 
