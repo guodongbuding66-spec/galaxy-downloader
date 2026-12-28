@@ -320,7 +320,7 @@ def run(args):
                   eof_before=now();normal_index=seek_near_end('repeat_off')
                   req('repeat_off_real_natural_ended',wait(lambda:event_since(normal_index,'ended',lambda e:e['ended'] and abs(e['time']-durations[1])<.15) is not None and now()['ended'] and now()['paused'],10))
                   req('repeat_off_terminal_position_persisted',wait(lambda:abs(persisted()['control']['lastPosition']-durations[1])<.15,6))
-                  req('repeat_off_queue_boundary_feedback',wait(lambda:'End of queue' in status()['text'],6))
+                  req('repeat_off_queue_boundary_feedback',wait(lambda:'已到队列末尾' in status()['text'],6))
                   terminal=persisted();ck('repeat_off_no_replacement_or_count_change',selection(other) and now()['ticketKey']==eof_before['ticketKey'] and count_tickets(mid)==2 and count_tickets(other)==2 and terminal['control']['playCount']==before_eof['control']['playCount'] and same_queue(terminal))
                   shot('04-normal-EOF')
                   req('repeat_all_enabled_in_ui_and_sqlite',repeat_mode('all'))

@@ -1,0 +1,127 @@
+name: Learning Note Item Seek Integrity
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/web-dashboard/learning-notes.js'
+      - 'local-engine/web-dashboard/learning-player.js'
+      - 'local-engine/web-dashboard/learning.js'
+      - 'local-engine/web-dashboard/learning.css'
+      - 'local-engine/web-dashboard/learning-notes.css'
+      - 'local-engine/web-dashboard/learning-player.css'
+      - 'local-engine/web-dashboard/app.js'
+      - 'local-engine/web-dashboard/index.html'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/headless_web_dashboard.py'
+      - 'local-engine/headless_learning_api.py'
+      - 'local-engine/headless_learning_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/course_workspace.py'
+      - 'local-engine/course_resume.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/requirements.txt'
+      - 'local-engine/test_headless_learning_notes_ui.py'
+      - 'scripts/test-owned-learning-note-item-seek.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
+      - '.github/workflows/learning-note-item-seek.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'local-engine/web-dashboard/learning-notes.js'
+      - 'local-engine/web-dashboard/learning-player.js'
+      - 'local-engine/web-dashboard/learning.js'
+      - 'local-engine/web-dashboard/learning.css'
+      - 'local-engine/web-dashboard/learning-notes.css'
+      - 'local-engine/web-dashboard/learning-player.css'
+      - 'local-engine/web-dashboard/app.js'
+      - 'local-engine/web-dashboard/index.html'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/headless_web_dashboard.py'
+      - 'local-engine/headless_learning_api.py'
+      - 'local-engine/headless_learning_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/course_workspace.py'
+      - 'local-engine/course_resume.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/requirements.txt'
+      - 'local-engine/test_headless_learning_notes_ui.py'
+      - 'scripts/test-owned-learning-note-item-seek.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
+      - '.github/workflows/learning-note-item-seek.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  actual-note-item-seek:
+    # Real silent videos, course/notes SQLite, trusted media events and a
+    # genuine completion receipt delayed after the original database commit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local silent fixture tools and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual note seek must never reopen the wrong completed lesson
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-learning-note-item-seek.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/learning-note-item-seek"
+      - name: Upload actual note and progress identity evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: learning-note-item-seek-${{ matrix.profile }}
+          path: ${{ runner.temp }}/learning-note-item-seek/
+          if-no-files-found: warn
+          retention-days: 7

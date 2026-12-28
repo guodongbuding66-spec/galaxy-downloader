@@ -265,9 +265,9 @@ def run(args):
                     let geom={};for(let sel of ['#musicSearch','#musicFavoritesOnly','.music-check','.music-filterbar','.music-player-panel','.music-player-body','#musicAudio','#musicVolume','.music-player-options','.music-library-panel','#musicView']){let e=document.querySelector(sel);if(e)geom[sel]={...R(e),scrollWidth:e.scrollWidth,clientWidth:e.clientWidth};}return {lang:document.documentElement.lang,viewport:{width:innerWidth,height:innerHeight},controls,geom};
                   }""")
                   v=report['visual'];geom=v['geom'];controls=v['controls']
-                  focus=[x for x in controls if (x['text'] or '').strip() in ['Queue','Remove','☆','★']]
+                  focus=[x for x in controls if (x['text'] or '').strip() in ['加入队列','移除','☆','★']]
                   report['visibleActionContrast']=focus
-                  ck('action_text_contrast_4_5',bool(focus) and all(x['contrast']>=4.5 for x in focus if (x['text'] or '').strip() in ['Queue','Remove']))
+                  ck('action_text_contrast_4_5',len(focus)==6 and sum((x['text'] or '').strip()=='加入队列' for x in focus)==2 and sum((x['text'] or '').strip()=='移除' for x in focus)==2 and all(x['contrast']>=4.5 for x in focus if (x['text'] or '').strip() in ['加入队列','移除']))
                   ck('favorite_icon_contrast_3',any((x['text'] or '').strip() in ['☆','★'] for x in focus) and all(x['contrast']>=3 for x in focus if (x['text'] or '').strip() in ['☆','★']))
                   s=geom['#musicSearch'];f=geom['#musicFavoritesOnly']
                   overlap=max(0,min(s['right'],f['right'])-max(s['left'],f['left']))*max(0,min(s['bottom'],f['bottom'])-max(s['top'],f['top']))

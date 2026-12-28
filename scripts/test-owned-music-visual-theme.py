@@ -279,9 +279,9 @@ def run(args):
                   }""")
                   report['visual']=visual_state()
                   v=report['visual'];geom=v['geom'];controls=v['controls']
-                  focus=[x for x in controls if (x['text'] or '').strip() in ['Queue','Remove','☆','★']]
+                  focus=[x for x in controls if (x['text'] or '').strip() in ['加入队列','移除','☆','★']]
                   report['visibleActionContrast']=focus
-                  ck('action_text_contrast_4_5',bool(focus) and all(x['contrast']>=4.5 for x in focus if (x['text'] or '').strip() in ['Queue','Remove']))
+                  ck('action_text_contrast_4_5',len(focus)==6 and sum((x['text'] or '').strip()=='加入队列' for x in focus)==2 and sum((x['text'] or '').strip()=='移除' for x in focus)==2 and all(x['contrast']>=4.5 for x in focus if (x['text'] or '').strip() in ['加入队列','移除']))
                   ck('favorite_icon_contrast_3',any((x['text'] or '').strip() in ['☆','★'] for x in focus) and all(x['contrast']>=3 for x in focus if (x['text'] or '').strip() in ['☆','★']))
                   s=geom['#musicSearch'];f=geom['#musicFavoritesOnly']
                   overlap=max(0,min(s['right'],f['right'])-max(s['left'],f['left']))*max(0,min(s['bottom'],f['bottom'])-max(s['top'],f['top']))

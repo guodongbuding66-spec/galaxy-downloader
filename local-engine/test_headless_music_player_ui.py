@@ -32,10 +32,10 @@ class MusicPlayerUiContractTests(unittest.TestCase):
     def test_music_view_is_a_real_product_entry(self) -> None:
         for contract in (
             "button.dataset.musicView = 'music'",
-            "Music Library",
-            "Now Playing",
-            "Favorites only",
-            "Sync Library",
+            "音乐库",
+            "正在播放",
+            "仅显示收藏",
+            "同步音乐库",
             "musicQueue",
             "musicLyrics",
             '<audio id="musicAudio"',
@@ -144,7 +144,7 @@ class MusicPlayerUiContractTests(unittest.TestCase):
     def test_accessibility_and_responsive_contract(self) -> None:
         js_contracts = (
             'aria-live="polite"',
-            'aria-label="Playback controls"',
+            'aria-label="播放控制"',
             'aria-pressed="${song.favorite ? \'true\' : \'false\'}"',
         )
         css_contracts = (
@@ -160,6 +160,23 @@ class MusicPlayerUiContractTests(unittest.TestCase):
             self.assertIn(value, self.js)
         for value in css_contracts:
             self.assertIn(value, self.css)
+
+    def test_zh_presentation_preserves_player_values_and_raw_user_content(self) -> None:
+        for contract in (
+            '<option value="off">不循环</option>',
+            '<option value="all">列表循环</option>',
+            '<option value="one">单曲循环</option>',
+            "esc(song.title || '未知曲目')",
+            "esc(song.artist || '未知歌手')",
+            "esc(song.album)",
+            "String(row.text || '').trim()",
+            "String(lyrics.text || '').trim()",
+            'data-music-play="${esc(id)}"',
+            'data-music-queue-remove="${esc(queueId)}"',
+            "return error instanceof MusicUiError ? error.message : fallback",
+        ):
+            self.assertIn(contract, self.js)
+        self.assertNotIn("payload.error", self.js)
 
     def test_assets_do_not_widen_dashboard_csp(self) -> None:
         self.assertIn("default-src 'self'", self.server)

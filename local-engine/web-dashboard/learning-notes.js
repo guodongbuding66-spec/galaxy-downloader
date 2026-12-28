@@ -7,6 +7,7 @@
     courseId: '',
     itemId: '',
     resumeSeconds: 0,
+    notesItemId: '',
     notes: [],
     loading: false,
     observer: null,
@@ -150,7 +151,7 @@
       if (!(target instanceof Element)) return
       const seek = target.closest('[data-learning-note-seek]')
       if (seek) {
-        seekToNote(seek.dataset.learningNoteSeek)
+        seekToNote(seek.dataset.learningNoteSeek, seek.dataset.learningNoteItemId)
         return
       }
       const remove = target.closest('[data-learning-note-delete]')
@@ -201,12 +202,17 @@
     const list = $('learningNotesList')
     const count = $('learningNotesCount')
     if (!list || !count) return
-    count.textContent = `${state.notes.length} 条笔记`
+    const loadedForItem = publicId(state.notesItemId) === state.itemId
+    count.textContent = `${loadedForItem ? state.notes.length : 0} 条笔记`
     list.textContent = ''
 
     if (!state.itemId) {
       const empty = makeElement('div', 'learning-notes-empty', '请选择可播放的课时以查看时间点笔记。')
       list.appendChild(empty)
+      return
+    }
+    if (!loadedForItem) {
+      list.appendChild(makeElement('div', 'learning-notes-empty', '正在加载当前课时的笔记。'))
       return
     }
     if (!state.notes.length) {
@@ -223,6 +229,7 @@
       const seek = makeElement('button', 'learning-note-time', formatTime(note?.timestampSeconds))
       seek.type = 'button'
       seek.dataset.learningNoteSeek = String(safeSeconds(note?.timestampSeconds))
+      seek.dataset.learningNoteItemId = state.notesItemId
       seek.setAttribute('aria-label', `跳转至 ${formatTime(note?.timestampSeconds)}`)
       const body = makeElement('p', 'learning-note-body')
       body.textContent = String(note?.body || '')
@@ -258,6 +265,7 @@
       state.courseId = ''
       state.itemId = ''
       state.resumeSeconds = 0
+      state.notesItemId = ''
       state.notes = []
       setStatus('请选择课程以查看笔记。')
       renderNotes()
@@ -273,7 +281,13 @@
       state.courseId = courseId
       state.itemId = itemId
       state.resumeSeconds = itemId ? safeSeconds(resumePayload.resume?.progressSeconds) : 0
+      if (state.notesItemId !== itemId) {
+        state.notesItemId = ''
+        state.notes = []
+        renderNotes()
+      }
       if (!itemId) {
+        state.notesItemId = ''
         state.notes = []
         setStatus('暂无可用于时间点笔记的本地课时。')
         renderNotes()
@@ -281,7 +295,8 @@
         return
       }
       const notes = await loadNotesForItem(itemId)
-      if (serial !== state.requestSerial || itemId !== state.itemId) return
+      if (serial !== state.requestSerial || itemId !== state.itemId || courseId !== selectedCourseId()) return
+      state.notesItemId = itemId
       state.notes = notes
       setStatus(notes.length ? '时间点笔记已更新。' : '暂无笔记，可在当前播放时间添加。', notes.length ? 'success' : '')
       renderNotes()
@@ -291,6 +306,7 @@
       state.courseId = courseId
       state.itemId = ''
       state.resumeSeconds = 0
+      state.notesItemId = ''
       state.notes = []
       setStatus(displayError(error, '无法加载时间点笔记，请重试。'), 'error')
       renderNotes()
@@ -331,7 +347,10 @@
       const note = payload?.note && typeof payload.note === 'object' ? payload.note : null
       if (!note || !publicId(note.id)) throw new LearningUiError('保存笔记的响应无效，请刷新后重试。')
       if (textarea) textarea.value = ''
-      state.notes = await loadNotesForItem(itemId)
+      const notes = await loadNotesForItem(itemId)
+      if (itemId !== state.itemId || state.courseId !== selectedCourseId()) return
+      state.notesItemId = itemId
+      state.notes = notes
       setStatus(`已保存 ${formatTime(note.timestampSeconds)} 的笔记。`, 'success')
       renderNotes()
     } catch (error) {
@@ -353,7 +372,10 @@
       const payload = await api(`/v1/learning/notes/${encodeURIComponent(noteId)}/delete`, { method: 'POST' })
       if (publicId(payload?.noteId) !== noteId || payload?.deleted !== true) throw new LearningUiError('删除笔记的响应无效，请刷新后重试。')
       if (itemId !== state.itemId) return
-      state.notes = await loadNotesForItem(itemId)
+      const notes = await loadNotesForItem(itemId)
+      if (itemId !== state.itemId || state.courseId !== selectedCourseId()) return
+      state.notesItemId = itemId
+      state.notes = notes
       setStatus('时间点笔记已删除。', 'success')
       renderNotes()
     } catch (error) {
@@ -364,11 +386,26 @@
     }
   }
 
-  function seekToNote(rawSeconds) {
+  function seekToNote(rawSeconds, rawItemId) {
+    const itemId = publicId(rawItemId)
+    if (!itemId || itemId !== state.notesItemId || itemId !== state.itemId || state.courseId !== selectedCourseId()) {
+      setStatus('笔记所属课时已变化，请刷新后重试。', 'error')
+      return
+    }
     const seconds = safeSeconds(rawSeconds)
     const media = document.querySelector('.learning-player-media')
     if (!(media instanceof HTMLMediaElement)) {
       setStatus('请先开始本地播放，再跳转到指定时间点。', 'error')
+      return
+    }
+    // A completion receipt can be pending while the current course already
+    // exposes the next lesson and its notes. Never seek the prior element.
+    if (publicId(media.dataset.learningItemId) !== itemId) {
+      setStatus('当前播放器不是此笔记所属的课时，请先打开对应课时。', 'error')
+      return
+    }
+    if (media.ended || media.error || media.readyState < 1) {
+      setStatus('当前课时的播放已结束或尚未就绪，请打开课时后再跳转。', 'error')
       return
     }
     const ceiling = Number.isFinite(media.duration) && media.duration > 0 ? Math.max(0, media.duration - 0.25) : seconds

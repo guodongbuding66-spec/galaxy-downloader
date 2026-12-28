@@ -20,6 +20,7 @@ on:
       - 'scripts/test-owned-music-healthy-transport-track.py'
       - 'scripts/test-owned-music-visual.py'
       - 'scripts/test-owned-music-visual-theme.py'
+      - 'scripts/test-owned-music-zh-localization.py'
       - 'scripts/test-local-headless-active-playback-failure.py'
       - 'scripts/test-local-media-playback-read-identity.py'
       - 'scripts/native_test_runtime.py'
@@ -54,6 +55,7 @@ on:
       - 'scripts/test-owned-music-healthy-transport-track.py'
       - 'scripts/test-owned-music-visual.py'
       - 'scripts/test-owned-music-visual-theme.py'
+      - 'scripts/test-owned-music-zh-localization.py'
       - 'scripts/test-local-headless-active-playback-failure.py'
       - 'scripts/test-local-media-playback-read-identity.py'
       - 'scripts/native_test_runtime.py'
@@ -255,5 +257,44 @@ jobs:
         with:
           name: actual-music-visual-theme-${{ matrix.name }}
           path: ${{ runner.temp }}/music-visual-theme/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-music-zh-localization:
+    # Existing local dashboard declares zh-CN. Real owned silent PCM and
+    # original text fixture, actual UI controls/ARIA, queue and player API.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: desktop, width: 1440, height: 900 }
+          - { name: narrow, width: 390, height: 844 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and Chinese UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Chinese Music built-in text, original content and machine actions
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-zh-localization.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/music-zh-localization"
+      - name: Upload actual Chinese Music screenshots and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: music-zh-localization-${{ matrix.name }}
+          path: ${{ runner.temp }}/music-zh-localization/
           if-no-files-found: warn
           retention-days: 7
