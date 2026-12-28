@@ -22,7 +22,8 @@ def run(a):
     q1={'kind':'queued','key':'q:a','state':'queued','jobId':'a','label':'Synthetic waiting A','sourceHost':'local-test','sourceUrl':'https://example.invalid/test-a','videoQuality':'720p','when':'#1','detail':'Synthetic waiting.'}
     q2=dict(q1,key='q:b',jobId='b',label='Synthetic waiting B',when='#2')
     paused={'kind':'provider','key':'p:fixture','state':'paused','providerName':'aria2','providerTaskId':'fixture','providerActions':('resume','cancel'),'label':'Synthetic paused item','sourceHost':'local-test','videoQuality':'—','when':'20%','detail':'Synthetic display only.','advice':'Synthetic explanatory text; no actual task action.','recoveryLabel':'示例恢复判断'}
-    failed={'kind':'history','key':'h:failed','state':'failed','label':'Synthetic failed item','sourceHost':'local-test','videoQuality':'720p','when':'12:01 UTC','detail':'Synthetic failure text only.','advice':'Synthetic explanatory text.','item':{'id':'failed','state':'failed','retryable':True,'smartRetryable':True}}
+    # New safe-source presentation fixture; real legacy consent has its own gate.
+    failed={'kind':'history','key':'h:failed','state':'failed','label':'Synthetic failed item','sourceHost':'local-test','videoQuality':'720p','when':'12:01 UTC','detail':'Synthetic failure text only.','advice':'Synthetic explanatory text.','item':{'id':'failed','state':'failed','retryable':True,'smartRetryable':True,'retrySourceStatus':'safe-source'}}
     finished={'kind':'history','key':'h:done','state':'completed','label':'Synthetic completed item','sourceHost':'local-test','videoQuality':'1080p','when':'12:00 UTC','item':{'id':'done','state':'completed'}}
     rows=[active,q1,q2,paused,failed,finished]
     task_center._task_rows=lambda *_:[dict(row) for row in rows];task_center.extras._sync_history_button=lambda *_args,**_kwargs:None

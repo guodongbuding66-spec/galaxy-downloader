@@ -126,7 +126,8 @@ def main():
         owned_source = "http://127.0.0.1/owned-task-center"
         long_detail = "真实自有测试说明 " * 18 + "最后一行完整保留"
         long_advice = "恢复须由用户明确操作 " * 8 + "末尾核验"
-        history_item = {"id": "owned-history", "filePath": str(owned_file), "retryable": True, "smartRetryable": True}
+        # New safe-source presentation fixture; not a legacy stored record.
+        history_item = {"id": "owned-history", "filePath": str(owned_file), "retryable": True, "smartRetryable": True, "retrySourceStatus": "safe-source"}
         def row(key, kind, state, label, **values):
             return {"key": key, "kind": kind, "state": state, "label": label,
                     "sourceHost": "127.0.0.1", "sourceUrl": owned_source,

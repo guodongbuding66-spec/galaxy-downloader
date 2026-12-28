@@ -57,11 +57,12 @@ def main():
         app.update()
         title = "2026-" + "Project Northwind QA segment " * 8 + "-FINAL-REPORT-VERIFIED-TAIL"
         long_detail = "\n".join(f"第{i:02d}行 · Product handover checklist and quality note" for i in range(1, 25))
+        # New safe-source presentation fixtures; not unmarked legacy history.
         records = [
             {"id": "one", "fileName": title, "state": "completed", "finishedAt": "2026-12-27T07:20:00.123456789Z",
              "detail": long_detail, "failureAdvice": "下端完整说明: END-OF-DETAIL"},
             {"id": "two", "fileName": "传输中断 / 合成项目二", "state": "failed", "finishedAt": "2026-12-26T15:20:00+08:00",
-             "detail": long_detail, "retryable": True},
+             "detail": long_detail, "retryable": True, "retrySourceStatus": "safe-source"},
             {"id": "three", "fileName": "待核验项目三 / 日常任务清单", "state": "completed", "finishedAt": "2026-12-26T17:20:00Z",
              "detail": "合成示例，不执行任何任务。"},
         ]
