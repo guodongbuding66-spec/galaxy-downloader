@@ -82,6 +82,16 @@ jobs:
         run: |
           mkdir -p "${{ runner.temp }}/output-qa/late-cancel"
           python -B scripts/test-local-native-media-output-late-cancel.py --out "${{ runner.temp }}/output-qa/late-cancel/report.json"
+      - name: Native same-window output reuse and final identity accounting
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          mkdir -p "${{ runner.temp }}/output-qa/reuse-count"
+          python -B scripts/test-local-native-media-output-reuse-count.py --out "${{ runner.temp }}/output-qa/reuse-count/report.json"
       - name: Native embedded and CLI journeys (owned media only)
         env:
           PYTHONDONTWRITEBYTECODE: '1'

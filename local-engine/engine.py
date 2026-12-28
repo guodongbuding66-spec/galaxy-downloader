@@ -375,6 +375,7 @@ def _retain_cancelled_publications(window, session: MediaOutputSession) -> None:
     # permission. A later click must verify the actual directory again.
     window._media_cancelled_navigation = session.cancelled_folder_navigation()
     verified: dict[Path, set[int]] = {}
+    reused_paths: set[Path] = set()
     folders: dict[Path, PublishedFolderReceipt] = {}
     for receipt in session.published_primary_receipts():
         try:
@@ -386,6 +387,8 @@ def _retain_cancelled_publications(window, session: MediaOutputSession) -> None:
         except (OSError, RuntimeError, ValueError):
             continue
         folders[path] = folder
+        if receipt.get("reused") is True:
+            reused_paths.add(path)
         indexes = verified.setdefault(path, set())
         index = EngineWindow._positive_index(receipt.get("playlist_index"))
         if index is not None:
@@ -393,7 +396,7 @@ def _retain_cancelled_publications(window, session: MediaOutputSession) -> None:
     count = len(verified)
     window.last_path = next(reversed(verified), None)
     if not count:
-        window._update_bridge(verifiedOutputCount=0, verifiedItemCount=0)
+        window._update_bridge(verifiedOutputCount=0, verifiedItemCount=0, reusedOutputCount=0)
         return
     window._media_cancelled_navigation = session.cancelled_folder_navigation(folders[window.last_path])
     indexes = {next(iter(values)) for values in verified.values() if len(values) == 1}
@@ -410,7 +413,7 @@ def _retain_cancelled_publications(window, session: MediaOutputSession) -> None:
     message = f"任务已取消；已核对并保留 {count} 个最终文件在下载目录。未确认整个任务完成。"
     window._update_bridge(outputOutcome="cancelled", verifiedOutputCount=count,
                           verifiedItemCount=verified_items, expectedItemCount=expected,
-                          progress=progress, detail=message)
+                          reusedOutputCount=len(reused_paths), progress=progress, detail=message)
     window.ui(window.percent_var.set, progress)
     window.ui(window.detail_var.set, message)
 
@@ -442,6 +445,7 @@ class EngineWindow(tk.Tk):
             "progressDeterminate": True,
             "outputOutcome": "",
             "verifiedOutputCount": 0,
+            "reusedOutputCount": 0,
             "speed": "—",
             "eta": "—",
             "downloaded": "—",
@@ -853,7 +857,7 @@ class EngineWindow(tk.Tk):
         self.speed_var.set("—")
         self.eta_var.set("—")
         self.size_var.set("—")
-        self._update_bridge(progress=0.0, progressScope="job", progressDeterminate=False, outputOutcome="", verifiedOutputCount=0, verifiedItemCount=0, expectedItemCount=None, speed="—", eta="—", downloaded="—")
+        self._update_bridge(progress=0.0, progressScope="job", progressDeterminate=False, outputOutcome="", verifiedOutputCount=0, verifiedItemCount=0, expectedItemCount=None, reusedOutputCount=0, speed="—", eta="—", downloaded="—")
 
     def start_job(self) -> None:
         if not self.job or media_worker_running(self):
@@ -1040,6 +1044,7 @@ class EngineWindow(tk.Tk):
         if session is None:
             raise MediaOutputError("没有本任务独立暂存目录，不能确认成品。")
         verified: dict[Path, set[int]] = {}
+        reused_paths: set[Path] = set()
         declared_counts: set[int] = set()
         # The extractor can only return paths in its private stage. The
         # publisher validates identity and uses atomic no-replace operations.
@@ -1060,7 +1065,10 @@ class EngineWindow(tk.Tk):
             raise DownloadCancelled("Cancelled by user")
         for receipt in published_receipts:
             try:
-                path = receipt["filepath"].resolve(strict=True)
+                # Keep the publisher's exact confirmed path. Resolving an
+                # alias could make a replaced item point at a different,
+                # valid publication and corrupt both identity and counts.
+                path = Path(receipt["filepath"])
                 path.relative_to(download_root)
                 session.verify_published(path)
                 if not path.is_file() or path.stat().st_size <= 0:
@@ -1068,6 +1076,8 @@ class EngineWindow(tk.Tk):
             except (OSError, RuntimeError, ValueError) as exc:
                 session.conflicts.append("最终成品未通过再次身份核验：" + str(exc)[:160])
                 continue
+            if receipt.get("reused") is True:
+                reused_paths.add(path)
             indexes = verified.setdefault(path, set())
             index = receipt["playlist_index"]
             if index is not None:
@@ -1133,13 +1143,13 @@ class EngineWindow(tk.Tk):
             message = (f"已确认 {count} 个成品；" if count else "未确认任何最终文件；")
             message += "输出冲突，未覆盖原文件。新成品/暂存已保留，可通过打开目录查看。"
             message += " " + session.conflicts[0]
-        if session.reused_count:
-            message += f" 已核对并复用 {session.reused_count} 个本机以前的成品；未确认远端是否更新。"
+        if reused_paths:
+            message += f" 已核对并复用 {len(reused_paths)} 个本机以前的成品；未确认远端是否更新。"
         if session.warnings:
             message += " " + session.warnings[0]
         changes: dict[str, Any] = {"outputOutcome": outcome, "verifiedOutputCount": count,
                                   "verifiedItemCount": verified_items, "expectedItemCount": expected,
-                                  "reusedOutputCount": session.reused_count}
+                                  "reusedOutputCount": len(reused_paths)}
         if outcome != "complete":
             # The last track's 99% is not a collection completion estimate.
             # Show only an explicitly verified fraction, or unknown/zero.

@@ -26,7 +26,7 @@ from media_format_catalog import (
     validate_format_id,
 )
 from url_policy import validated_public_http_url
-from native_media_output import MediaOutputError, MediaOutputSession, _dir_identity
+from native_media_output import MediaOutputError, MediaOutputSession, PublishedFolderReceipt, _dir_identity
 from yt_dlp import YoutubeDL
 
 DEFAULT_HOST = "127.0.0.1"
@@ -574,7 +574,10 @@ class HeadlessRuntime:
                 self.events.publish({"event": "job.updated", "job": snapshot})
                 return
 
-    def _commit_terminal(self, task: _QueuedDownload, state: str, detail: str, file_name: str = "") -> None:
+    def _commit_terminal(self, task: _QueuedDownload, state: str, detail: str, file_name: str = "", *,
+                         publications: tuple[tuple[PublishedFolderReceipt, int | None], ...] = (),
+                         cancelled_mode: str = "", selected: tuple[int, ...] = (),
+                         cancelled_expected: int | None = None) -> None:
         """Check control and ownership under the lock that commits the terminal state."""
         while True:
             with self._lock:
@@ -585,8 +588,37 @@ class HeadlessRuntime:
                 if cancelled:
                     job.file_name = ""
                     job.output_outcome = "cancelled"
-                    cancelled_detail = ("cancelled before completion; received files preserved"
-                                        if state == "completed" else "cancelled")
+                    # Only this attempt's actual primary publication events
+                    # have immutable final-path identity evidence. A cancel
+                    # may race with finish or a pending terminal pause, so
+                    # recheck these final identities now, without the stage.
+                    surviving: dict[Path, set[int]] = {}
+                    for publication, index in publications:
+                        if publication.current_folder() is None:
+                            continue
+                        indexes = surviving.setdefault(publication.path, set())
+                        if index is not None:
+                            indexes.add(index)
+                    valid_indexes = {next(iter(indexes)) for indexes in surviving.values() if len(indexes) == 1}
+                    job.verified_output_count = len(surviving)
+                    if cancelled_mode == "selected":
+                        job.verified_item_count = len(valid_indexes.intersection(selected))
+                    elif cancelled_mode == "single":
+                        job.verified_item_count = min(1, len(surviving))
+                    else:
+                        job.verified_item_count = len(valid_indexes)
+                    job.expected_item_count = cancelled_expected
+                    # Terminal task progress describes verified completion
+                    # when the requested denominator is known, not bytes
+                    # downloaded into staging. Cancellation never earns 100%.
+                    if cancelled_expected is not None and cancelled_expected > 0:
+                        job.progress = min(99.0, 100.0 * job.verified_item_count / cancelled_expected)
+                    else:
+                        job.progress = min(99.0, max(0.0, job.progress))
+                    cancelled_detail = "cancelled"
+                    if surviving:
+                        cancelled_detail += (f"; verified final files preserved in download folder: {len(surviving)}"
+                                             "; whole task not confirmed complete")
                     if job.recovery_directory_name:
                         cancelled_detail += "; temporary files retained beside download folder"
                     snapshot = self._touch_locked(job, state="cancelled", detail=cancelled_detail)
@@ -630,6 +662,10 @@ class HeadlessRuntime:
         progress_override: float | None = None
         recovery = ""
         admitted = False
+        mode = ""
+        selection: tuple[int, ...] = ()
+        info = None
+        receipts: list[dict[str, Any]] = []
 
         def progress_hook(event: dict[str, Any]) -> None:
             status = str(event.get("status") or "")
@@ -803,6 +839,40 @@ class HeadlessRuntime:
                 detail = detail.replace(private_path, "[download location]")
             detail = re.sub(r"https?://[^\s]+", lambda match: _safe_host(match.group()) or "[source]", detail, flags=re.I)
         finally:
+            # The shared publisher may raise on cancellation between two
+            # atomic publications, before its return list can reach the
+            # normal verifier. Capture only explicit, successful current-
+            # attempt publications; never scan or infer from final names.
+            # Keep immutable final evidence even if finish removes staging
+            # or a pending completion is cancelled later.
+            publications: list[tuple[PublishedFolderReceipt, int | None]] = []
+            if session is not None:
+                for receipt in session.published_primary_receipts():
+                    try:
+                        path = Path(receipt["filepath"])
+                        path.relative_to(session.root)
+                        publication = session.verified_folder_receipt(path)
+                    except (OSError, RuntimeError, ValueError):
+                        continue
+                    publications.append((publication, _positive_output_index(receipt.get("playlist_index"))))
+            cancelled_mode = mode
+            cancelled_expected = expected
+            if mode == "selected":
+                cancelled_expected = len(selection)
+            elif mode == "single":
+                cancelled_expected = 1
+            elif isinstance(info, dict):
+                if info.get("_type") in {"playlist", "multi_video"} or "entries" in info:
+                    counts = {_positive_output_index(item.get("playlist_count")) for item in receipts}
+                    counts.discard(None)
+                    top_count = _positive_output_index(info.get("playlist_count"))
+                    if top_count is not None:
+                        counts.add(top_count)
+                    if not counts and isinstance(info.get("entries"), list):
+                        counts.add(len(info["entries"]))
+                    cancelled_expected = next(iter(counts)) if len(counts) == 1 else None
+                else:
+                    cancelled_mode, cancelled_expected = "single", 1
             if session is not None:
                 try:
                     retained = session.finish()
@@ -825,7 +895,9 @@ class HeadlessRuntime:
                 if recovery:
                     detail += "; temporary files retained beside download folder"
                 final_name = verified[-1]["filepath"].name[:240] if verified else ""
-                self._commit_terminal(task, state, detail, final_name)
+                self._commit_terminal(task, state, detail, final_name, publications=tuple(publications),
+                                      cancelled_mode=cancelled_mode, selected=selection,
+                                      cancelled_expected=cancelled_expected)
 
     def _run(self) -> None:
         while not self._stopping.is_set():
