@@ -12,6 +12,9 @@ on:
       - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_workbench_r22_credential_browser.py'
       - 'scripts/test-local-headless-credential-panel-refresh.py'
+      - 'scripts/test-local-headless-skin-preview-csp.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/requirements.txt'
       - 'local-engine/test_workbench_r29_subscriptions_browser.py'
       - 'local-engine/test_workbench_r32_subscription_visual.py'
       - 'local-engine/test_workbench_r32_ai_visual.py'
@@ -39,6 +42,9 @@ on:
       - 'local-engine/test_workbench_r22_refresh_browser.py'
       - 'local-engine/test_workbench_r22_credential_browser.py'
       - 'scripts/test-local-headless-credential-panel-refresh.py'
+      - 'scripts/test-local-headless-skin-preview-csp.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/requirements.txt'
       - 'local-engine/test_workbench_r29_subscriptions_browser.py'
       - 'local-engine/test_workbench_r32_subscription_visual.py'
       - 'local-engine/test_workbench_r32_ai_visual.py'
@@ -85,6 +91,8 @@ jobs:
         run: node --check local-engine/web-dashboard/workbench-v18.js
       - name: Validate Dashboard JavaScript syntax - app.js
         run: node --check local-engine/web-dashboard/app.js
+      - name: Validate Dashboard JavaScript syntax - galaxy-v16.js
+        run: node --check local-engine/web-dashboard/galaxy-v16.js
       - name: Validate Dashboard JavaScript syntax - ai-subscriptions.js
         run: node --check local-engine/web-dashboard/ai-subscriptions.js
       - name: Validate Dashboard JavaScript syntax - plugins.js
@@ -173,3 +181,42 @@ jobs:
           name: local-engine-v18-browser-screenshots
           path: artifacts/workbench-v18/
           if-no-files-found: warn
+
+
+  skin-preview-csp:
+    # Execute the actual Headless server, not a mocked static dashboard.
+    # Use the same pinned Playwright/Ubuntu profile as the existing browser gate.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install existing Headless runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install CJK fonts for real skin preview screenshots
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+      - name: Actual CSP-safe theme swatches and built-in wallpaper interaction
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export no_proxy="$NO_PROXY"
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for profile in 'desktop 1440 900' 'narrow 390 844'; do
+            read -r name width height <<< "$profile"
+            python -B scripts/test-local-headless-skin-preview-csp.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "$width" --height "$height" --out "${{ runner.temp }}/skin-preview-csp/$name"
+          done
+      - name: Upload actual isolated skin-preview evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: local-engine-skin-preview-csp
+          path: ${{ runner.temp }}/skin-preview-csp/
+          if-no-files-found: warn
+          retention-days: 7

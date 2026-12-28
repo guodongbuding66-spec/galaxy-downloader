@@ -25,6 +25,7 @@ on:
       - 'scripts/test-local-aria2-transfer.py'
       - 'scripts/test-local-aria2-history.py'
       - 'scripts/test-local-aria2-output.py'
+      - 'scripts/test-local-native-media-output-reparse-siblings.py'
       - 'scripts/test-native-aria2-output-safety.py'
       - 'scripts/test-native-aria2-resume-integrity.py'
       - 'scripts/test-native-bridge-recovery-projection.py'
@@ -75,6 +76,7 @@ on:
       - 'scripts/test-local-aria2-transfer.py'
       - 'scripts/test-local-aria2-history.py'
       - 'scripts/test-local-aria2-output.py'
+      - 'scripts/test-local-native-media-output-reparse-siblings.py'
       - 'scripts/test-native-aria2-output-safety.py'
       - 'scripts/test-native-aria2-resume-integrity.py'
       - 'scripts/test-native-bridge-recovery-projection.py'
@@ -164,6 +166,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y aria2 xvfb xauth python3-tk openssl
+      - name: aria2 reparse attribute refusal on owned filesystem fixtures
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          mkdir -p "${{ runner.temp }}/galaxy-native-screens/reparse-aria2"
+          python -B scripts/test-local-native-media-output-reparse-siblings.py --scope aria2 --source "$GITHUB_WORKSPACE" --expect-commit "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" --expect-tree "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^{tree})" --out "${{ runner.temp }}/galaxy-native-screens/reparse-aria2/report.json"
       - name: Real Tk task controls and aria2 integrity
         if: runner.os == 'Linux'
         env:

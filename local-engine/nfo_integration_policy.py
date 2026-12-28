@@ -28,14 +28,14 @@ class NfoPromotionResult:
 
 def _directory_identity(path: Path) -> tuple[int, int]:
     info = path.lstat()
-    reparse = bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "ST_FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    reparse = bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
     if not stat.S_ISDIR(info.st_mode) or reparse or not info.st_ino:
         raise NfoSidecarError("NFO directory is not an identifiable ordinary directory")
     return info.st_dev, info.st_ino
 
 
 def _ordinary_stamp(info: os.stat_result) -> tuple[int, ...]:
-    reparse = bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "ST_FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    reparse = bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
     if not stat.S_ISREG(info.st_mode) or reparse or not info.st_ino or info.st_nlink != 1:
         raise NfoSidecarError("NFO temporary entry is not an independent ordinary file")
     return _stamp(info)

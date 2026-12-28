@@ -72,6 +72,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg xvfb xauth python3-tk fonts-noto-cjk
+      - name: Native and NFO reparse attribute refusal on owned filesystem fixtures
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          mkdir -p "${{ runner.temp }}/output-qa/reparse-native" "${{ runner.temp }}/output-qa/reparse-nfo"
+          python -B scripts/test-local-native-media-output-reparse.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" --expect-tree "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^{tree})" --out "${{ runner.temp }}/output-qa/reparse-native/report.json"
+          python -B scripts/test-local-native-media-output-reparse-siblings.py --scope nfo --source "$GITHUB_WORKSPACE" --expect-commit "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" --expect-tree "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD^{tree})" --out "${{ runner.temp }}/output-qa/reparse-nfo/report.json"
       - name: Native worker cancellation after actual final publication
         env:
           PYTHONDONTWRITEBYTECODE: '1'

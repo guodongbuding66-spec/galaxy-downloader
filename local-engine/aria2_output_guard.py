@@ -43,7 +43,7 @@ def safe_output_basename(name: str) -> str:
 
 
 def _reparse(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "ST_FILE_ATTRIBUTE_REPARSE_POINT", 0))
+    return bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
 def directory_identity(path: Path) -> tuple[int, int] | None:

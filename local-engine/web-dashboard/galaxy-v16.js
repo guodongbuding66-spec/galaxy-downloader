@@ -584,6 +584,12 @@
     { id: 'linen', name: '亚麻暗纹', value: 'linear-gradient(135deg, rgba(255,255,255,.025) 25%, transparent 25%) 0 0/18px 18px, linear-gradient(315deg, rgba(255,255,255,.018) 25%, transparent 25%) 0 0/18px 18px, #0e0f10' }
   ];
 
+  // Keep the existing linen shorthand as its durable preset/share value.
+  // The actual wallpaper uses background-image; positions, tile sizes and
+  // the base color in that old shorthand are not valid image layers.
+  const LINEN_BACKGROUND_VALUE = BACKGROUNDS.find(bg=>bg.id==='linen').value;
+  const LINEN_WALLPAPER_IMAGE = 'linear-gradient(135deg, rgba(255,255,255,.025) 25%, transparent 25%), linear-gradient(315deg, rgba(255,255,255,.018) 25%, transparent 25%), linear-gradient(#0e0f10, #0e0f10)';
+  const DEFAULT_VISIBLE_BACKGROUND_OPACITY = 0.18;
   const DEFAULT_STATE = clone(PRESETS[0]);
   DEFAULT_STATE.customName = '我的皮肤';
 
@@ -640,7 +646,7 @@
     out.background = {
       type: ['none','gradient','image','url'].includes(bg.type) ? bg.type : 'none',
       value: String(bg.value || '').slice(0, 5500000),
-      opacity: clamp(bg.opacity ?? 0.18, 0, 0.85),
+      opacity: clamp(bg.opacity ?? DEFAULT_VISIBLE_BACKGROUND_OPACITY, 0, 0.85),
       blur: clamp(bg.blur ?? 0, 0, 28),
       zoom: clamp(bg.zoom ?? 100, 80, 180),
       position: ['center','top','bottom','left','right'].includes(bg.position) ? bg.position : 'center'
@@ -722,16 +728,26 @@
     setVar('--gle-font-family', fontFamilyValue(state.fontFamily));
     setVar('--gle-wallpaper-opacity', String(state.background.opacity));
     setVar('--gle-wallpaper-blur', `${state.background.blur}px`);
-    setVar('--gle-wallpaper-size', `${state.background.zoom}%`);
     setVar('--gle-wallpaper-position', state.background.position);
 
-    let bgImage = 'none';
-    if (state.background.type === 'gradient' && state.background.value) bgImage = state.background.value;
-    else if ((state.background.type === 'image' || state.background.type === 'url') && state.background.value) {
+    let bgImage = 'none', bgSize = `${state.background.zoom}%`, bgRepeat = 'no-repeat';
+    if (state.background.type === 'gradient' && state.background.value) {
+      if (state.background.value === LINEN_BACKGROUND_VALUE) {
+        bgImage = LINEN_WALLPAPER_IMAGE;
+        const tile = `${Number((18 * state.background.zoom / 100).toFixed(3))}px`;
+        // Two original 18px texture layers, scaled by the existing zoom,
+        // repeat over a full-size opaque base image. The CSS appends auto
+        // to the last size; ordinary wallpapers retain their old sizing.
+        bgSize = `${tile} ${tile}, ${tile} ${tile}, 100%`;
+        bgRepeat = 'repeat, repeat, no-repeat';
+      } else bgImage = state.background.value;
+    } else if ((state.background.type === 'image' || state.background.type === 'url') && state.background.value) {
       const value = state.background.value.replace(/[\n\r]/g, '');
       bgImage = `url("${value.replace(/"/g, '%22')}")`;
     }
     setVar('--gle-wallpaper-image', bgImage);
+    setVar('--gle-wallpaper-size', bgSize);
+    setVar('--gle-wallpaper-repeat', bgRepeat);
 
     if (persist) scheduleSave();
     syncUi();
@@ -876,20 +892,30 @@
   function buildPresetCards(filter = 'all') {
     const grid = document.getElementById('skinLibraryGrid'); if (!grid) return;
     const items = PRESETS.filter(p=>filter==='all'||p.category===filter);
-    grid.innerHTML = items.map(p=>{
-      const colors = [p.canvas,p.surface,p.accent,p.text];
-      return `<button class="skin-preset-card" type="button" data-skin-preset="${p.id}">
-        <span class="skin-preset-preview" style="--p-bg:${p.canvas};--p-surface:${p.surface};--p-accent:${p.accent};--p-text:${p.text}"><i></i><b></b><em></em></span>
-        <span class="skin-preset-copy"><strong>${escapeHtml(p.subtitle)}</strong><small>${escapeHtml(p.name)}</small></span>
-        <span class="skin-palette-dots">${colors.map(c=>`<i style="background:${c}"></i>`).join('')}</span>
-      </button>`;
-    }).join('');
+    grid.innerHTML = items.map(p=>`<button class="skin-preset-card" type="button" data-skin-preset="${p.id}">
+      <span class="skin-preset-preview"><i></i><b></b><em></em></span>
+      <span class="skin-preset-copy"><strong>${escapeHtml(p.subtitle)}</strong><small>${escapeHtml(p.name)}</small></span>
+      <span class="skin-palette-dots"><i></i><i></i><i></i><i></i></span>
+    </button>`).join('');
+    // The strict dashboard CSP rejects HTML style attributes. Apply only
+    // these bundled palette values with CSSOM, including after filter rebuilds.
+    for (const card of grid.querySelectorAll('[data-skin-preset]')) {
+      const preset = items.find(p=>p.id===card.dataset.skinPreset); if (!preset) continue;
+      const colors = [preset.canvas,preset.surface,preset.accent,preset.text];
+      const preview = card.querySelector('.skin-preset-preview');
+      ['--p-bg','--p-surface','--p-accent','--p-text'].forEach((key,index)=>preview.style.setProperty(key,colors[index]));
+      card.querySelectorAll('.skin-palette-dots i').forEach((dot,index)=>{dot.style.backgroundColor=colors[index];});
+    }
     syncUi();
   }
 
   function buildBackgroundCards() {
     const grid = document.getElementById('skinBackgroundGrid'); if (!grid) return;
-    grid.innerHTML = BACKGROUNDS.map(bg=>`<button class="skin-bg-card" type="button" data-skin-background="${bg.id}" title="${bg.name}"><span style="background:${bg.value || '#111315'}"></span><strong>${bg.name}</strong></button>`).join('');
+    grid.innerHTML = BACKGROUNDS.map(bg=>`<button class="skin-bg-card" type="button" data-skin-background="${bg.id}" title="${bg.name}"><span></span><strong>${bg.name}</strong></button>`).join('');
+    for (const card of grid.querySelectorAll('[data-skin-background]')) {
+      const background = BACKGROUNDS.find(bg=>bg.id===card.dataset.skinBackground);
+      if (background) card.querySelector('span').style.background = background.value || '#111315';
+    }
   }
 
   function escapeHtml(text) { return String(text).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
@@ -905,7 +931,19 @@
         const preset = PRESETS.find(p=>p.id===presetButton.dataset.skinPreset); if (preset) { previousState=clone(state); applyState({...preset,customName:preset.subtitle},{announce:true}); } return;
       }
       const bgButton = event.target.closest('[data-skin-background]'); if (bgButton) {
-        const bg = BACKGROUNDS.find(x=>x.id===bgButton.dataset.skinBackground); if (bg) { previousState=clone(state); state.background={...state.background,type:bg.id==='none'?'none':'gradient',value:bg.value}; applyState(state); } return;
+        const bg = BACKGROUNDS.find(x=>x.id===bgButton.dataset.skinBackground);
+        if (bg) {
+          previousState=clone(state);
+          const old=state.background;
+          // A first built-in choice from an empty zero-opacity background
+          // should be visible. An already active background explicitly set
+          // to zero, ordinary replacement, removal and undo stay unchanged.
+          const opacity=bg.id!=='none'&&old.type==='none'&&old.opacity===0
+            ? DEFAULT_VISIBLE_BACKGROUND_OPACITY : old.opacity;
+          state.background={...old,type:bg.id==='none'?'none':'gradient',value:bg.value,opacity};
+          applyState(state);
+        }
+        return;
       }
       const densityButton = event.target.closest('#skinDensity [data-value]'); if (densityButton) {
         previousState=clone(state); state.density=densityButton.dataset.value; state.id='custom'; state.customName='自定义皮肤'; applyState(state); return;

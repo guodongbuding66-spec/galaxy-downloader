@@ -720,11 +720,12 @@ td{color:#c8cbc6!important}.numeric{color:#a4a8a3!important}.muted,.title-second
   --gle-wallpaper-opacity:.16;
   --gle-wallpaper-blur:0px;
   --gle-wallpaper-size:100%;
+  --gle-wallpaper-repeat:no-repeat;
   --gle-wallpaper-position:center;
 }
 html,body{font-family:var(--gle-font-family)!important;font-size:calc(14px * var(--gle-font-scale))!important}
 body{position:relative;isolation:isolate}
-body::before{content:"";position:fixed;inset:-4%;z-index:-2;pointer-events:none;background-image:var(--gle-wallpaper-image);background-position:var(--gle-wallpaper-position);background-repeat:no-repeat;background-size:var(--gle-wallpaper-size) auto;opacity:var(--gle-wallpaper-opacity);filter:blur(var(--gle-wallpaper-blur));transform:scale(1.04)}
+body::before{content:"";position:fixed;inset:-4%;z-index:-2;pointer-events:none;background-image:var(--gle-wallpaper-image);background-position:var(--gle-wallpaper-position);background-repeat:var(--gle-wallpaper-repeat);background-size:var(--gle-wallpaper-size) auto;opacity:var(--gle-wallpaper-opacity);filter:blur(var(--gle-wallpaper-blur));transform:scale(1.04)}
 body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(180deg,color-mix(in srgb,var(--gle-canvas) 64%,transparent),var(--gle-canvas) 96% 66%)}
 .shell{grid-template-columns:var(--gle-sidebar-width) minmax(0,1fr)!important;background:transparent!important}
 .sidebar{width:auto!important;background:var(--gle-sidebar-glass)!important;backdrop-filter:blur(var(--gle-chrome-blur)) saturate(108%)!important}
