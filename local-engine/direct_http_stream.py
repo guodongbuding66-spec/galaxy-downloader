@@ -7,11 +7,14 @@ private staging directory; this transport writes one exclusive file there.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+import hashlib
 from http.client import HTTPException, IncompleteRead
 import os
 import re
 import shutil
 import socket
+import stat
 import threading
 import time
 from pathlib import Path
@@ -20,7 +23,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, unquote_to_bytes, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from aria2_output_guard import Aria2TransferError, safe_output_basename
+from aria2_output_guard import Aria2TransferError, _entry_stamp, _reparse, safe_output_basename
 from url_policy import PublicUrlError, validated_public_http_url
 from http_open_gate import OpeningSocketGate
 
@@ -219,6 +222,25 @@ def _response_blocks(response):
             raise HTTPException("invalid chunk delimiter")
 
 
+@dataclass(frozen=True)
+class LocalResponseReceipt:
+    """Volatile proof of actual received bytes in this one private artifact.
+
+    The local digest is not a remotely trusted file SHA-256 or a basis for
+    resuming a different HTTP response.
+    """
+    name: str
+    stamp: tuple[int, ...]
+    digest: bytes
+
+
+def _response_file_identity(info: os.stat_result) -> tuple[int, int]:
+    if (not info.st_ino or not stat.S_ISREG(info.st_mode) or
+            info.st_nlink != 1 or _reparse(info)):
+        raise Aria2TransferError("无法验证本任务单流暂存文件身份，未发布文件。")
+    return info.st_dev, info.st_ino
+
+
 class SingleHttpResponseTransfer:
     """A cancellable worker with a process-like terminate/poll interface.
 
@@ -234,6 +256,7 @@ class SingleHttpResponseTransfer:
         self._socket: socket.socket | None = None
         self._opening_gate: OpeningSocketGate | None = None
         self._code: int | None = None
+        self.local_receipt: LocalResponseReceipt | None = None
 
     def poll(self) -> int | None:
         return self._code
@@ -253,8 +276,10 @@ class SingleHttpResponseTransfer:
     def _download_response(self, response, total: int | None, name: str) -> tuple[int, str]:
         dest = self.stage / name
         received=0; started=time.monotonic(); next_update=started; next_space_check=8*1024*1024
+        network_digest=hashlib.sha256()
         self.on_progress(0,"","")
         with dest.open("xb") as handle:
+            writer_identity=_response_file_identity(os.fstat(handle.fileno()))
             blocks=iter(_response_blocks(response))
             while True:
                 if self._cancel.is_set():
@@ -274,6 +299,7 @@ class SingleHttpResponseTransfer:
                     next_space_check=received+8*1024*1024
                 if handle.write(chunk) != len(chunk):
                     raise Aria2TransferError("单流下载未完整写入本地文件；保留本次暂存，未发布文件。")
+                network_digest.update(chunk)
                 now=time.monotonic()
                 if now>=next_update:
                     rate=received/max(.001,now-started)
@@ -289,9 +315,48 @@ class SingleHttpResponseTransfer:
             # Received network bytes are not proof that the local file
             # has all of them. Match the actual flushed length even for a
             # complete chunked response without a declared total.
-            if os.fstat(handle.fileno()).st_size != received:
+            written=os.fstat(handle.fileno())
+            if written.st_size != received:
                 raise Aria2TransferError("本地实际文件长度与完整接收字节不一致；保留暂存，未发布文件。")
+            if _response_file_identity(written)!=writer_identity:
+                raise Aria2TransferError("本任务单流暂存文件身份已变化，未发布文件。")
+        # Close the writer first (some filesystems finalize write timestamps
+        # on close). Reopen only its exact inode, hash the actual bytes in
+        # bounded blocks, and bind the receipt to the stable final file stamp.
+        # A later pathname manifest cannot substitute another artifact.
+        self.local_receipt=self._verify_received_file(dest,name,writer_identity,received,network_digest.digest())
+        if self.local_receipt is None or self._cancel.is_set():
+            return 143, "已停止单流本地字节核验；未发布文件。"
         return 0, ""
+
+    def _verify_received_file(self, dest: Path, name: str, identity: tuple[int, int],
+                              received: int, digest: bytes) -> LocalResponseReceipt | None:
+        if self._cancel.is_set():return None
+        def checked(info: os.stat_result) -> tuple[int, ...]:
+            if _response_file_identity(info)!=identity or info.st_size!=received:
+                raise Aria2TransferError("本任务单流暂存文件已更换或长度变化；保留暂存，未发布文件。")
+            return _entry_stamp(info)
+        try:
+            expected_stamp=checked(dest.lstat())
+            flags=(os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_BINARY",0)|
+                   getattr(os,"O_NONBLOCK",0))
+            with os.fdopen(os.open(dest,flags),"rb") as handle:
+                if checked(os.fstat(handle.fileno()))!=expected_stamp:
+                    raise Aria2TransferError("本任务单流暂存文件在打开核验前已变化，未发布文件。")
+                actual=hashlib.sha256();remaining=received
+                while remaining:
+                    if self._cancel.is_set():return None
+                    amount=min(remaining,_CHUNK);block=handle.read(amount)
+                    if len(block)!=amount:
+                        raise Aria2TransferError("本任务单流暂存文件在核验时不完整，未发布文件。")
+                    actual.update(block);remaining-=amount
+                if self._cancel.is_set():return None
+                if (handle.read(1) or checked(os.fstat(handle.fileno()))!=expected_stamp or
+                        checked(dest.lstat())!=expected_stamp or actual.digest()!=digest):
+                    raise Aria2TransferError("本地暂存字节与实际完整 HTTP 响应不一致或文件已变化；保留暂存，未发布文件。")
+            return LocalResponseReceipt(name,expected_stamp,digest)
+        except OSError as exc:
+            raise Aria2TransferError("无法核验本任务单流暂存字节；保留暂存，未发布文件。") from exc
 
     def run(self) -> tuple[int, str]:
         code = 1

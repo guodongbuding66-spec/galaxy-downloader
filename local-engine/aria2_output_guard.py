@@ -271,7 +271,8 @@ class Aria2OutputGuard:
                 continuing = False
         return stage, name, continuing
 
-    def child_exited(self, code: int) -> None:
+    def child_exited(self, code: int, *, verified_single_file: tuple[str, tuple[int, ...]] | None = None) -> None:
+        self.ready = False
         try:
             self.validate_destination()
             stage = self._validate_stage_directory()
@@ -279,6 +280,8 @@ class Aria2OutputGuard:
         except Aria2TransferError:
             self.integrity_failed = True
             raise
+        if verified_single_file is not None and (not self.direct or code != 0 or self.manifest != (verified_single_file,)):
+            raise Aria2TransferError("已核验单流文件在发布前变化，停止发布。")
         self.ready = code == 0
 
     def publish(self) -> None:

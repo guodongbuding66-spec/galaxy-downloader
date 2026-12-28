@@ -20,7 +20,6 @@ import {
     getSubtitleDisplayName,
     normalizeQualityOptions,
     isMediaDownloadJob,
-    parsedMediaUrl,
     preservesMuxedAudio,
     resolveSourceMediaDownloadUrl,
     resolveSubtitleUrl,
@@ -39,6 +38,7 @@ import { EngineStartupError } from '@/lib/ffmpeg';
 import { formatBytes, sanitizeFilename } from '@/lib/utils';
 
 import { LocalEngineDownloadCard } from './LocalEngineDownloadCard';
+import { localEngineScopedResult, scopedDownloadSourceUrl, scopedParsedMediaUrl, type DownloadScope } from './collection-download-scope';
 
 type ResultData = NonNullable<UnifiedParseResult['data']>;
 const EMPTY_SUBTITLES: SubtitleTrack[] = [];
@@ -171,49 +171,15 @@ function resolveScopedCapabilities(result: ResultData): {
     audioUrl?: string | null;
     cover?: string | null;
 } {
-    const currentPage = result.pages?.find((page) => page.page === result.currentPage);
-    const currentVideo = result.videos?.find((video) => video.id === result.currentItemId);
-
+    // VideoResultPanel has projected the visible selection. A missing track
+    // stays missing; do not reselect from the inactive collection's old ID.
     return {
-        qualityOptions: currentVideo?.qualityOptions?.length
-            ? currentVideo.qualityOptions
-            : currentPage?.qualityOptions?.length
-                ? currentPage.qualityOptions
-                : result.qualityOptions,
-        subtitles: currentVideo?.subtitles?.length
-            ? currentVideo.subtitles
-            : currentPage?.subtitles?.length
-                ? currentPage.subtitles
-                : result.subtitles,
-        videoUrl: currentVideo?.downloadVideoUrl
-            || currentVideo?.originDownloadVideoUrl
-            || currentPage?.downloadVideoUrl
-            || result.downloadVideoUrl
-            || result.originDownloadVideoUrl,
-        audioUrl: currentVideo?.downloadAudioUrl
-            || currentVideo?.originDownloadAudioUrl
-            || currentPage?.downloadAudioUrl
-            || result.downloadAudioUrl
-            || result.originDownloadAudioUrl,
-        cover: currentVideo?.cover || result.cover,
+        qualityOptions: result.qualityOptions,
+        subtitles: result.subtitles,
+        videoUrl: result.downloadVideoUrl || result.originDownloadVideoUrl,
+        audioUrl: result.downloadAudioUrl || result.originDownloadAudioUrl,
+        cover: result.cover,
     };
-}
-
-function resolveScopedSourceUrl(result: ResultData): string {
-    const sourceUrl = typeof result.url === 'string' ? result.url.trim() : '';
-    if (!sourceUrl) return '';
-
-    if ((result.platform === 'bili' || result.platform === 'bilibili') && result.currentPage) {
-        try {
-            const url = new URL(sourceUrl);
-            url.searchParams.set('p', String(result.currentPage));
-            return url.toString();
-        } catch {
-            return sourceUrl;
-        }
-    }
-
-    return sourceUrl;
 }
 
 function subtitleKey(track: SubtitleTrack, index: number): string {
@@ -252,7 +218,7 @@ function CompactToggle({
     );
 }
 
-export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
+export function AdvancedDownloadOptions({ result, scope = 'result' }: { result: ResultData; scope?: DownloadScope }) {
     const pathname = usePathname();
     const copy = copyFor(pathname);
     const capabilities = resolveScopedCapabilities(result);
@@ -260,7 +226,10 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
     const parserBest = qualityOptions.find((option) => option.source === 'parser') || null;
     const subtitles = capabilities.subtitles ?? EMPTY_SUBTITLES;
     const firstSubtitleKey = subtitles[0] ? subtitleKey(subtitles[0], 0) : '';
-    const sourceUrl = resolveScopedSourceUrl(result);
+    const resolverSourceUrl = scopedDownloadSourceUrl(result, scope);
+    // The parent document can validate a direct URL, but is not the exact
+    // source identity of an embedded item with no independent resolver URL.
+    const mediaContextSource = resolverSourceUrl || (typeof result.url === 'string' ? result.url.trim() : '');
 
     const [videoQuality, setVideoQuality] = useState('best');
     const [audioQuality, setAudioQuality] = useState('best');
@@ -291,14 +260,14 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
         && result.noteType !== 'image'
         && result.videoAudioMode !== 'pure_music';
 
-    if (!sourceUrl || !canComposeVideo) return null;
+    if (!mediaContextSource || !canComposeVideo) return null;
 
     const resolveParsedUrl = async (url: string, signal: AbortSignal) =>
         isMediaDownloadJob(url) ? await resolveSourceMediaDownloadUrl(url, signal) : url;
 
     const resolveVideoUrl = async (signal: AbortSignal): Promise<{ url: string; usedFallback: boolean }> => {
-        const selectedUrl = parsedMediaUrl(effectiveVideoQuality?.downloadUrl, sourceUrl);
-        const parsedUrl = parsedMediaUrl(capabilities.videoUrl, sourceUrl);
+        const selectedUrl = scopedParsedMediaUrl(effectiveVideoQuality?.downloadUrl, mediaContextSource, scope, resolverSourceUrl, 'video');
+        const parsedUrl = scopedParsedMediaUrl(capabilities.videoUrl, mediaContextSource, scope, resolverSourceUrl, 'video');
         if (selectedUrl) return { url: await resolveParsedUrl(selectedUrl, signal), usedFallback: false };
         // Best already-selected parser URL should not be sent to another extraction
         // job. It may already contain the exact video and original audio tracks.
@@ -306,8 +275,9 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
             return { url: await resolveParsedUrl(parsedUrl, signal), usedFallback: false };
         }
         try {
+            if (!resolverSourceUrl) throw new Error('Selected item has no source for resolving missing video');
             const requestUrl = buildSourceMediaDownloadUrl({
-                sourceUrl,
+                sourceUrl: resolverSourceUrl,
                 type: 'video',
                 quality: effectiveVideoQuality?.quality || 'best',
                 formatId: effectiveVideoQuality?.formatId,
@@ -326,12 +296,13 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
 
     const resolveAudioUrl = async (signal: AbortSignal): Promise<{ url: string | null; usedFallback: boolean }> => {
         if (!includeAudio || keepsOriginalAudio) return { url: null, usedFallback: false };
-        const parsedUrl = parsedMediaUrl(capabilities.audioUrl, sourceUrl);
+        const parsedUrl = scopedParsedMediaUrl(capabilities.audioUrl, mediaContextSource, scope, resolverSourceUrl, 'audio');
         if (audioQuality === 'best' && parsedUrl) {
             return { url: await resolveParsedUrl(parsedUrl, signal), usedFallback: false };
         }
         try {
-            const requestUrl = buildSourceMediaDownloadUrl({ sourceUrl, type: 'audio', quality: audioQuality });
+            if (!resolverSourceUrl) throw new Error('Selected item has no source for resolving missing audio');
+            const requestUrl = buildSourceMediaDownloadUrl({ sourceUrl: resolverSourceUrl, type: 'audio', quality: audioQuality });
             return { url: await resolveSourceMediaDownloadUrl(requestUrl, signal), usedFallback: false };
         } catch (error) {
             signal.throwIfAborted();
@@ -368,7 +339,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 subtitleLanguage: selectedSubtitle?.language || null,
                 subtitleFormat: selectedSubtitle?.format || null,
                 coverUrl: includeCover ? capabilities.cover || null : null,
-                sourceUrl,
+                sourceUrl: resolverSourceUrl,
                 signal: controller.signal,
                 onWarning: () => { if (abortRef.current === controller) setWarning(copy.durationUnverified); },
                 onProgress: (next) => { if (abortRef.current === controller) setProgress(next); },
@@ -477,7 +448,7 @@ export function AdvancedDownloadOptions({ result }: { result: ResultData }) {
                 </label>
             ) : null}
 
-            <LocalEngineDownloadCard result={result} plan={localEnginePlan} disabled={running} />
+            <LocalEngineDownloadCard result={localEngineScopedResult(result, scope, resolverSourceUrl)} plan={localEnginePlan} scope={scope} disabled={running} />
 
             {warning ? <p role="status" className="border-t pt-3 text-xs text-muted-foreground">{warning}</p> : null}
             {failure ? <p role="alert" className="border-t pt-3 text-xs text-destructive">{failure}</p> : null}

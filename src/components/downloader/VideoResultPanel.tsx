@@ -11,6 +11,7 @@ import { isHlsPlaylistUrl } from '@/lib/hls-playback';
 import type { UnifiedParseResult } from '@/lib/types';
 
 import { DocumentTextActions } from './DocumentTextActions';
+import { buildPageScopedResult, buildVideoScopedResult, type DownloadScope } from './collection-download-scope';
 import { ImageArchiveActions } from './ImageArchiveActions';
 import { EmbeddedVideoList } from './EmbeddedVideoList';
 import { ImageSourceNotice } from './ImageSourceNotice';
@@ -31,7 +32,7 @@ import { resolveResultDisplayImages, resolveResultDownloadImages } from './resul
 import { SinglePartButtons } from './SinglePartButtons';
 
 type ResultData = NonNullable<UnifiedParseResult['data']>;
-type ActiveCollectionSource = 'result' | 'pages' | 'season';
+type ActiveCollectionSource = DownloadScope;
 
 function resolveSelectedPage(result: ResultData, selectedPage?: number) {
     if (!result.pages?.length) return undefined;
@@ -49,37 +50,6 @@ function resolveSelectedVideo(result: ResultData, selectedItemId?: string) {
         result.videos.find((video) => video.id === result.currentItemId) ??
         result.videos[0]
     );
-}
-
-function buildPageScopedResult(result: ResultData, page: NonNullable<ResultData['pages']>[number]): ResultData {
-    return {
-        ...result,
-        title: page.part || result.title,
-        duration: page.duration ?? result.duration,
-        downloadVideoUrl: page.downloadVideoUrl ?? null,
-        downloadAudioUrl: page.downloadAudioUrl ?? null,
-        originDownloadVideoUrl: page.downloadVideoUrl ?? result.originDownloadVideoUrl ?? null,
-        originDownloadAudioUrl: page.downloadAudioUrl ?? result.originDownloadAudioUrl ?? null,
-        videoAudioMode: page.videoAudioMode,
-        mediaActions: undefined,
-        currentPage: page.page,
-    };
-}
-
-function buildVideoScopedResult(result: ResultData, video: NonNullable<ResultData['videos']>[number]): ResultData {
-    return {
-        ...result,
-        title: video.title || result.title,
-        cover: video.cover ?? result.cover,
-        duration: video.duration ?? result.duration,
-        downloadVideoUrl: video.downloadVideoUrl ?? video.originDownloadVideoUrl ?? null,
-        downloadAudioUrl: video.downloadAudioUrl ?? video.originDownloadAudioUrl ?? null,
-        originDownloadVideoUrl: video.originDownloadVideoUrl ?? video.downloadVideoUrl ?? null,
-        originDownloadAudioUrl: video.originDownloadAudioUrl ?? video.downloadAudioUrl ?? null,
-        videoAudioMode: video.videoAudioMode,
-        mediaActions: video.mediaActions,
-        currentItemId: video.id,
-    };
 }
 
 function buildSelectedPreview(
@@ -379,6 +349,7 @@ export function VideoResultPanel({
                         <aside className="min-w-0 space-y-2.5 lg:sticky lg:top-2.5">
                             <SinglePartButtons
                                 result={effectiveResult}
+                                downloadScope={activeCollectionSource}
                                 previewItem={previewItem}
                                 onOpenExtractAudio={onOpenExtractAudio}
                                 onOpenHlsDownload={setHlsDownloadRequest}
