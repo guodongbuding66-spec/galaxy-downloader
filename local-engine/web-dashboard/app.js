@@ -82,6 +82,7 @@
     transcriptRows: [],
     selectedDownloadId: '',
     downloadSignature: '',
+    detailProgressMarkup: '',
     pendingJobs: new Set(),
     batchPending: false,
   }
@@ -198,7 +199,17 @@
     const meaningful = typeof job.progress === 'number' && Number.isFinite(job.progress) && !(job.state === 'queued' && job.progress === 0)
     if (!meaningful) return '<span class="queue-progress-unknown">暂无进度</span>'
     const value = progressValue(job)
-    return `<div class="progress-cell" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><div class="progress-track" aria-hidden="true"><div class="progress-bar" style="width:${value}%"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
+    return `<div class="progress-cell" role="progressbar" aria-label="任务进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${value}"><div class="progress-track" aria-hidden="true"><div class="progress-bar"></div></div><span class="progress-number">${value.toFixed(1)}%</span></div>`
+  }
+
+  function applyProgressWidths(root) {
+    // The dashboard's style-src 'self' deliberately rejects inline HTML
+    // style attributes. Set only the bounded numeric width through CSSOM
+    // after insertion, before the browser can paint an incorrect fill.
+    for (const indicator of root.querySelectorAll('.progress-cell[aria-valuenow]')) {
+      const fill = indicator.querySelector('.progress-bar')
+      if (fill) fill.style.width = `${progressValue({progress: indicator.getAttribute('aria-valuenow')})}%`
+    }
   }
 
   function allowedActions(job) {
@@ -239,7 +250,9 @@
 
   function renderRecent() {
     const jobs = [...state.jobs].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 8)
-    $('recentJobs').innerHTML = jobs.length ? jobs.map((job) => `<div class="recent-row">${badge(job)}<div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.sourceHost || '')}</div></div>${progress(job)}<time class="numeric">${esc(formatDate(job.createdAt))}</time></div>`).join('') : '<div class="empty">No download jobs yet.</div>'
+    const recent = $('recentJobs')
+    recent.innerHTML = jobs.length ? jobs.map((job) => `<div class="recent-row">${badge(job)}<div class="title-cell"><div class="title-primary">${esc(jobTitle(job))}</div><div class="title-secondary">${esc(job.sourceHost || '')}</div></div>${progress(job)}<time class="numeric">${esc(formatDate(job.createdAt))}</time></div>`).join('') : '<div class="empty">No download jobs yet.</div>'
+    applyProgressWidths(recent)
   }
 
   function visibleDownloads() {
@@ -264,7 +277,12 @@
     setDetailText('downloadDetailNameHint',job.fileName?'引擎报告的文件名':'引擎尚未报告文件名')
     const status=badge(job),bar=progress(job)
     if($('downloadDetailState').innerHTML!==status)$('downloadDetailState').innerHTML=status
-    if($('downloadDetailProgress').innerHTML!==bar)$('downloadDetailProgress').innerHTML=bar
+    if(state.detailProgressMarkup!==bar){
+      const progressHost=$('downloadDetailProgress')
+      progressHost.innerHTML=bar
+      applyProgressWidths(progressHost)
+      state.detailProgressMarkup=bar
+    }
     if($('downloadFullFilename').value!==String(job.fileName||''))$('downloadFullFilename').value=job.fileName||''
     if($('downloadFullId').value!==String(job.id||''))$('downloadFullId').value=job.id||''
     $('downloadCopyFilename').disabled=!job.fileName
@@ -302,6 +320,7 @@
       const focus=document.activeElement?.closest('#downloadsBody button'),focusId=focus?.dataset.id||focus?.dataset.jobDetail,action=focus?.dataset.action
       state.downloadSignature=signature
       body.innerHTML=jobs.length?jobs.map(job=>`<tr data-job-row="${esc(job.id)}"><td class="queue-title-cell"><button class="queue-title-button" data-job-detail="${esc(job.id)}" aria-controls="downloadDetailsPanel" aria-expanded="false" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></svg><span class="queue-title-copy"><strong>${esc(jobTitle(job))}</strong><small>${esc(detailLabels[job.detail]||job.detail||'—')}</small></span><svg class="queue-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="m9 6 6 6-6 6"/></svg></button></td><td class="queue-state-cell">${badge(job)}</td><td class="queue-progress-cell">${progress(job)}</td><td class="queue-source-cell" title="${esc(job.sourceHost||'')}">${esc(job.sourceHost||'—')}</td><td class="queue-date-cell">${esc(formatDate(job.createdAt))}</td><td class="queue-action-cell"><div class="table-actions">${jobActions(job)}</div></td></tr>`).join(''):`<tr class="queue-empty-row"><td colspan="6"><div class="empty">${state.jobs.length?'没有符合筛选条件的任务。':'暂无任务。前往“快速下载”新建任务。'}</div></td></tr>`
+      applyProgressWidths(body)
       if(focusId){const next=Array.from(body.querySelectorAll('[data-action]')).find(button=>button.dataset.id===focusId&&button.dataset.action===action&&!button.disabled)||detailButtonFor(focusId);(next||$('downloadFilterSearch')).focus({preventScroll:true})}
     }
     $('pauseAllButton').disabled=state.batchPending||!state.jobs.some(job=>pauseable.has(job.state)&&!state.pendingJobs.has(job.id))

@@ -6,6 +6,21 @@ on:
       - 'local-engine/desktop_library.py'
       - 'local-engine/desktop_extras.py'
       - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/desktop_hooks.py'
+      - 'local-engine/desktop_runtime.py'
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/entrypoint.py'
+      - 'local-engine/runtime_paths_policy.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/native_workbench_test_views.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/test-native-history-library-alias-actions.py'
       - 'local-engine/desktop_native_v17.py'
       - 'local-engine/desktop_design_tokens.py'
       - 'local-engine/desktop_appearance.py'
@@ -21,6 +36,21 @@ on:
       - 'local-engine/desktop_library.py'
       - 'local-engine/desktop_extras.py'
       - 'local-engine/media_library.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/job_history.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/desktop_hooks.py'
+      - 'local-engine/desktop_runtime.py'
+      - 'local-engine/_desktop_ui_impl.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/entrypoint.py'
+      - 'local-engine/runtime_paths_policy.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/native_workbench_test_views.py'
+      - 'scripts/test-native-media-cleanup-batch-ui.py'
+      - 'scripts/test-native-history-library-alias-actions.py'
       - 'local-engine/desktop_native_v17.py'
       - 'local-engine/desktop_design_tokens.py'
       - 'local-engine/desktop_appearance.py'
@@ -73,5 +103,42 @@ jobs:
         with:
           name: native-open-handoff-${{ matrix.profile }}
           path: ${{ runner.temp }}/native-open-handoff/
+          if-no-files-found: warn
+          retention-days: 7
+
+  exact-native-path-identity:
+    name: native-original-path-action-${{ matrix.surface }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        surface: [library, history]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with: {python-version: '3.12'}
+      - run: python -m pip install -r local-engine/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth python3-tk fonts-noto-cjk libxtst6
+      - name: Real XTest path identity and blocked alias actions, original fixture files only
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: localhost,127.0.0.1
+        run: |
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          # The native entry, real selection/refresh and actual Tk modal OK
+          # are exercised. System opener is intercepted; no media is played.
+          xvfb-run -a -s '-screen 0 1600x1100x24' python -B scripts/test-native-history-library-alias-actions.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/original-native-path-action" --surface "${{ matrix.surface }}" --theme light --scale 1.3333 --geometry 1280x820
+      - name: Upload actual screenshots and path identity report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: original-native-path-action-${{ matrix.surface }}
+          path: |
+            ${{ runner.temp }}/original-native-path-action/report.json
+            ${{ runner.temp }}/original-native-path-action/*.png
           if-no-files-found: warn
           retention-days: 7

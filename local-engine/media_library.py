@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
 from job_history import load_history
+from local_download_paths import inspect_download_path
 from runtime_storage import state_dir as runtime_state_dir
 
 DATABASE_FILENAME = "media-library.sqlite3"
@@ -140,19 +141,6 @@ def _safe_source_url(value: object) -> tuple[str, str]:
     return clean[:900], hostname[:160]
 
 
-def _local_download_path(engine_module, value: object) -> Path | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    try:
-        candidate = Path(raw).expanduser().resolve(strict=False)
-        root = Path(engine_module.default_download_dir()).expanduser().resolve(strict=False)
-        candidate.relative_to(root)
-        return candidate
-    except (OSError, RuntimeError, ValueError):
-        return None
-
-
 def _media_type(path: Path) -> str:
     extension = path.suffix.lower()
     if extension in _VIDEO_EXTENSIONS:
@@ -176,15 +164,12 @@ def _history_source(item: dict[str, Any]) -> tuple[str, str]:
 def _item_from_history(engine_module, item: object) -> dict[str, Any] | None:
     if not isinstance(item, dict) or str(item.get("state") or "").lower() != "completed":
         return None
-    path = _local_download_path(engine_module, item.get("filePath"))
-    if path is None:
+    checked = inspect_download_path(engine_module, item.get("filePath"))
+    if checked is None:
         return None
-    exists = path.is_file()
-    try:
-        size_bytes = max(0, int(path.stat().st_size)) if exists else 0
-    except OSError:
-        exists = False
-        size_bytes = 0
+    path = checked.path
+    exists = checked.available
+    size_bytes = checked.size
     file_name = _safe_text(item.get("fileName"), 240) or path.name[:240]
     label = _safe_text(item.get("label"), 300)
     title = label if label and label != file_name else path.stem[:300]
@@ -278,8 +263,8 @@ def sync_media_library(engine_module, history_items: Iterable[object] | None = N
             _upsert(connection, value)
         rows = connection.execute("SELECT file_path FROM media_items").fetchall()
         for row in rows:
-            path = _local_download_path(engine_module, row["file_path"])
-            available = 1 if path is not None and path.is_file() else 0
+            checked = inspect_download_path(engine_module, row["file_path"])
+            available = 1 if checked is not None and checked.available else 0
             connection.execute(
                 "UPDATE media_items SET available=?, updated_at=CURRENT_TIMESTAMP WHERE file_path=?",
                 (available, row["file_path"]),
@@ -419,8 +404,8 @@ def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
         row = connection.execute("SELECT file_path FROM media_items WHERE id=?", (clean_id,)).fetchone()
     if row is None:
         return None
-    path = _local_download_path(engine_module, row["file_path"])
-    return path if path is not None and path.is_file() else None
+    checked = inspect_download_path(engine_module, row["file_path"])
+    return checked.path if checked is not None and checked.available else None
 
 
 def set_media_item_tags(engine_module, item_id: object, tags: Iterable[object]) -> tuple[str, ...]:

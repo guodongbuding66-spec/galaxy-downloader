@@ -577,8 +577,29 @@ class HeadlessRuntime:
     def _commit_terminal(self, task: _QueuedDownload, state: str, detail: str, file_name: str = "", *,
                          publications: tuple[tuple[PublishedFolderReceipt, int | None], ...] = (),
                          cancelled_mode: str = "", selected: tuple[int, ...] = (),
-                         cancelled_expected: int | None = None) -> None:
+                         cancelled_expected: int | None = None,
+                         verified_completion_paths: tuple[Path, ...] = ()) -> None:
         """Check control and ownership under the lock that commits the terminal state."""
+        def surviving_publications(eligible: set[Path] | None = None) -> dict[Path, set[int]]:
+            surviving: dict[Path, set[int]] = {}
+            for publication, index in publications:
+                if eligible is not None and publication.path not in eligible:
+                    continue
+                if publication.current_folder() is None:
+                    continue
+                indexes = surviving.setdefault(publication.path, set())
+                if index is not None:
+                    indexes.add(index)
+            return surviving
+
+        def verified_item_count(surviving: dict[Path, set[int]]) -> int:
+            valid_indexes = {next(iter(indexes)) for indexes in surviving.values() if len(indexes) == 1}
+            if cancelled_mode == "selected":
+                return len(valid_indexes.intersection(selected))
+            if cancelled_mode == "single":
+                return min(1, len(surviving))
+            return len(valid_indexes)
+
         while True:
             with self._lock:
                 job = self._owned_worker_locked(task.job_id, task.generation)
@@ -592,21 +613,9 @@ class HeadlessRuntime:
                     # have immutable final-path identity evidence. A cancel
                     # may race with finish or a pending terminal pause, so
                     # recheck these final identities now, without the stage.
-                    surviving: dict[Path, set[int]] = {}
-                    for publication, index in publications:
-                        if publication.current_folder() is None:
-                            continue
-                        indexes = surviving.setdefault(publication.path, set())
-                        if index is not None:
-                            indexes.add(index)
-                    valid_indexes = {next(iter(indexes)) for indexes in surviving.values() if len(indexes) == 1}
+                    surviving = surviving_publications()
                     job.verified_output_count = len(surviving)
-                    if cancelled_mode == "selected":
-                        job.verified_item_count = len(valid_indexes.intersection(selected))
-                    elif cancelled_mode == "single":
-                        job.verified_item_count = min(1, len(surviving))
-                    else:
-                        job.verified_item_count = len(valid_indexes)
+                    job.verified_item_count = verified_item_count(surviving)
                     job.expected_item_count = cancelled_expected
                     # Terminal task progress describes verified completion
                     # when the requested denominator is known, not bytes
@@ -632,8 +641,33 @@ class HeadlessRuntime:
                     snapshot = None
                 else:
                     if state == "completed":
-                        job.progress = 100.0
-                        job.file_name = file_name
+                        # A successful publication is not a permanent promise:
+                        # the destination may change while completion is paused.
+                        # Recheck only the immutable, original completion paths
+                        # now; do not count replacements, aliases or new files.
+                        proposed = set(verified_completion_paths)
+                        surviving = surviving_publications(proposed)
+                        items = verified_item_count(surviving)
+                        if (surviving and set(surviving) == proposed and len(surviving) == job.verified_output_count
+                                and items == job.verified_item_count):
+                            job.progress = 100.0
+                            job.file_name = file_name
+                        else:
+                            state = "failed"
+                            job.output_outcome = "partial" if surviving else "no-output"
+                            job.verified_output_count = len(surviving)
+                            job.verified_item_count = items
+                            expected = job.expected_item_count
+                            job.progress = (min(99.0, 100.0 * items / expected)
+                                            if expected and expected > 0 else 0.0)
+                            job.file_name = next((path.name[:240] for path in reversed(verified_completion_paths)
+                                                  if path in surviving), "")
+                            completion_diagnostics = detail.partition(";")[2]
+                            detail = (f"partial: {len(surviving)} verified final file(s); other outputs not confirmed"
+                                      if surviving else "no confirmed final output")
+                            detail += "; final output identity changed before completion; existing files preserved"
+                            if completion_diagnostics:
+                                detail += ";" + completion_diagnostics
                     else:
                         if job.terminal_progress is not None:
                             job.progress = job.terminal_progress
@@ -897,7 +931,9 @@ class HeadlessRuntime:
                 final_name = verified[-1]["filepath"].name[:240] if verified else ""
                 self._commit_terminal(task, state, detail, final_name, publications=tuple(publications),
                                       cancelled_mode=cancelled_mode, selected=selection,
-                                      cancelled_expected=cancelled_expected)
+                                      cancelled_expected=cancelled_expected,
+                                      verified_completion_paths=tuple(Path(item["filepath"]) for item in verified)
+                                      if state == "completed" else ())
 
     def _run(self) -> None:
         while not self._stopping.is_set():

@@ -4,9 +4,8 @@ operations. Real worker threads, explicit cooperative checkpoint. The controlled
 extractor supplies only self-authored silent WAVs and trusted ordinary callbacks;
 no GUI, actual extractor subprocess, network, player or user files.
 
-The existing history/library alias-index behavior is explicitly reported as
-an independent, still-failing check, not a passing engine assertion.
---audit-library also fails the command on that separately tracked check.
+The independently tracked R128 library alias-index check is now a mandatory
+regression gate after R129. Its original expectation and exact test ID remain.
 """
 from __future__ import annotations
 import argparse, hashlib, io, json, os, socket, subprocess, sys, tempfile, threading, wave
@@ -22,7 +21,7 @@ def main():
     cli.add_argument('--out',type=Path,required=True)
     cli.add_argument('--expect-commit')
     cli.add_argument('--expect-tree')
-    cli.add_argument('--audit-library',action='store_true',help='Also gate separately tracked history/library alias semantics')
+    cli.add_argument('--audit-library',action='store_true',help=argparse.SUPPRESS)  # old invocation remains accepted
     a=cli.parse_args(); source=a.source.resolve()
     git=lambda *args:subprocess.check_output(['git','-C',str(source),*args],text=True).strip()
     commit,tree=git('rev-parse','HEAD'),git('rev-parse','HEAD^{tree}')
@@ -44,7 +43,7 @@ def main():
         if not path.is_file():return None
         st=path.stat()
         return {'sha256':sha(path.read_bytes()),'size':st.st_size,'inode':st.st_ino,'device':st.st_dev,'mtimeNs':st.st_mtime_ns}
-    report={'sourceCommit':commit,'sourceTree':tree,'scope':__doc__,'checks':{},'independentLibraryChecks':{},'cases':{},'forbiddenCalls':[],
+    report={'sourceCommit':commit,'sourceTree':tree,'scope':__doc__,'checks':{},'cases':{},'forbiddenCalls':[],
             'fixtures':{k:{'bytes':len(v),'sha256':hashes[k],'silentFrames':(len(v)-44)//2} for k,v in fixtures.items()}}
     def check(key,actual,expected):
         assert key not in report['checks'],key
@@ -288,16 +287,10 @@ def main():
                     n('history_real_path',result['history'][0]['filePath'] or '',str(last or '') if not cancelled else '')
                     n('history_exact_two_jobs',len(result['history']),2)
                     if action=='complete-symlink':
-                        # Independently tracked baseline defect: resolving a
-                        # historical path alias during library synchronization
-                        # can index another path under the old name. Do not
-                        # mask it as a passed engine lifecycle assertion.
-                        library_id=mode+'_library_keeps_only_existing_completed_semantics'
-                        expected_library=[targets['a'].name]
-                        report['independentLibraryChecks'][library_id]={
-                            'actual':result['library'],'expected':expected_library,
-                            'pass':result['library']==expected_library,
-                            'scope':'separate historical library path alias indexing, not engine output receipt accounting'}
+                        # The original independent red is now a mandatory
+                        # gate: no second index entry may be created for B
+                        # merely because an old A history path became an alias.
+                        n('library_keeps_only_existing_completed_semantics',result['library'],[targets['a'].name])
                     else:
                         n('library_keeps_only_existing_completed_semantics',result['library'],
                           [targets['a'].name]+([targets['b'].name] if expected_state=='completed' else []))
@@ -364,7 +357,5 @@ def main():
     report['passed']=sum(x['pass'] for x in report['checks'].values());report['total']=len(report['checks']);report['failed']=[k for k,x in report['checks'].items() if not x['pass']]
     a.out.parent.mkdir(parents=True,exist_ok=True);a.out.write_text(json.dumps(report,indent=2,ensure_ascii=False))
     print(f"{report['passed']}/{report['total']}",*(f"{k}: {report['checks'][k]['actual']!r} != {report['checks'][k]['expected']!r}" for k in report['failed']),sep='\n')
-    for k,x in report['independentLibraryChecks'].items():
-        print(f"INDEPENDENT LIBRARY {'PASS' if x['pass'] else 'FAIL'}: {k}: {x['actual']!r} expected {x['expected']!r}")
-    return int(bool(report['failed']) or (a.audit_library and not all(x['pass'] for x in report['independentLibraryChecks'].values())))
+    return int(bool(report['failed']))
 if __name__=='__main__':raise SystemExit(main())

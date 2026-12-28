@@ -9,6 +9,7 @@ on:
       - 'scripts/test-local-headless-output-*.py'
       - 'scripts/test-local-headless-media-output-safety.py'
       - 'scripts/test-local-headless-late-publication-cancel.py'
+      - 'scripts/test-local-headless-resume-final-identity.py'
       - '.github/workflows/headless-output-safety.yml'
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - 'scripts/test-local-headless-output-*.py'
       - 'scripts/test-local-headless-media-output-safety.py'
       - 'scripts/test-local-headless-late-publication-cancel.py'
+      - 'scripts/test-local-headless-resume-final-identity.py'
       - '.github/workflows/headless-output-safety.yml'
 permissions:
   contents: read
@@ -46,6 +48,7 @@ jobs:
         run: |
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
           python -B scripts/test-local-headless-late-publication-cancel.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/headless-output-qa/late-publication-cancel"
+          python -B scripts/test-local-headless-resume-final-identity.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/headless-output-qa/resume-final-identity"
           python scripts/test-local-headless-output-receipts.py --report "${{ runner.temp }}/headless-output-qa/receipts.json"
           python scripts/test-local-headless-media-output-safety.py --screens "${{ runner.temp }}/headless-output-qa/production"
           python local-engine/test_headless_output_tracking.py
@@ -59,6 +62,7 @@ jobs:
           path: |
             ${{ runner.temp }}/headless-output-qa/receipts.json
             ${{ runner.temp }}/headless-output-qa/late-publication-cancel/report.json
+            ${{ runner.temp }}/headless-output-qa/resume-final-identity/report.json
             ${{ runner.temp }}/headless-output-qa/production/report.json
             ${{ runner.temp }}/headless-output-qa/production/stage-proof.json
             ${{ runner.temp }}/headless-output-qa/production/owned-*.mp4
