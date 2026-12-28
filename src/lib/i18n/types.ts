@@ -40,6 +40,7 @@ export interface ResultDict {
     shownItems: string;
     collectionSearchPlaceholder: string;
     collectionNoSearchResults: string;
+    collectionDownloadSourceUnavailable: string;
     articleVideoList: string;
     articleVideoCount: string;
     articleVideoUntitled: string;

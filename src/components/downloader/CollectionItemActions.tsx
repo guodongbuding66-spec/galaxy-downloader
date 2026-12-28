@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Headphones, Play } from 'lucide-react';
 
 import { useDictionary } from '@/i18n/client';
@@ -17,8 +18,8 @@ interface CollectionItemActionsProps {
     videoLoading: boolean;
     audioLoading: boolean;
     onPlay: (mediaType: CollectionPreviewMediaType) => void;
-    onDownloadVideo: (url: string) => void;
-    onDownloadAudio: (url: string) => void;
+    onDownloadVideo: (url: string) => boolean;
+    onDownloadAudio: (url: string) => boolean;
 }
 
 export function CollectionItemActions({
@@ -36,8 +37,14 @@ export function CollectionItemActions({
     const dict = useDictionary();
     const canDownloadVideo = shouldShowVideoDownloadButton(videoDownloadUrl);
     const canDownloadAudio = hasSourceUrl(audioDownloadUrl);
+    const [rejected, setRejected] = useState<{ type: CollectionPreviewMediaType; url: string } | null>(null);
+    const rejectedCurrentLink = rejected && rejected.url === (rejected.type === 'video' ? videoDownloadUrl : audioDownloadUrl);
+    const requestDownload = (type: CollectionPreviewMediaType, url: string) => {
+        const accepted = (type === 'video' ? onDownloadVideo : onDownloadAudio)(url);
+        setRejected(accepted ? null : { type, url });
+    };
 
-    return (
+    const actions = (
         <div className="flex w-full flex-wrap items-center gap-1 md:w-auto md:shrink-0 md:justify-end">
             {canPlayVideo && (
                 <MediaActionIconButton
@@ -71,7 +78,7 @@ export function CollectionItemActions({
                     className="h-7"
                     disabled={videoLoading}
                     loading={videoLoading}
-                    onClick={() => onDownloadVideo(videoDownloadUrl!)}
+                    onClick={() => requestDownload('video', videoDownloadUrl!)}
                 />
             )}
             {canDownloadAudio && (
@@ -84,9 +91,20 @@ export function CollectionItemActions({
                     className="h-7"
                     disabled={audioLoading}
                     loading={audioLoading}
-                    onClick={() => onDownloadAudio(audioDownloadUrl!)}
+                    onClick={() => requestDownload('audio', audioDownloadUrl!)}
                 />
             )}
         </div>
+    );
+
+    return (
+        <>
+            {actions}
+            {rejectedCurrentLink && (
+                <p role="alert" className="min-w-0 break-words text-xs leading-snug text-destructive [overflow-wrap:anywhere] md:col-span-2">
+                    {dict.result.collectionDownloadSourceUnavailable}
+                </p>
+            )}
+        </>
     );
 }

@@ -104,7 +104,7 @@ export function ImageResultPanel({
                             />
                         ) : null}
                         {embeddedVideos.length > 0 ? (
-                            <EmbeddedVideoList videos={embeddedVideos} />
+                            <EmbeddedVideoList videos={embeddedVideos} sourceUrl={result.url} platform={result.platform} />
                         ) : null}
                     </div>
                     {showAudioActions ? (

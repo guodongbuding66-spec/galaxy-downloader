@@ -1,9 +1,12 @@
 import type { EmbeddedVideoInfo, PageInfo, UnifiedParseResult } from '@/lib/types';
 import type { LocalEngineCollectionMode } from '@/lib/local-engine';
-import { isMediaDownloadJob, parsedMediaUrl, type MediaDownloadType } from '@/lib/media-download-options';
+import { buildSourceMediaDownloadUrl, isMediaDownloadJob, parsedMediaUrl, type MediaDownloadType } from '@/lib/media-download-options';
 
 type ResultData = NonNullable<UnifiedParseResult['data']>;
 export type DownloadScope = 'result' | 'pages' | 'season';
+type DownloadSourceIdentity = Pick<ResultData, 'url' | 'platform' | 'currentPage' | 'currentItemId'>;
+const RELAY_PATHS = new Set(['/api/download', '/api/proxy-media', '/api/hls-proxy']);
+const URL_BASE = 'https://app.example.invalid';
 
 // Selection has already been decided by the visible list. Project only that
 // item's media, quality and subtitles; the original result still owns the
@@ -54,7 +57,7 @@ export function buildVideoScopedResult(result: ResultData, video: EmbeddedVideoI
 
 /** The source-aware resolver/native single-item handoff needs an exact source,
  * never a parent collection page guessed from an opaque embedded-item ID. */
-export function scopedDownloadSourceUrl(result: ResultData, scope: DownloadScope): string | null {
+export function scopedDownloadSourceUrl(result: DownloadSourceIdentity, scope: DownloadScope): string | null {
     const sourceUrl = typeof result.url === 'string' ? result.url.trim() : '';
     if (!sourceUrl) return null;
     const bili = result.platform === 'bili' || result.platform === 'bilibili';
@@ -88,8 +91,7 @@ export function scopedParsedMediaUrl(value: string | null | undefined, mediaCont
     const url = parsedMediaUrl(value, mediaContextSource);
     if (!url || scope === 'result') return url;
     try {
-        const base = 'https://app.example.invalid';
-        let parsed = new URL(url, base);
+        let parsed = new URL(url, URL_BASE);
         if (isMediaDownloadJob(url)) {
             if (!resolverSourceUrl) return null;
             // Match the source-aware job builder's fields. Unknown selectors or
@@ -104,17 +106,63 @@ export function scopedParsedMediaUrl(value: string | null | undefined, mediaCont
         }
         // A raw proxy may point to direct media, but must not conceal a
         // source-aware job in its target (including nested proxy wrappers).
-        const relayPaths = new Set(['/api/download', '/api/proxy-media', '/api/hls-proxy']);
-        for (let depth = 0; relayPaths.has(parsed.pathname); ++depth) {
+        for (let depth = 0; RELAY_PATHS.has(parsed.pathname); ++depth) {
             const targets = parsed.searchParams.getAll('url');
             if (depth >= 4 || targets.length !== 1 || !targets[0]) return null;
-            parsed = new URL(targets[0], base);
+            parsed = new URL(targets[0], URL_BASE);
             if (isMediaDownloadJob(parsed.href)) return null;
         }
         return url;
     } catch {
         return null;
     }
+}
+
+function containsSourceAwareJob(url: string): boolean {
+    try {
+        let candidate = new URL(url, URL_BASE);
+        for (let depth = 0; depth <= 4; ++depth) {
+            if (isMediaDownloadJob(candidate.href)) return true;
+            if (!RELAY_PATHS.has(candidate.pathname)) return false;
+            const targets = candidate.searchParams.getAll('url');
+            if (targets.length !== 1 || !targets[0]) return false;
+            candidate = new URL(targets[0], URL_BASE);
+        }
+    } catch { /* A malformed media link is not a recoverable job. */ }
+    return false;
+}
+
+/** Resolve the clicked row, not the currently selected row. Exact media links
+ * retain their existing direct/proxy download path. A stale typed job may be
+ * rebuilt only for a known source of that particular row and track. */
+export function scopedRowDownloadUrl(value: string, row: DownloadSourceIdentity, scope: Exclude<DownloadScope, 'result'>, type: MediaDownloadType): string | null {
+    const exact = scope === 'pages' && (!Number.isSafeInteger(row.currentPage) || (row.currentPage ?? 0) <= 0)
+        ? null : scopedDownloadSourceUrl(row, scope);
+    const context = exact || row.url.trim();
+    if (!context) return null;
+    const allowed = scopedParsedMediaUrl(value, context, scope, exact, type);
+    if (allowed) {
+        if (!isMediaDownloadJob(allowed)) return allowed;
+        // Preserve a valid absolute parser job. A relative extraction job
+        // must go to the configured resolver, not the web app's missing API
+        // route. Keep its proven selectors instead of changing quality.
+        if (!exact) return null;
+        const job = new URL(allowed, URL_BASE);
+        const sameApp = allowed.startsWith('/') || (typeof window !== 'undefined' && job.origin === window.location.origin);
+        if (!sameApp) return allowed;
+        const endpoint = buildSourceMediaDownloadUrl({ sourceUrl: exact, type });
+        const configured = new URL(endpoint, URL_BASE);
+        for (const selector of ['quality', 'formatId']) {
+            const parameter = job.searchParams.get(selector);
+            if (parameter !== null) configured.searchParams.set(selector, parameter);
+        }
+        return endpoint.startsWith('/') ? configured.pathname + configured.search : configured.href;
+    }
+    const parsed = parsedMediaUrl(value, context);
+    if (!exact || !parsed || !containsSourceAwareJob(parsed)) return null;
+    // A row has no independent quality picker. Never borrow stale format IDs
+    // or quality selectors from another item when repairing its source job.
+    return buildSourceMediaDownloadUrl({ sourceUrl: exact, type, quality: 'best' });
 }
 
 export function localEngineScopedResult(result: ResultData, scope: DownloadScope, resolverSourceUrl: string | null): ResultData {

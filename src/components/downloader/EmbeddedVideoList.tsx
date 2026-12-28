@@ -6,6 +6,7 @@ import type { EmbeddedVideoInfo } from '@/lib/types';
 import { formatDuration } from '@/lib/utils';
 
 import { CollectionItemActions, type CollectionPreviewMediaType } from './CollectionItemActions';
+import { scopedRowDownloadUrl } from './collection-download-scope';
 import { canPreviewEmbeddedVideoAudio, canPreviewEmbeddedVideoVideo } from './media-preview';
 import { LOAD_MORE_BATCH, useChunkedMobileList } from './use-chunked-mobile-list';
 import { replaceTemplate } from './result-card-utils';
@@ -15,12 +16,16 @@ const DEFAULT_VISIBLE_PARTS = 100;
 
 export function EmbeddedVideoList({
     videos,
+    sourceUrl,
+    platform,
     currentItemId,
     autoScrollKey,
     autoScrollItemId,
     onSelectItem,
 }: {
     videos: EmbeddedVideoInfo[];
+    sourceUrl: string;
+    platform: string;
     currentItemId?: string;
     autoScrollKey?: string;
     autoScrollItemId?: string;
@@ -28,6 +33,12 @@ export function EmbeddedVideoList({
 }) {
     const dict = useDictionary();
     const { loadingKeys, triggerDownload } = useTemporaryDownloadKeys();
+    const downloadRow = (url: string, itemId: string, type: CollectionPreviewMediaType, key: string) => {
+        const allowed = scopedRowDownloadUrl(url, { url: sourceUrl, platform, currentItemId: itemId }, 'season', type);
+        if (!allowed) return false;
+        triggerDownload(allowed, key);
+        return true;
+    };
     const [searchQuery, setSearchQuery] = useState('');
     const containerRef = useRef<HTMLDivElement | null>(null);
     const itemRefs = useRef(new Map<string, HTMLDivElement>());
@@ -160,8 +171,8 @@ export function EmbeddedVideoList({
                                     videoLoading={loadingKeys.has(videoKey)}
                                     audioLoading={loadingKeys.has(audioKey)}
                                     onPlay={(mediaType) => onSelectItem?.(video.id, mediaType)}
-                                    onDownloadVideo={(url) => triggerDownload(url, videoKey)}
-                                    onDownloadAudio={(url) => triggerDownload(url, audioKey)}
+                                    onDownloadVideo={(url) => downloadRow(url, video.id, 'video', videoKey)}
+                                    onDownloadAudio={(url) => downloadRow(url, video.id, 'audio', audioKey)}
                                 />
                             </div>
                         );

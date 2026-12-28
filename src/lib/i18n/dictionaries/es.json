@@ -923,6 +923,7 @@
         "shownItems": "Mostrando {shown}/{total}",
         "collectionSearchPlaceholder": "Buscar por título...",
         "collectionNoSearchResults": "No se encontraron videos de colección coincidentes",
+        "collectionDownloadSourceUnavailable": "No se pudo confirmar el origen de descarga de este elemento. No se inició ninguna descarga. Vuelve a analizar el enlace original.",
         "articleVideoList": "Vídeos del artículo",
         "articleVideoCount": "Total de {count} vídeos",
         "articleVideoUntitled": "Vídeo {index}",

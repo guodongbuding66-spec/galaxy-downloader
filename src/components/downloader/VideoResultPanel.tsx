@@ -309,6 +309,8 @@ export function VideoResultPanel({
                 <MultiPartList
                     key={`pages-${result.url ?? ''}-${result.pages?.length ?? 0}`}
                     pages={result.pages!}
+                    sourceUrl={result.url}
+                    platform={result.platform}
                     currentPage={currentPage?.page}
                     onSelectPage={handleSelectPage}
                 />
@@ -316,6 +318,8 @@ export function VideoResultPanel({
                 <EmbeddedVideoList
                     key={`videos-${result.url ?? ''}-${result.videos?.length ?? 0}`}
                     videos={result.videos!}
+                    sourceUrl={result.url}
+                    platform={result.platform}
                     currentItemId={currentVideo?.id}
                     autoScrollKey={activeListKey}
                     autoScrollItemId={result.currentItemId}
