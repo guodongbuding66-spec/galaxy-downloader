@@ -57,6 +57,14 @@ class EvidenceContract(unittest.TestCase):
             verify_module.verify_checks("parser-refusal", "http-403-html", "EXPECTED_REJECTION",
                 {"parserCalls":["document","next-parser"],"fakeResult":0,"expectedFallback":False})
 
+    def test_collection_exact_assertion_inventory(self):
+        checks={"case/a":True,"case/b":True}
+        expected=(2,hashlib.sha256(b"case/a\ncase/b").hexdigest())
+        verify_module.verify_check_inventory(checks,expected)
+        for invalid in ({"case/a":True,"case/c":True},{"case/a":True,"case/b":1},{"case/a":True,"case/b":False},{"case/a":True}):
+            with self.subTest(invalid=invalid), self.assertRaises(AssertionError):
+                verify_module.verify_check_inventory(invalid,expected)
+
     def test_valid_png_crc_dimensions_and_corruption(self):
         def chunk(kind, value):
             return struct.pack(">I", len(value))+kind+value+struct.pack(">I",zlib.crc32(kind+value))

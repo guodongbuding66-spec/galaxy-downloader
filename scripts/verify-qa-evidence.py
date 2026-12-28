@@ -149,9 +149,163 @@ def verify_readiness(root: Path) -> int:
     return len(records)
 
 
+# Frozen from both actual desktop/mobile reports. The sorted key digest binds
+# the exact assertion ID inventory, not only a count of arbitrary green keys.
+COLLECTION_EXPORT_CHECKS = (143, "e91740c70042bbcf2193f264ef5dc08b685496624f281cc5ac2d3b4b682d8eda")
+COLLECTION_NATIVE_CHECKS = (52, "5b65a77491c5f3fed1f597ae150ef90edf46c1e82dc3dedd4827e100047bf283")
+
+
+def verify_check_inventory(checks, expected):
+    assert isinstance(checks, dict) and len(checks)==expected[0] and all(v is True for v in checks.values())
+    assert hashlib.sha256("\n".join(sorted(checks)).encode()).hexdigest()==expected[1], "Exact collection assertion IDs changed"
+
+
+def verify_collection_export(root: Path, build: dict) -> int:
+    """Re-admit the persisted browser exports and controlled bridge receipts.
+
+    Real browser scripts are an independent prerequisite. In particular a
+    bridge fixture rejects the actual POST, never downloads natively.
+    """
+    from importlib import import_module
+    from urllib.parse import urlsplit
+    media = import_module("test-web-collection-export-identity")
+    native = import_module("test-web-native-collection-dispatch")
+    counts = {"standalone-p2":18,"both-page2":23,"both-season2":33,
+              media.MISSING:19,media.WRONG_JOB:24,media.GENERIC_PAGE:25}
+    expected_shots = {k:("selected","before","after") for k in counts}
+    expected_shots["standalone-p2"] = ("before","after")
+    expected_shots["both-season2"] = ("local-settings-changed","selected","before","after","scope-returned")
+    native_counts = {"ordinary":17,"bili-p2":20,"nonbili-p2":14}
+    identity = {"commit":build["commit"],"tree":build["tree"],"cleanTracked":True}
+    build_sha=hashlib.sha256((root/"build-info.json").read_bytes()).hexdigest()
+    records=[]; chunk=None; app_origin=None; total_screens=total_outputs=0
+
+    def read_report(folder, dims, chunk_key, sha_key, expected_counts, inventory):
+        nonlocal chunk
+        raw=(folder/"report.json").read_bytes(); report=json.loads(raw)
+        assert report["passed"] is True and not report.get("exception") and report["viewport"]==list(dims)
+        assert report["sourceBefore"]==report["sourceAfter"]==identity and report["build"]==build
+        assert report[sha_key]==build_sha
+        current=report[chunk_key]
+        assert current["path"].startswith("/assets/") and current["path"].endswith(".js") and hex_digest(current["sha256"],64)
+        assert chunk is None or chunk==current
+        chunk=current
+        assert tuple(report["cases"])==tuple(expected_counts)
+        verify_check_inventory(report["checks"],inventory)
+        for case,n in expected_counts.items():
+            assert sum(k.startswith(case+"/") for k in report["checks"])==n
+        records.append({"file":f"{folder.name}/report.json","sha256":hashlib.sha256(raw).hexdigest()})
+        return report
+
+    def screenshots(folder, case, actual, suffixes, dims, files):
+        nonlocal total_screens
+        assert actual==[f"{case}-{suffix}.png" for suffix in suffixes]
+        for file in actual:
+            png=(folder/file).read_bytes(); assert png_dimensions(png)==dims; files.add(file)
+            records.append({"file":f"{folder.name}/{file}","sha256":hashlib.sha256(png).hexdigest()})
+            total_screens+=1
+
+    def verify_continuations(scene):
+        nonlocal app_origin
+        assert scene["continued"]
+        origins={x["origin"] for x in scene["continued"]}; assert len(origins)==1
+        value=next(iter(origins)); origin=urlsplit(value)
+        assert origin.scheme=="http" and origin.hostname in ("127.0.0.1","localhost") and origin.port and not origin.username and not origin.password and not origin.path and not origin.query and not origin.fragment
+        assert app_origin is None or app_origin==value; app_origin=value
+        assert all(x["method"] in ("GET","HEAD") and not x["path"].startswith("/api/") for x in scene["continued"])
+
+    def verify_blocked_stats(rows):
+        assert len(rows)==1; row=rows[0]
+        assert row["origin"]==app_origin and row["path"]=="/api/site-stats" and row["method"]=="POST" and row["phase"]=="parse"
+        assert row["bodyAbsent"] is True and row["forwarded"] is False
+
+    for name,dims in (("wide",(1440,900)),("mobile",(390,844))):
+        folder=root/f"collection-export-{name}"
+        report=read_report(folder,dims,"servedExportChunk","localBuildInfoSha256",counts,COLLECTION_EXPORT_CHECKS)
+        assert tuple(counts)==tuple(media.CASES)
+        fixture_data=report["ownedFixture"]
+        assert set(fixture_data)==set(media.ITEMS)
+        assert len({x["video"]["decodedHash"] for x in fixture_data.values()})==4
+        assert len({x["audio"]["sampleRate"] for x in fixture_data.values()})==4
+        files={"report.json"}
+        for case,s in report["cases"].items():
+            wanted=media.CASES[case]
+            assert s["expectedItem"]==wanted and not s.get("exception") and not s.get("blockedPrecondition")
+            assert not s["pageErrors"] and not s["forbiddenMutatingAttempts"]
+            verify_continuations(s)
+            verify_blocked_stats(s["blockedOwnedParseStats"])
+            assert not s["attemptedResolvers"]
+            screenshots(folder,case,s["screenshots"],expected_shots[case],dims,files)
+            if case==media.MISSING:
+                assert s["downloadCount"]==0 and not s["actualExportMedia"] and s["missingSelectedVideoNoArtifact"] is True and not s["selectedResolverResolution"]
+                assert [(x["method"],x["sourceUrl"],x["type"],x["status"]) for x in s["selectedResolverRefusals"]]==[("HEAD",media.PAGE2_SOURCE,"video",405),("GET",media.PAGE2_SOURCE,"video",404)]
+                continue
+            assert not s["selectedResolverRefusals"]
+            if case==media.WRONG_JOB:
+                assert [(x["method"],x["sourceUrl"],x["type"],x["status"]) for x in s["selectedResolverResolution"]]==[("HEAD",media.PAGE2_SOURCE,"video",405),("GET",media.PAGE2_SOURCE,"video",200)]
+            else:
+                assert not s["selectedResolverResolution"]
+            assert s["downloadCount"]==1 and s["actualDecodedIdentityMatches"]==[wanted] and s["actualName"]==media.ITEMS[wanted]["title"]+".mp4"
+            fixture=fixture_data[wanted]; req=s["actualExportMedia"]
+            assert len(req)==2 and {(x["item"],x["kind"],x["status"],x["range"]) for x in req}=={(wanted,"video",200,None),(wanted,"audio",200,None)}
+            assert all(x["bodySha256"]==fixture[x["kind"]]["sha256"] for x in req)
+            file=f"{case}-actual-output.mp4"; p=folder/file; files.add(file)
+            v=media.stream_meta(p,"video"); a=media.stream_meta(p,"audio")
+            assert s["actualProbe"]=={"video":v,"audio":a} and v["sha256"]==s["actualFileSha256"] and v["size"]==s["actualFileSize"]
+            assert v["decodedHash"]==fixture["video"]["decodedHash"] and v["firstRgb"]==fixture["video"]["firstRgb"]
+            assert (v["width"],v["height"])==media.ITEMS[wanted]["size"] and v["codec"]=="h264" and v["frames"]==24 and abs(v["duration"]-3)<.1
+            assert a["codec"]=="aac" and abs(a["duration"]-3)<.1 and a["sampleRate"]==media.ITEMS[wanted]["rate"] and a["pcm"]["peak"]<=1
+            ff=media.probe(p); source=None if case==media.GENERIC_PAGE else "Source: "+(media.SOURCE if case=="standalone-p2" else media.SEASON2_SOURCE if case=="both-season2" else media.PAGE2_SOURCE)
+            assert len(ff["streams"])==2 and ff["format"].get("tags",{}).get("comment")==s["actualSourceComment"]==source
+            records.append({"file":f"{folder.name}/{file}","sha256":v["sha256"]}); total_outputs+=1
+        assert {p.name for p in folder.iterdir()}==files
+
+        folder=root/f"collection-native-{name}"
+        report=read_report(folder,dims,"servedChunk","buildInfoSha256",native_counts,COLLECTION_NATIVE_CHECKS)
+        assert tuple(native_counts)==tuple(native.CASES)
+        files={"report.json"}
+        for case,s in report["cases"].items():
+            assert not s.get("exception") and not s.get("clickReadError") and not s["pageErrors"] and not s["downloads"]
+            assert not any(x["method"] not in ("GET","HEAD","OPTIONS") for x in s["blocked"])
+            assert not any(str(x.get("url","")).startswith("galaxy-downloader:") for x in s["cdp"]+s["navigation"])
+            verify_continuations(s)
+            verify_blocked_stats([x for x in s["optional"] if x["method"]=="POST"])
+            assert s["bridgeStatus"] and all(x["path"]=="/status" and x["method"]=="GET" for x in s["bridgeStatus"])
+            hit=s["hitProbes"]
+            assert len(hit)==(3 if case=="bili-p2" else 2) and all(x["stableCenterHit"] is True for x in hit)
+            if case!="ordinary":
+                assert any(x["trusted"] is True and x["name"]=="播放音频: "+native.P2 for x in s["clicks"])
+            if case=="nonbili-p2":
+                assert not s["nativePosts"] and s["actualNativeControls"]=={"headingCount":0,"launch":0,"enabledVisibleLaunch":[],"enabledVisibleModes":[]}
+                suffixes=("selected-browser-control","unavailable-native")
+            else:
+                posts=s["nativePosts"]; assert len(posts)==1
+                post=posts[0]; target=urlsplit(post["origin"])
+                assert target.scheme=="http" and target.hostname in ("127.0.0.1","localhost") and target.port==17836 and post["path"]=="/download" and post["method"]=="POST" and post["phase"]=="native"
+                assert post["status"]==400 and post["forwarded"] is False and post["body"]==s["actualPost"]
+                body=post["body"]; multipart=case=="bili-p2"
+                assert body["sourceUrl"]==(native.BILI+"?p=2" if multipart else native.ORDINARY)
+                assert body["displayTitle"]==(native.P2 if multipart else "Owned ordinary result") and body["collectionMode"]==("selected" if multipart else "single") and body["playlist"] is False
+                assert (body.get("selectedItems")==[2] if multipart else body.get("selectedItems") in (None,[]))
+                assert body["browser"]=="none" and body["includeAudio"] is True
+                assert any(x["trusted"] is True and x["name"]=="下载最终成品" for x in s["clicks"])
+                suffixes=("selected-browser-control","native-before","native-rejected")
+            # CDP may report logical OPTIONS. They are not a native download;
+            # only the actual intercepted POST receipts above prove rejection.
+            screenshots(folder,case,s["screens"],suffixes,dims,files)
+        assert {p.name for p in folder.iterdir()}==files
+
+    assert total_screens==54 and total_outputs==10
+    (root/"collection-export-hashes.json").write_text(json.dumps(records,indent=2)+"\n")
+    print("collection-export: 286 real export checks, 104 controlled bridge checks, 54 complete screenshots, 10 re-decoded MP4s, 2 expected missing-media refusals; 4 native POST fixtures rejected, not native downloads")
+    return total_screens
+
+
 def verify(root: Path, suite: str) -> int:
     build = json.loads((root / "build-info.json").read_text())
     assert hex_digest(build.get("commit"),40) and hex_digest(build.get("tree"),40) and build.get("trackedChanges") is False, build
+    if suite=="collection-export":
+        return verify_collection_export(root,build)
     if suite in ("batch","readiness"):
         total = verify_batch(root) if suite=="batch" else verify_readiness(root)
         print(f"{suite}: {total} consistent screenshots; build {build['commit']}")
@@ -187,6 +341,6 @@ def verify(root: Path, suite: str) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--suite", choices=(*EXPECTED,"batch","readiness"), required=True)
+    parser.add_argument("--suite", choices=(*EXPECTED,"batch","readiness","collection-export"), required=True)
     args = parser.parse_args()
     verify(args.root, args.suite)
