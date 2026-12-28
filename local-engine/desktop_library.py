@@ -29,6 +29,16 @@ _AVAILABILITY_IDS = ("all", "available", "missing")
 _AVAILABILITY_LABELS = {"all": "全部文件", "available": "本地可用", "missing": "文件缺失"}
 
 
+def _query_library_items(engine_module, query: str, media_type: str | None, availability: str):
+    # Keep the canonical filter IDs from the actual readonly controls.
+    # The library must filter before its 200/500 result window so an older
+    # matching file is not silently hidden behind unrelated newer files.
+    available = {"all": None, "available": True, "missing": False}[availability]
+    if query:
+        return search_media_items(engine_module, query, limit=500, media_type=media_type, available=available)
+    return list_media_items(engine_module, limit=500, media_type=media_type, available=available)
+
+
 class _LibraryFilterChoice:
     """Keep a stable filter ID; the readonly combobox projects labels by index."""
 
@@ -481,10 +491,9 @@ def _show_media_library(window, engine_module) -> None:
                 messagebox.showwarning(engine_module.APP_NAME, f"媒体库同步失败：\n{exc}", parent=dialog)
         query = search_var.get().strip()
         media_type = type_choice.id
+        availability = availability_choice.id
         try:
-            items = search_media_items(engine_module, query, limit=500) if query else list_media_items(engine_module, limit=500, media_type=media_type)
-            if query and media_type:
-                items = [item for item in items if item.get("mediaType") == media_type]
+            items = _query_library_items(engine_module, query, media_type, availability)
             summary = media_library_summary(engine_module)
         except Exception as exc:  # noqa: BLE001
             items = []
@@ -492,12 +501,6 @@ def _show_media_library(window, engine_module) -> None:
             # Keep the concise localized status readable. An explicit sync
             # still reports the original technical error in its warning.
             set_summary("媒体库不可用 · 无法读取本地记录", failed=True)
-        availability = availability_choice.id
-        if availability == "available":
-            items = [item for item in items if item.get("available")]
-        elif availability == "missing":
-            items = [item for item in items if not item.get("available")]
-
         for iid in tree.get_children():
             tree.delete(iid)
         item_by_iid.clear()

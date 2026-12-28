@@ -312,50 +312,77 @@ def _public_row(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _query_media_items(
+    engine_module, *, text: str, limit: int, offset: int,
+    media_type: str | None, available: bool | None,
+) -> list[dict[str, Any]]:
+    """Apply all predicates before the bounded result window.
+
+    A deterministic ID tail only resolves ties between equal prior sort
+    keys. It doesn't alter their chronological priority.
+    """
+    predicates = []
+    params: list[object] = []
+    if text:
+        # Bound the normalized query before escaping. Cutting an already
+        # escaped pattern can split a literal wildcard/backslash at the limit.
+        escaped = text[:160].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        predicates.append(
+            "(" + " OR ".join(f"{field} LIKE ? ESCAPE '\\'" for field in
+                              ("title", "file_name", "source_host", "tags_json")) + ")"
+        )
+        params.extend([pattern] * 4)
+    if media_type in {"video", "audio", "image", "other"}:
+        predicates.append("media_type=?")
+        params.append(media_type)
+    if available is not None:
+        predicates.append("available=?")
+        params.append(int(available))
+    where = " WHERE " + " AND ".join(predicates) if predicates else ""
+    params.extend((limit, offset))
+    with _LIBRARY_LOCK, closing(_connect(engine_module)) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM media_items{where} "
+            "ORDER BY finished_at DESC, created_at DESC, id ASC LIMIT ? OFFSET ?",
+            params,
+        ).fetchall()
+    return [_public_row(row) for row in rows]
+
+
 def list_media_items(
     engine_module,
     *,
     limit: int = 100,
     offset: int = 0,
     media_type: str | None = None,
+    available: bool | None = None,
 ) -> list[dict[str, Any]]:
-    safe_limit = max(1, min(int(limit), 500))
-    safe_offset = max(0, int(offset))
-    params: list[object] = []
-    where = ""
-    if media_type in {"video", "audio", "image", "other"}:
-        where = " WHERE media_type=?"
-        params.append(media_type)
-    params.extend((safe_limit, safe_offset))
-    with _LIBRARY_LOCK, closing(_connect(engine_module)) as connection:
-        rows = connection.execute(
-            f"SELECT * FROM media_items{where} ORDER BY finished_at DESC, created_at DESC LIMIT ? OFFSET ?",
-            params,
-        ).fetchall()
-    return [_public_row(row) for row in rows]
+    return _query_media_items(
+        engine_module, text="", limit=max(1, min(int(limit), 500)),
+        offset=max(0, int(offset)), media_type=media_type, available=available,
+    )
 
 
-def search_media_items(engine_module, query: object, *, limit: int = 100) -> list[dict[str, Any]]:
+def search_media_items(
+    engine_module, query: object, *, limit: int = 100, offset: int = 0,
+    media_type: str | None = None, available: bool | None = None,
+) -> list[dict[str, Any]]:
     text = " ".join(str(query or "").split()).strip()
     if not text:
-        return list_media_items(engine_module, limit=limit)
-    safe_limit = max(1, min(int(limit), 200))
-    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")[:160]
-    pattern = f"%{escaped}%"
-    with _LIBRARY_LOCK, closing(_connect(engine_module)) as connection:
-        rows = connection.execute(
-            """
-            SELECT * FROM media_items
-            WHERE title LIKE ? ESCAPE '\\'
-               OR file_name LIKE ? ESCAPE '\\'
-               OR source_host LIKE ? ESCAPE '\\'
-               OR tags_json LIKE ? ESCAPE '\\'
-            ORDER BY finished_at DESC, created_at DESC
-            LIMIT ?
-            """,
-            (pattern, pattern, pattern, pattern, safe_limit),
-        ).fetchall()
-    return [_public_row(row) for row in rows]
+        return list_media_items(
+            engine_module, limit=limit, offset=offset, media_type=media_type, available=available,
+        )
+    # The original 200-result search ceiling is a total result window, not
+    # a per-page allowance. Apply it after filtering the matching records.
+    safe_offset = max(0, int(offset))
+    if safe_offset >= 200:
+        return []
+    safe_limit = min(max(1, int(limit)), 200 - safe_offset)
+    return _query_media_items(
+        engine_module, text=text, limit=safe_limit, offset=safe_offset,
+        media_type=media_type, available=available,
+    )
 
 
 def media_library_summary(engine_module) -> MediaLibrarySummary:

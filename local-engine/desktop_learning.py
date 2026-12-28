@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk
 from typing import Any
 
@@ -196,18 +197,61 @@ def _show_learning(window, engine_module) -> None:
 
     shell = tk.Frame(dialog, bg=ui.BG, padx=18, pady=16)
     shell.pack(fill="both", expand=True)
-    ui._label(shell, "课程与复习", size=16, weight="bold", bg=ui.BG).pack(anchor="w")
-    ui._label(
-        shell,
-        "授权课程下载 · 章节课时 · 时间戳笔记 · 进度 · Flashcards / Spaced Repetition",
-        size=8,
-        color=ui.MUTED,
-        bg=ui.BG,
-    ).pack(anchor="w", pady=(3, 10))
+    shell_title = ui._label(shell, "课程与复习", size=16, weight="bold", bg=ui.BG)
+    shell_title.pack(anchor="w")
+    full_intro = "授权课程下载 · 章节课时 · 时间戳笔记 · 进度 · Flashcards / Spaced Repetition"
+    compact_intro = "授权课程下载 · 章节课时 · 时间戳笔记 · 进度 · 间隔复习"
+    introduction = ui._label(shell, full_intro, size=8, color=ui.MUTED, bg=ui.BG,
+                             anchor="w", justify="left", wraplength=800)
+    introduction.pack(fill="x", pady=(3, 10))
+    intro_metrics = tkfont.Font(master=dialog, font=introduction.cget("font"))
+
+    def fit_learning_intro(event):
+        width = max(1, event.width - 4)
+        wanted = full_intro if intro_metrics.measure(full_intro) <= width else compact_intro
+        if introduction.cget("text") != wanted:
+            introduction.configure(text=wanted)
+        if introduction.winfo_pixels(introduction.cget("wraplength")) != width:
+            introduction.configure(wraplength=width)
+
+    introduction.bind("<Configure>", fit_learning_intro, add="+")
+    compact_shell = None
+    notebook = None
+
+    def fit_learning_shell(event):
+        nonlocal compact_shell
+        if event.widget not in (dialog, notebook):
+            return
+        height = event.height if event.widget is dialog else dialog.winfo_height()
+        compact = height < 700 and float(dialog.tk.call("tk", "scaling")) > 1.8
+        selected = notebook.select() if notebook is not None else ""
+        compact_navigation = bool(compact and selected and notebook.tab(selected,"text")=="导航 / 字幕")
+        presentation = (compact,compact_navigation)
+        if presentation != compact_shell:
+            compact_shell = presentation
+            shell.configure(pady=6 if compact_navigation else 8 if compact else 16)
+            introduction.pack_configure(pady=(0,4) if compact_navigation else (2,6) if compact else (3,10))
+            # The window title and selected navigation tab already identify
+            # this workspace. Keep both explanations and every action, not
+            # the duplicate display headline in the physically short view.
+            if compact_navigation:
+                shell_title.pack_forget()
+            elif not shell_title.winfo_manager():
+                shell_title.pack(before=introduction,anchor="w")
+
+    dialog.bind("<Configure>", fit_learning_shell, add="+")
 
     api = _api(engine_module)
-    notebook = ttk.Notebook(shell)
+    style = ttk.Style(dialog)
+    notebook_style = "Galaxy.Learning.TNotebook"
+    style.configure(notebook_style, background=ui.BG, bordercolor=ui.BORDER, borderwidth=0)
+    style.configure(notebook_style+".Tab", font=ui.font("body_sm"), background=ui.PANEL_2,
+                    foreground=ui.MUTED, bordercolor=ui.BORDER, padding=(10, 5))
+    style.map(notebook_style+".Tab", background=[("selected",ui.COLOR["selection_fill"]),("active",ui.PANEL_3)],
+              foreground=[("selected",ui.COLOR["selection_text"]),("active",ui.TEXT)])
+    notebook = ttk.Notebook(shell, style=notebook_style)
     notebook.pack(fill="both", expand=True)
+    notebook.bind("<<NotebookTabChanged>>",fit_learning_shell,add="+")
     courses_tab = tk.Frame(notebook, bg=ui.PANEL, padx=14, pady=14)
     notebook.add(courses_tab, text="课程")
     cards_tab = tk.Frame(notebook, bg=ui.PANEL, padx=14, pady=14)

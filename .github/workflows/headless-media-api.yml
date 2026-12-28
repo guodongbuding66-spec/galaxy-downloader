@@ -6,6 +6,9 @@ on:
     paths:
       - 'local-engine/headless_api.py'
       - 'local-engine/headless_media_api.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/desktop_library.py'
+      - 'scripts/test-local-media-library-query.py'
       - 'scripts/test-local-headless-media-api.py'
       - '.github/workflows/headless-media-api.yml'
   push:
@@ -14,6 +17,9 @@ on:
     paths:
       - 'local-engine/headless_api.py'
       - 'local-engine/headless_media_api.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/desktop_library.py'
+      - 'scripts/test-local-media-library-query.py'
       - 'scripts/test-local-headless-media-api.py'
       - '.github/workflows/headless-media-api.yml'
 
@@ -48,3 +54,6 @@ jobs:
 
       - name: Run media API contract
         run: python scripts/test-local-headless-media-api.py
+
+      - name: Verify bounded compound library queries on real SQLite
+        run: python -B scripts/test-local-media-library-query.py --out "${{ runner.temp }}/media-query-report.json"

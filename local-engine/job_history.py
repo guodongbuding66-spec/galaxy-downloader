@@ -180,6 +180,37 @@ def _safe_retry_payload(value: object) -> dict[str, Any]:
                 continue
             continue
         result[key] = None if raw is None else _safe_text(raw, 120)
+    # Only the native Quick intent has the stronger format/login contract.
+    # Preserve its opaque validated IDs on an original-parameters retry,
+    # not URLs, selector expressions, or any extra authentication data.
+    # An incomplete/corrupt Quick record cannot silently become a generic
+    # retry that lets a profile choose a browser or an unrelated format.
+    if value.get("quickFormatIntent") is True:
+        from media_format_catalog import MediaFormatError, validate_format_id
+        try:
+            selected = {}
+            for key in ("videoFormatId", "audioFormatId"):
+                raw = value.get(key)
+                if raw is not None and not isinstance(raw, str):
+                    return {}
+                selected[key] = validate_format_id(raw) if raw is not None else None
+        except MediaFormatError:
+            return {}
+        video, audio = selected["videoFormatId"], selected["audioFormatId"]
+        muxed, include_audio = value.get("selectedVideoHasAudio"), value.get("includeAudio")
+        browser, profile_id = value.get("browser"), value.get("downloadProfileId", "")
+        if (not (video or audio) or type(muxed) is not bool or type(include_audio) is not bool
+                or (muxed and (not video or audio)) or include_audio != bool(audio or muxed)
+                or not isinstance(browser, str) or browser not in {"none", "edge", "chrome", "firefox", "brave"}
+                or not isinstance(profile_id, str) or (profile_id and not re.fullmatch(r"[a-f0-9]{32}", profile_id))):
+            return {}
+        result.update(selected, quickFormatIntent=True, selectedVideoHasAudio=muxed,
+                      downloadProfileId=profile_id)
+        # A format ID of up to 128 characters can be the exact display
+        # quality fallback when the extractor supplied no height/bitrate.
+        for key in ("videoQuality", "audioQuality"):
+            if key in value:
+                result[key] = _safe_text(value[key], 128)
     batch_id, batch_index, batch_size = batch_identity_from_payload(result)
     result.pop("batchId", None)
     result.pop("batchIndex", None)

@@ -22,6 +22,7 @@ _BROWSER_LABELS = {
 }
 _BROWSER_BY_KEY = {value: label for label, value in _BROWSER_LABELS.items()}
 _AUTO_PROFILE_LABEL = "自动匹配"
+_QUICK_PROFILE_PRECEDENCE = "本次格式与登录环境优先，下载方案补充其余设置；仅主动选择浏览器才读取 Cookie。"
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,9 @@ def build_quick_download_payload(
 
     payload: dict[str, Any] = {
         "sourceUrl": preview.source_url,
+        # The user has made an exact media/login choice in this native
+        # workbench. A profile can supply defaults for other settings.
+        "quickFormatIntent": True,
         "browser": browser if browser in _BROWSER_BY_KEY else "none",
         "collectionMode": "single",
         "includeSubtitle": False,
@@ -893,7 +897,7 @@ def _build_quick_panel(window, engine_module) -> None:
     ).pack(side="left")
     ui._label(
         options,
-        "自动按网址规则匹配；手动选择的方案优先。仅主动选择登录环境时才读取浏览器 Cookie。",
+        _QUICK_PROFILE_PRECEDENCE,
         size=7,
         color=ui.SUBTLE,
         bg=ui.PANEL_2,

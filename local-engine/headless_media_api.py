@@ -109,13 +109,11 @@ class HeadlessMediaApi:
         text = _safe_query(query)
 
         if text:
-            # Search has an intentional 200-row ceiling. Fetch only the bounded
-            # window needed for pagination, then apply media-type filtering.
-            fetch_limit = min(200, safe_limit + min(safe_offset, 199))
-            rows = search_media_items(self.context, text, limit=fetch_limit)
-            if safe_type is not None:
-                rows = [item for item in rows if item.get("mediaType") == safe_type]
-            items = rows[safe_offset : safe_offset + safe_limit]
+            # The shared query applies the requested media type before its
+            # original total 200-result window and pagination.
+            items = search_media_items(
+                self.context, text, limit=safe_limit, offset=safe_offset, media_type=safe_type,
+            )
         else:
             items = list_media_items(
                 self.context,

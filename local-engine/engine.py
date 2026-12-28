@@ -1104,6 +1104,12 @@ class EngineWindow(tk.Tk):
             # immutable native Job, not only the public profile ID.
             payload = dict(job_to_payload(self.job))
             payload.update(asdict(self.job))
+            # Quick intent only governs profile normalization. At this
+            # boundary the actual stream/login/output values are resolved;
+            # keep existing output receipt identities unchanged and hash
+            # those effective values, not the UI provenance marker.
+            payload.pop("quickFormatIntent", None)
+            payload.pop("quick_format_intent", None)
             session = MediaOutputSession(default_download_dir(),
                                          state_dir(sys.modules[__name__]), payload,
                                          VERSION, self.cancel_event.is_set)

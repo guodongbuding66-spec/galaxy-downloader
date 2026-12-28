@@ -45,10 +45,16 @@ def run(a):
           {'id':'c','title':'Gamma','mediaType':'audio','available':True},
           {'id':'d','title':'Delta','mediaType':'image','available':False}]
     original_rows=copy.deepcopy(rows);calls=[];state={'error':False};sync_calls=[]
-    def list_stub(_engine,*,limit=500,media_type=None):
-        calls.append(('list',media_type));return [dict(row) for row in rows if media_type is None or row['mediaType']==media_type]
-    def search_stub(_engine,query,*,limit=500):
-        calls.append(('search',query));return [dict(row) for row in rows if query.casefold() in row['title'].casefold()]
+    def subset(media_type,available):
+        return [dict(row) for row in rows
+                if (media_type is None or row['mediaType']==media_type)
+                and (available is None or row['available'] is available)]
+    def list_stub(_engine,*,limit=500,media_type=None,available=None):
+        calls.append(('list',media_type,available));return subset(media_type,available)[:limit]
+    def search_stub(_engine,query,*,limit=500,media_type=None,available=None):
+        calls.append(('search',query,media_type,available));return [
+            row for row in subset(media_type,available) if query.casefold() in row['title'].casefold()
+        ][:limit]
     def summary_stub(_engine):
         if state['error']:raise RuntimeError('Synthetic summary display failure')
         return SimpleNamespace(total=4,available=2,missing=2,video=2,audio=1)
@@ -88,8 +94,8 @@ def run(a):
         def record(name,expected):
             actual=titles();check(name,actual==expected);observations[name]={'titles':actual,'type':typ.get(),'availability':availability.get(),'last_query':calls[-1] if calls else None}
         def write(combo,value):dialog.setvar(combo['textvariable'],value);settle(.14)
-        record('default_all',['Alpha','Beta','Gamma','Delta']);check('normal_initial_canonical',calls[-1]==('list',None));shot('01-zh-all')
-        choose(typ,'视频');record('physical_video',['Alpha','Beta']);check('video_canonical',calls[-1]==('list','video'))
+        record('default_all',['Alpha','Beta','Gamma','Delta']);check('normal_initial_canonical',calls[-1]==('list',None,None));shot('01-zh-all')
+        choose(typ,'视频');record('physical_video',['Alpha','Beta']);check('video_canonical',calls[-1]==('list','video',None))
         choose(availability,'文件缺失');record('physical_missing_video',['Beta'])
         # Select the only visible row by actual mouse, then reject unknown
         # display values without re-querying, changing selection or widening.
@@ -97,9 +103,9 @@ def run(a):
         write(typ,'Video');record('unknown_type_no_broadening',['Beta']);check('unknown_type_restores_display',typ.get()=='视频' and tree.selection()==before_sel and len(calls)==before_calls)
         write(availability,'Available locally');record('unknown_availability_no_broadening',['Beta']);check('unknown_availability_restores_display',availability.get()=='文件缺失' and tree.selection()==before_sel and len(calls)==before_calls);shot('02-reject-unknown-zh')
         choose(typ,'全部');record('accepted_type_selection_preserved',['Beta','Delta']);check('same_selected_identity',bool(tree.selection()) and str(tree.item(tree.selection()[0],'values')[-1])=='Beta')
-        choose(availability,'全部文件');choose(typ,'音频');record('physical_audio',['Gamma']);check('audio_canonical',calls[-1]==('list','audio'))
-        choose(typ,'图片');record('physical_image',['Delta']);check('image_canonical',calls[-1]==('list','image'))
-        choose(typ,'其他');record('physical_other_empty',[]);check('other_canonical',calls[-1]==('list','other'))
+        choose(availability,'全部文件');choose(typ,'音频');record('physical_audio',['Gamma']);check('audio_canonical',calls[-1]==('list','audio',None))
+        choose(typ,'图片');record('physical_image',['Delta']);check('image_canonical',calls[-1]==('list','image',None))
+        choose(typ,'其他');record('physical_other_empty',[]);check('other_canonical',calls[-1]==('list','other',None))
         # Actual keyboard changes a readonly combobox option, rather than
         # writing a variable directly. Keep the previous mouse gates too.
         choose(typ,'全部');typ.focus_force();settle(.04);inp.key('Down');settle(.12)
@@ -108,21 +114,21 @@ def run(a):
         # option. Use its genuine keyboard navigation and confirmation.
         if int(typ.tk.call('winfo','ismapped',popup)):
             inp.key('Home');settle(.04);inp.key('Down');settle(.04);inp.key('Return');settle(.16)
-        record('keyboard_video',['Alpha','Beta']);check('keyboard_value_canonical',typ.get()=='视频' and calls[-1]==('list','video'))
+        record('keyboard_video',['Alpha','Beta']);check('keyboard_value_canonical',typ.get()=='视频' and calls[-1]==('list','video',None))
         # Search intersection, empty result, and actual keyboard input.
         choose(availability,'本地可用');record('physical_available_video',['Alpha']);search.focus_force();settle(.05)
         for ch in 'gamma':inp.key(ch);settle(.03)
-        record('search_intersection_empty',[]);check('search_called',calls[-1]==('search','gamma'))
+        record('search_intersection_empty',[]);check('search_called',calls[-1]==('search','gamma','video',True))
         for _ in range(5):inp.key('BackSpace');settle(.03)
         record('clear_search_keeps_filters',['Alpha']);shot('03-zh-filter-intersection')
         # Fixture-only alternate labels in the same canonical order. No
         # language setting or English product UI is introduced.
         en_type=('All','Video','Audio','Image','Other');en_available=('All files','Available locally','Missing files')
         typ.configure(values=en_type);availability.configure(values=en_available)
-        choose(typ,'Video');choose(availability,'Missing files');record('fixture_en_video_missing',['Beta']);check('en_video_canonical',calls[-1]==('list','video'));shot('04-en-fixture-only')
-        choose(typ,'Image');record('fixture_en_image_missing',['Delta']);check('en_image_canonical',calls[-1]==('list','image'))
+        choose(typ,'Video');choose(availability,'Missing files');record('fixture_en_video_missing',['Beta']);check('en_video_canonical',calls[-1]==('list','video',False));shot('04-en-fixture-only')
+        choose(typ,'Image');record('fixture_en_image_missing',['Delta']);check('en_image_canonical',calls[-1]==('list','image',False))
         choose(availability,'Available locally');record('fixture_en_image_no_local',[])
-        choose(typ,'Audio');record('fixture_en_audio_available',['Gamma']);check('en_audio_canonical',calls[-1]==('list','audio'))
+        choose(typ,'Audio');record('fixture_en_audio_available',['Gamma']);check('en_audio_canonical',calls[-1]==('list','audio',True))
         before_calls=len(calls);write(typ,'Bogus type');write(availability,'Bogus availability');record('fixture_unknown_no_broadening',['Gamma']);check('fixture_unknown_restores_display',typ.get()=='Audio' and availability.get()=='Available locally' and len(calls)==before_calls)
         typ.configure(values=('All','Audio','Audio','Image','Other'));write(typ,'Audio');record('fixture_duplicate_labels_rejected',['Gamma']);check('fixture_duplicate_projection_restored',tuple(typ['values'])==en_type and typ.get()=='Audio' and len(calls)==before_calls)
         availability.configure(values=('All files',));write(availability,'All files');record('fixture_short_projection_rejected',['Gamma']);check('fixture_short_projection_restored',tuple(availability['values'])==en_available and availability.get()=='Available locally' and len(calls)==before_calls);shot('05-en-invalid-projection')

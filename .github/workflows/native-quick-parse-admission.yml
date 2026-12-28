@@ -10,6 +10,7 @@ on:
       - 'local-engine/desktop_clipboard.py'
       - 'local-engine/desktop_preview_handoff.py'
       - 'local-engine/entrypoint.py'
+      - 'local-engine/engine.py'
       - 'local-engine/bridge.py'
       - 'local-engine/parse_cancellation.py'
       - 'local-engine/http_open_gate.py'
@@ -18,6 +19,13 @@ on:
       - 'scripts/test-local-*parse-cancellation.py'
       - 'scripts/test-native-quick-parse-admission.py'
       - 'scripts/test-native-quick-format-identity.py'
+      - 'local-engine/download_profiles.py'
+      - 'local-engine/download_profile_policy.py'
+      - 'local-engine/exact_format_policy.py'
+      - 'local-engine/job_history.py'
+      - 'scripts/test-local-quick-profile-intent.py'
+      - 'scripts/test-local-quick-output-identity.py'
+      - 'scripts/test-native-quick-profile-intent.py'
       - 'local-engine/media_format_catalog.py'
       - 'scripts/test-native-original-image-admission.py'
       - 'scripts/native_test_runtime.py'
@@ -32,6 +40,7 @@ on:
       - 'local-engine/desktop_clipboard.py'
       - 'local-engine/desktop_preview_handoff.py'
       - 'local-engine/entrypoint.py'
+      - 'local-engine/engine.py'
       - 'local-engine/bridge.py'
       - 'local-engine/parse_cancellation.py'
       - 'local-engine/http_open_gate.py'
@@ -40,6 +49,13 @@ on:
       - 'scripts/test-local-*parse-cancellation.py'
       - 'scripts/test-native-quick-parse-admission.py'
       - 'scripts/test-native-quick-format-identity.py'
+      - 'local-engine/download_profiles.py'
+      - 'local-engine/download_profile_policy.py'
+      - 'local-engine/exact_format_policy.py'
+      - 'local-engine/job_history.py'
+      - 'scripts/test-local-quick-profile-intent.py'
+      - 'scripts/test-local-quick-output-identity.py'
+      - 'scripts/test-native-quick-profile-intent.py'
       - 'local-engine/media_format_catalog.py'
       - 'scripts/test-native-original-image-admission.py'
       - 'scripts/native_test_runtime.py'
@@ -115,6 +131,32 @@ jobs:
           for theme in dark light; do
             export GALAXY_LOCAL_BRIDGE_PORT="$port"
             xvfb-run -a -s "-screen 0 $screen" python scripts/test-native-quick-format-identity.py --theme "$theme" --scale "${{ matrix.scale }}" --geometry "$geometry" --out "${{ runner.temp }}/quick-admission/format-identity-$theme"
+            port=$((port+1))
+          done
+      - name: Quick profile intent, actual options and persisted retry
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" all_proxy="$ALL_PROXY" no_proxy="$NO_PROXY"
+          python scripts/test-local-quick-profile-intent.py --history-retry --out "${{ runner.temp }}/quick-admission/profile-intent-contract/report.json"
+          python scripts/test-local-quick-output-identity.py --out "${{ runner.temp }}/quick-admission/profile-output-identity/report.json"
+          port=18270
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          if [ "${{ matrix.profile }}" = '200' ]; then
+            screen=1024x768x24
+            geometry=990x680
+          else
+            screen=1440x960x24
+            geometry=1366x900
+          fi
+          for theme in dark light; do
+            export GALAXY_LOCAL_BRIDGE_PORT="$port"
+            xvfb-run -a -s "-screen 0 $screen" python scripts/test-native-quick-profile-intent.py --expect-commit "$commit" --expect-tree "$tree" --theme "$theme" --scale "${{ matrix.scale }}" --geometry "$geometry" --out "${{ runner.temp }}/quick-admission/profile-intent-$theme"
             port=$((port+1))
           done
       - name: Original-image real HTTP, cancellation, stale receipt and root close

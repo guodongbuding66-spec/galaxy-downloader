@@ -150,7 +150,12 @@ def _sync_audio_control(window) -> None:
     elif mode == "separate":
         window._quick_audio_combo.configure(state="readonly")
         if hint_var is not None:
-            hint_var.set("当前视频为独立视频流，可选择音频轨道后由 FFmpeg 合并。")
+            if not preview.video_options:
+                hint_var.set("当前仅提供音频格式，可直接选择所需音轨下载。")
+            elif video is None:
+                hint_var.set("请先选择视频格式，再选择所需的独立音轨。")
+            else:
+                hint_var.set("当前视频为独立视频流，可选择音频轨道后由 FFmpeg 合并。")
     else:
         window._quick_audio_combo.configure(state="disabled")
         if hint_var is not None:

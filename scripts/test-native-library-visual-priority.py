@@ -80,8 +80,14 @@ def run(args):
         {"id":"b","title":common+"最终版本 B","fileName":"synthetic-only-B.png","mediaType":"image","sourceHost":"fixture.example.invalid","sourceUrl":"https://example.invalid/b","sizeBytes":2048,"available":True,"tags":["测试"],"finishedAt":"2026-12-25T13:10:10Z"},
         {"id":"c","title":"自造静音测试片段（仅UI数据）","fileName":"synthetic.mp4","mediaType":"video","sourceHost":"fixture.example.invalid","sourceUrl":"https://example.invalid/c","sizeBytes":4096,"durationSeconds":3,"videoQuality":"1080p","available":False,"tags":[],"finishedAt":"2026-12-24T10:30:00Z"},
     ]
-    def fake_list(_engine,limit=500,media_type=None):return [dict(x) for x in records if not media_type or media_type==x["mediaType"]][:limit]
-    def fake_search(_engine,query,limit=500):return [dict(x) for x in records if query.casefold() in x["title"].casefold() or query.casefold() in x["fileName"].casefold()][:limit]
+    def subset(media_type,available):
+        return [dict(x) for x in records if (not media_type or media_type==x["mediaType"])
+                and (available is None or available is x["available"])]
+    def fake_list(_engine,limit=500,media_type=None,available=None):return subset(media_type,available)[:limit]
+    def fake_search(_engine,query,limit=500,media_type=None,available=None):return [
+        x for x in subset(media_type,available)
+        if query.casefold() in x["title"].casefold() or query.casefold() in x["fileName"].casefold()
+    ][:limit]
     def fake_summary(_engine):return SimpleNamespace(total=len(records),available=sum(x["available"] for x in records),missing=sum(not x["available"] for x in records),video=sum(x["mediaType"]=="video" for x in records),audio=sum(x["mediaType"]=="audio" for x in records))
     try:
         with patch.object(library,"list_media_items",side_effect=fake_list),patch.object(library,"search_media_items",side_effect=fake_search),patch.object(library,"media_library_summary",side_effect=fake_summary),patch.object(library,"sync_media_library",return_value=None):

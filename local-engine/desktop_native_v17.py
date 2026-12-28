@@ -1443,7 +1443,7 @@ def _build_quick_panel_v17(window, engine_module) -> None:
 
     footer = tk.Frame(preview_panel, bg=ui.PANEL_3)
     footer.pack(fill="x", pady=(12, 0))
-    footer_note = _label(footer, "优先真实 format_id；商品图会尝试原尺寸 CDN 变体并自动回退。",
+    footer_note = _label(footer, quick._QUICK_PROFILE_PRECEDENCE + " 商品图尝试原尺寸 CDN 并自动回退。",
                          size="body_sm", color=ui.SUBTLE, bg=ui.PANEL_3,
                          wraplength=620, anchor="w", justify="left")
     footer_note.pack(fill="x", pady=(0, 6))
