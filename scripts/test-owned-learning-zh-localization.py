@@ -100,13 +100,15 @@ def run(args):
                 # Require specific built-in Chinese meaning, and forbid the old
                 # English phrase even if user content is mixed-language.
                 raw=l.get_attribute(attr) if l.count()==1 and attr else l.inner_text() if l.count()==1 else None
-                if n=='notes_ready_status':
-                    # The preceding real search clear can trigger the existing
-                    # notes observer. Prior same-item rows remain visible while
-                    # resume/list GETs finish. Only synchronize that exact
-                    # loading phase; never wait for a desired translation.
+                if n in ('notes_ready_status','empty_course_notes_status'):
+                    # Search clear can refresh existing same-item notes; course
+                    # switching safely disables old controls before resume GET
+                    # resolves. Only synchronize the exact loading phase;
+                    # never wait for a desired translation or an error retry.
                     loading='正在加载时间点笔记…';initial=raw;started=time.monotonic();deadline=started+12
-                    path=f'/v1/learning/items/{one}/notes'
+                    empty_scope=n=='empty_course_notes_status'
+                    path=f'/v1/learning/courses/{empty}/resume' if empty_scope else f'/v1/learning/items/{one}/notes'
+                    selected_before=loc('[data-learning-course].is-selected').evaluate_all('xs=>xs.map(x=>x.dataset.learningCourse)') if empty_scope else None
                     responses_before=sum(r['path']==path and r['method']=='GET' and r['status']==200 for r in net['ownedResponses'])
                     if raw==loading:
                         while raw==loading and time.monotonic()<deadline:
@@ -115,7 +117,10 @@ def run(args):
                             candidate=l.evaluate_all('xs=>xs.length===1?xs[0].innerText:null')
                             if time.monotonic()>=deadline:break
                             raw=candidate
-                    report['notesReadySync']={'initial':initial,'waited':initial==loading,'elapsedSeconds':time.monotonic()-started,'finalSample':raw,'timedOut':initial==loading and raw==loading,'expectedItemId':one,'visibleNoteItemIds':loc('#learningNotesList [data-learning-note-seek]').evaluate_all('xs=>xs.map(x=>x.dataset.learningNoteItemId||null)'),'itemNotesGet200Before':responses_before,'itemNotesGet200After':sum(r['path']==path and r['method']=='GET' and r['status']==200 for r in net['ownedResponses'])}
+                    if empty_scope:
+                        report['notesEmptySync']={'initial':initial,'waited':initial==loading,'elapsedSeconds':time.monotonic()-started,'finalSample':raw,'timedOut':initial==loading and raw==loading,'expectedCourseId':empty,'selectedCoursesBefore':selected_before,'selectedCoursesAfter':loc('[data-learning-course].is-selected').evaluate_all('xs=>xs.map(x=>x.dataset.learningCourse)'),'visibleNoteItemIds':loc('#learningNotesList [data-learning-note-seek]').evaluate_all('xs=>xs.map(x=>x.dataset.learningNoteItemId||null)'),'emptyResumeGet200Before':responses_before,'emptyResumeGet200After':sum(r['path']==path and r['method']=='GET' and r['status']==200 for r in net['ownedResponses'])}
+                    else:
+                        report['notesReadySync']={'initial':initial,'waited':initial==loading,'elapsedSeconds':time.monotonic()-started,'finalSample':raw,'timedOut':initial==loading and raw==loading,'expectedItemId':one,'visibleNoteItemIds':loc('#learningNotesList [data-learning-note-seek]').evaluate_all('xs=>xs.map(x=>x.dataset.learningNoteItemId||null)'),'itemNotesGet200Before':responses_before,'itemNotesGet200After':sum(r['path']==path and r['method']=='GET' and r['status']==200 for r in net['ownedResponses'])}
                 seen=l.count()==1 and (not visible or l.is_visible());report['localeReadback'][n]={'actual':raw,'attr':attr,'visible':seen,'expectedAlternatives':groups,'forbiddenOldPhrases':old}
                 text=str(raw or '');return ck('zh_'+n,seen and all(any(x in text for x in group) for group in groups) and not any(x.lower() in text.lower() for x in old))
               def z(n,s,groups,old=(),attr=None,visible=True):return zh(n,loc(s),groups,old,attr,visible)

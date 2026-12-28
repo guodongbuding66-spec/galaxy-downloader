@@ -248,11 +248,9 @@
     bindSurfaceEvents()
   }
 
-  function hideCoreAndOpsViews() {
-    for (const id of ['dashboardView', 'downloadsView', 'libraryView', 'transcriptView', 'aiView', 'subscriptionsView', 'learningView']) {
-      $(id)?.classList.add('is-hidden')
-    }
-    document.querySelectorAll('[data-view], [data-ops-view], [data-learning-view]').forEach((button) => button.classList.remove('is-active'))
+  function hideOtherViews() {
+    document.querySelectorAll('.main > .view:not(#musicView)').forEach((view) => view.classList.add('is-hidden'))
+    document.querySelectorAll('.sidebar .nav-item:not(#musicNavButton)').forEach((button) => button.classList.remove('is-active'))
   }
 
   function closeMusicView() {
@@ -273,7 +271,7 @@
       state.viewOpen = true
       ++state.viewEpoch
     }
-    hideCoreAndOpsViews()
+    hideOtherViews()
     $('musicView')?.classList.remove('is-hidden')
     $('musicNavButton')?.classList.add('is-active')
     if ($('viewTitle')) $('viewTitle').textContent = '音乐库'

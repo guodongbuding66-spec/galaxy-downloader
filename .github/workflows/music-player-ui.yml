@@ -20,6 +20,7 @@ on:
       - 'scripts/test-owned-music-healthy-transport-track.py'
       - 'scripts/test-owned-music-visual.py'
       - 'scripts/test-owned-music-visual-theme.py'
+      - 'scripts/test-owned-music-cn-action-label.py'
       - 'scripts/test-owned-music-zh-localization.py'
       - 'scripts/test-local-headless-active-playback-failure.py'
       - 'scripts/test-local-media-playback-read-identity.py'
@@ -55,6 +56,7 @@ on:
       - 'scripts/test-owned-music-healthy-transport-track.py'
       - 'scripts/test-owned-music-visual.py'
       - 'scripts/test-owned-music-visual-theme.py'
+      - 'scripts/test-owned-music-cn-action-label.py'
       - 'scripts/test-owned-music-zh-localization.py'
       - 'scripts/test-local-headless-active-playback-failure.py'
       - 'scripts/test-local-media-playback-read-identity.py'
@@ -296,5 +298,48 @@ jobs:
         with:
           name: music-zh-localization-${{ matrix.name }}
           path: ${{ runner.temp }}/music-zh-localization/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-music-cn-action-labels:
+    # Real Chinese button text fragments, per-character glyph containment,
+    # hit-testing, and existing visual/playback controls across six profiles.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: desktop-light, theme: light, width: 1440, height: 900 }
+          - { name: desktop-dark, theme: dark, width: 1440, height: 900 }
+          - { name: narrow-light, theme: light, width: 390, height: 844 }
+          - { name: narrow-dark, theme: dark, width: 390, height: 844 }
+          - { name: small-light, theme: light, width: 320, height: 800 }
+          - { name: small-dark, theme: dark, width: 320, height: 800 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install local fixture probe and CJK fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Chinese action glyphs and native visual interaction
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-cn-action-label.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --route music --chromium "$chromium" --theme "${{ matrix.theme }}" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/music-cn-action-label/${{ matrix.name }}"
+      - name: Upload actual original reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: actual-music-cn-action-label-${{ matrix.name }}
+          path: ${{ runner.temp }}/music-cn-action-label/
           if-no-files-found: warn
           retention-days: 7

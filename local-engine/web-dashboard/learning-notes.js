@@ -10,6 +10,8 @@
     notesItemId: '',
     notes: [],
     loading: false,
+    resolving: false,
+    scopeGeneration: 0,
     observer: null,
     refreshTimer: 0,
     requestSerial: 0,
@@ -155,7 +157,7 @@
         return
       }
       const remove = target.closest('[data-learning-note-delete]')
-      if (remove) void deleteNote(remove.dataset.learningNoteDelete)
+      if (remove) void deleteNote(remove.dataset.learningNoteDelete, remove.dataset.learningNoteItemId)
     })
     syncControls()
   }
@@ -186,14 +188,59 @@
     if (node && node.textContent !== text) node.textContent = text
   }
 
+  function currentNoteScope() {
+    const courseId = selectedCourseId()
+    const itemId = publicId(state.itemId)
+    if (!courseId || state.courseId !== courseId || !itemId || state.notesItemId !== itemId) return null
+    return { courseId, itemId, generation: state.scopeGeneration }
+  }
+
+  function sameNoteScope(scope) {
+    const current = currentNoteScope()
+    return Boolean(scope && current && scope.courseId === current.courseId &&
+      scope.itemId === current.itemId && scope.generation === current.generation)
+  }
+
+  function resetNoteItem(itemId, resolving) {
+    // A previously accepted mutation can finish for its original item, but
+    // its late receipt must not change a newer selection or clear its draft.
+    state.scopeGeneration++
+    state.itemId = itemId
+    state.notesItemId = ''
+    state.notes = []
+    state.resumeSeconds = 0
+    state.loading = false
+    state.resolving = resolving
+  }
+
+  function adoptSelectedCourse(courseId) {
+    if (state.courseId === courseId) return
+    state.requestSerial++
+    state.courseId = courseId
+    resetNoteItem('', Boolean(courseId))
+    setStatus(courseId ? '正在加载时间点笔记…' : '请选择课程以查看笔记。')
+    renderNotes()
+    syncControls()
+  }
+
   function syncControls() {
     const textarea = $('learningNoteBody')
     const save = $('learningNoteSave')
-    const enabled = Boolean(state.itemId) && !state.loading
+    const scope = currentNoteScope()
+    const enabled = Boolean(scope) && !state.loading
     if (textarea) textarea.disabled = !enabled
     if (save) {
       save.disabled = !enabled
       save.textContent = state.loading ? '保存中…' : '保存笔记'
+    }
+    const list = $('learningNotesList')
+    if (list) {
+      for (const button of list.querySelectorAll('[data-learning-note-delete]')) {
+        button.disabled = !enabled || button.dataset.learningNoteItemId !== scope?.itemId
+      }
+      for (const button of list.querySelectorAll('[data-learning-note-seek]')) {
+        button.disabled = !scope || button.dataset.learningNoteItemId !== scope.itemId
+      }
     }
     updateTimestampPreview()
   }
@@ -207,7 +254,7 @@
     list.textContent = ''
 
     if (!state.itemId) {
-      const empty = makeElement('div', 'learning-notes-empty', '请选择可播放的课时以查看时间点笔记。')
+      const empty = makeElement('div', 'learning-notes-empty', state.resolving ? '正在加载当前课时的笔记。' : '请选择可播放的课时以查看时间点笔记。')
       list.appendChild(empty)
       return
     }
@@ -237,6 +284,7 @@
       const remove = makeElement('button', 'button secondary learning-note-delete', '删除')
       remove.type = 'button'
       remove.dataset.learningNoteDelete = noteId
+      remove.dataset.learningNoteItemId = state.notesItemId
       remove.setAttribute('aria-label', `删除 ${formatTime(note?.timestampSeconds)} 的笔记`)
       row.append(main, remove)
       list.appendChild(row)
@@ -260,13 +308,9 @@
   async function refreshCurrent() {
     installPanel()
     const courseId = selectedCourseId()
+    adoptSelectedCourse(courseId)
     const serial = ++state.requestSerial
     if (!courseId) {
-      state.courseId = ''
-      state.itemId = ''
-      state.resumeSeconds = 0
-      state.notesItemId = ''
-      state.notes = []
       setStatus('请选择课程以查看笔记。')
       renderNotes()
       syncControls()
@@ -278,17 +322,14 @@
       const resumePayload = await api(`/v1/learning/courses/${encodeURIComponent(courseId)}/resume`)
       if (serial !== state.requestSerial || courseId !== selectedCourseId()) return
       const itemId = resolveResumeItem(resumePayload)
-      state.courseId = courseId
-      state.itemId = itemId
+      if (state.itemId !== itemId) resetNoteItem(itemId, Boolean(itemId))
       state.resumeSeconds = itemId ? safeSeconds(resumePayload.resume?.progressSeconds) : 0
       if (state.notesItemId !== itemId) {
-        state.notesItemId = ''
-        state.notes = []
         renderNotes()
+        syncControls()
       }
       if (!itemId) {
-        state.notesItemId = ''
-        state.notes = []
+        state.resolving = false
         setStatus('暂无可用于时间点笔记的本地课时。')
         renderNotes()
         syncControls()
@@ -298,16 +339,13 @@
       if (serial !== state.requestSerial || itemId !== state.itemId || courseId !== selectedCourseId()) return
       state.notesItemId = itemId
       state.notes = notes
+      state.resolving = false
       setStatus(notes.length ? '时间点笔记已更新。' : '暂无笔记，可在当前播放时间添加。', notes.length ? 'success' : '')
       renderNotes()
       syncControls()
     } catch (error) {
-      if (serial !== state.requestSerial) return
-      state.courseId = courseId
-      state.itemId = ''
-      state.resumeSeconds = 0
-      state.notesItemId = ''
-      state.notes = []
+      if (serial !== state.requestSerial || courseId !== selectedCourseId()) return
+      resetNoteItem('', false)
       setStatus(displayError(error, '无法加载时间点笔记，请重试。'), 'error')
       renderNotes()
       syncControls()
@@ -315,13 +353,16 @@
   }
 
   async function saveNote() {
-    const itemId = publicId(state.itemId)
+    const scope = currentNoteScope()
     const textarea = $('learningNoteBody')
     const body = String(textarea?.value || '').trim()
-    if (!itemId) {
-      setStatus('请先选择可播放的课时，再添加笔记。', 'error')
+    if (!scope) {
+      setStatus('课时笔记尚未就绪，请等加载完成后再保存。', 'error')
+      syncControls()
       return
     }
+    if (state.loading) return
+    const { itemId } = scope
     if (!body) {
       setStatus('请输入笔记内容。', 'error')
       textarea?.focus()
@@ -343,46 +384,56 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ timestampSeconds, body }),
       })
-      if (itemId !== state.itemId) return
+      if (!sameNoteScope(scope)) return
       const note = payload?.note && typeof payload.note === 'object' ? payload.note : null
       if (!note || !publicId(note.id)) throw new LearningUiError('保存笔记的响应无效，请刷新后重试。')
       if (textarea) textarea.value = ''
       const notes = await loadNotesForItem(itemId)
-      if (itemId !== state.itemId || state.courseId !== selectedCourseId()) return
+      if (!sameNoteScope(scope)) return
       state.notesItemId = itemId
       state.notes = notes
       setStatus(`已保存 ${formatTime(note.timestampSeconds)} 的笔记。`, 'success')
       renderNotes()
     } catch (error) {
-      setStatus(displayError(error, '无法保存时间点笔记，请重试。'), 'error')
+      if (sameNoteScope(scope)) setStatus(displayError(error, '无法保存时间点笔记，请重试。'), 'error')
     } finally {
-      state.loading = false
-      syncControls()
+      if (sameNoteScope(scope)) {
+        state.loading = false
+        syncControls()
+      }
     }
   }
 
-  async function deleteNote(noteIdValue) {
+  async function deleteNote(noteIdValue, itemIdValue) {
     const noteId = publicId(noteIdValue)
-    const itemId = publicId(state.itemId)
-    if (!noteId || !itemId || state.loading) return
+    const scope = currentNoteScope()
+    if (!scope || publicId(itemIdValue) !== scope.itemId || !noteId || !state.notes.some(note => publicId(note?.id) === noteId)) {
+      setStatus('笔记所属课时已变化，请刷新后重试。', 'error')
+      syncControls()
+      return
+    }
+    if (state.loading) return
+    const { itemId } = scope
     state.loading = true
     syncControls()
     setStatus('正在删除时间点笔记…')
     try {
       const payload = await api(`/v1/learning/notes/${encodeURIComponent(noteId)}/delete`, { method: 'POST' })
       if (publicId(payload?.noteId) !== noteId || payload?.deleted !== true) throw new LearningUiError('删除笔记的响应无效，请刷新后重试。')
-      if (itemId !== state.itemId) return
+      if (!sameNoteScope(scope)) return
       const notes = await loadNotesForItem(itemId)
-      if (itemId !== state.itemId || state.courseId !== selectedCourseId()) return
+      if (!sameNoteScope(scope)) return
       state.notesItemId = itemId
       state.notes = notes
       setStatus('时间点笔记已删除。', 'success')
       renderNotes()
     } catch (error) {
-      setStatus(displayError(error, '无法删除时间点笔记，请重试。'), 'error')
+      if (sameNoteScope(scope)) setStatus(displayError(error, '无法删除时间点笔记，请重试。'), 'error')
     } finally {
-      state.loading = false
-      syncControls()
+      if (sameNoteScope(scope)) {
+        state.loading = false
+        syncControls()
+      }
     }
   }
 
@@ -448,7 +499,12 @@
   document.addEventListener('click', (event) => {
     const target = event.target
     if (!(target instanceof Element)) return
-    if (target.closest('[data-learning-course]')) scheduleRefresh(160)
+    const course = target.closest('[data-learning-course]')
+    if (course) {
+      const courseId = publicId(course.dataset.learningCourse)
+      if (courseId && courseId === selectedCourseId()) adoptSelectedCourse(courseId)
+      scheduleRefresh(160)
+    }
   })
 
   window.addEventListener('beforeunload', () => {

@@ -5,35 +5,8 @@
 (() => {
   'use strict';
 
-  const pageMeta = {
-    dashboard: ['快速下载', '粘贴媒体链接，选择质量与登录状态，然后交给本地引擎处理。'],
-    downloads: ['下载队列', '查看当前任务、真实进度与批量控制。'],
-    library: ['媒体库', '检索已完成的本地媒体，并同步文件可用状态。'],
-    transcript: ['字幕与转写', '搜索、整理并导出已索引的字幕与转写内容。'],
-    ai: ['AI 工具', '管理本地 AI 任务、Provider 与提示词。'],
-    subscriptions: ['订阅监控', '持续跟踪频道与播放列表，并按规则筛选新内容。']
-  };
-
-  const title = document.getElementById('viewTitle');
-  const subtitle = document.getElementById('pageSubtitle');
-
-  const syncPageMeta = (key) => {
-    const item = pageMeta[key];
-    if (!item) return;
-    if (title) title.textContent = item[0];
-    if (subtitle) subtitle.textContent = item[1];
-  };
-
-  document.addEventListener('click', (event) => {
-    const nav = event.target.closest('[data-view], [data-ops-view]');
-    if (!nav) return;
-    const key = nav.dataset.view || nav.dataset.opsView;
-    requestAnimationFrame(() => syncPageMeta(key));
-  });
-
   document.body.classList.add('galaxy-first-paint');
   window.setTimeout(() => document.body.classList.remove('galaxy-first-paint'), 700);
-  syncPageMeta('dashboard');
 })();
 ;
 
@@ -201,17 +174,6 @@
     button.click();
   }
 
-  function galleryPageMeta() {
-    const button = document.querySelector('[data-gallery-view="gallery-dl"]');
-    if (!button) return;
-    button.addEventListener('click', () => {
-      window.requestAnimationFrame(() => {
-        if ($('viewTitle')) $('viewTitle').textContent = '原图 / 图集';
-        if ($('pageSubtitle')) $('pageSubtitle').textContent = '批量抓取网页原图、图集，并由受管 gallery-dl 处理归档与续传。';
-      });
-    });
-  }
-
   function installShortcuts() {
     document.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
@@ -258,31 +220,14 @@
     if (group.some((node, index) => tail[index] !== node)) nav.append(...group);
   }
 
-  function dynamicPageMeta() {
-    document.addEventListener('click', (event) => {
-      const plugin = event.target.closest('[data-plugin-view="plugins"]');
-      const settings = event.target.closest('[data-settings-view="settings"]');
-      if (plugin) window.requestAnimationFrame(() => {
-        if ($('viewTitle')) $('viewTitle').textContent = '插件';
-        if ($('pageSubtitle')) $('pageSubtitle').textContent = '管理本地插件、能力权限与更新。';
-      });
-      if (settings) window.requestAnimationFrame(() => {
-        if ($('viewTitle')) $('viewTitle').textContent = '设置';
-        if ($('pageSubtitle')) $('pageSubtitle').textContent = '查看本地引擎运行状态、安全配置与可用模块。';
-      });
-    });
-  }
-
   function boot() {
     $('quickDownloadForm')?.addEventListener('submit', submitQuickDownload);
     $('quickPasteButton')?.addEventListener('click', pasteFromClipboard);
     $('quickOpenGallery')?.addEventListener('click', openGallery);
     upgradeGalleryNavigation();
     translateGallerySurface();
-    galleryPageMeta();
     installShortcuts();
     organizeDynamicNavigation();
-    dynamicPageMeta();
     const nav = document.querySelector('.sidebar nav');
     if (nav) new MutationObserver(() => organizeDynamicNavigation()).observe(nav, { childList: true });
   }
