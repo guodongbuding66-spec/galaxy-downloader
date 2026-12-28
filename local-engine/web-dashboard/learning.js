@@ -140,7 +140,14 @@
 
   function renderCourseDetail(payload) {
     const course = payload.course || {}
-    const items = Array.isArray(payload.items) ? payload.items : []
+    const items = Array.isArray(payload.items) ? [...payload.items] : []
+    // The shared API ordinal is the same chain used by Previous/Next.
+    // A legacy or incomplete response has no authority to reorder cards.
+    const indices = items.map((item) => item?.courseItemIndex)
+    if (indices.every((index) => Number.isSafeInteger(index) && index > 0)
+        && new Set(indices).size === items.length) {
+      items.sort((a, b) => a.courseItemIndex - b.courseItemIndex)
+    }
     const sections = Array.isArray(payload.sections) ? [...payload.sections] : []
     sections.sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0))
     const bySection = new Map(sections.map((section) => [String(section.id || ''), []]))

@@ -24,7 +24,10 @@ from external_ytdlp import (
     download_with_external_ytdlp,
     external_ytdlp_path,
 )
-from native_media_output import MediaOutputSession, current_session, use_session, MediaOutputError
+from native_media_output import (
+    CancelledFolderNavigation, MediaOutputSession, PublishedFolderReceipt,
+    current_session, use_session, MediaOutputError,
+)
 from wechat_channels import WeChatChannelsError, download_wechat_channels, is_wechat_channels_url
 
 _galaxy_native_media_output_guard = True
@@ -361,6 +364,57 @@ def run_self_test() -> int:
     return 0
 
 
+def _retain_cancelled_publications(window, session: MediaOutputSession) -> None:
+    """Expose only confirmed final files without relabeling a cancelled job."""
+    with window._state_lock:
+        if window._bridge_snapshot.get("state") != "cancelled":
+            return
+        previous_progress = window._bridge_snapshot.get("progress", 0.0)
+    # Even a cancellation with no final may have a known recovery directory.
+    # Keep only immutable identity metadata, never the session or a new path
+    # permission. A later click must verify the actual directory again.
+    window._media_cancelled_navigation = session.cancelled_folder_navigation()
+    verified: dict[Path, set[int]] = {}
+    folders: dict[Path, PublishedFolderReceipt] = {}
+    for receipt in session.published_primary_receipts():
+        try:
+            path = Path(receipt["filepath"])
+            path.relative_to(session.root)
+            # Recheck the explicit final entry's root, path and ordinary file
+            # identity. Do not follow an alias or scan for guessed outputs.
+            folder = session.verified_folder_receipt(path)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        folders[path] = folder
+        indexes = verified.setdefault(path, set())
+        index = EngineWindow._positive_index(receipt.get("playlist_index"))
+        if index is not None:
+            indexes.add(index)
+    count = len(verified)
+    window.last_path = next(reversed(verified), None)
+    if not count:
+        window._update_bridge(verifiedOutputCount=0, verifiedItemCount=0)
+        return
+    window._media_cancelled_navigation = session.cancelled_folder_navigation(folders[window.last_path])
+    indexes = {next(iter(values)) for values in verified.values() if len(values) == 1}
+    if window.job.collection_mode == "single":
+        expected, verified_items = 1, 1
+    elif window.job.collection_mode == "selected":
+        wanted = set(window.job.collection_items)
+        expected, verified_items = len(wanted), len(indexes & wanted)
+    else:
+        expected, verified_items = window._expected_playlist_count, len(indexes)
+    # A cancelled job is never a complete job, even when its last real file
+    # reached the final directory before the terminal status was committed.
+    progress = min(99.0, max(0.0, float(previous_progress or 0.0)))
+    message = f"任务已取消；已核对并保留 {count} 个最终文件在下载目录。未确认整个任务完成。"
+    window._update_bridge(outputOutcome="cancelled", verifiedOutputCount=count,
+                          verifiedItemCount=verified_items, expectedItemCount=expected,
+                          progress=progress, detail=message)
+    window.ui(window.percent_var.set, progress)
+    window.ui(window.detail_var.set, message)
+
+
 class EngineWindow(tk.Tk):
     def __init__(self, job: Job | None):
         super().__init__()
@@ -372,6 +426,7 @@ class EngineWindow(tk.Tk):
         self._archive_hit = False
         self._media_recovery_dir: Path | None = None
         self._media_recovery_identity: tuple[int, int] | None = None
+        self._media_cancelled_navigation: CancelledFolderNavigation | None = None
         self.running = False
         self._galaxy_worker_in_flight = False
         self._galaxy_dispatch_reserved = bool(job)
@@ -790,6 +845,7 @@ class EngineWindow(tk.Tk):
         self._archive_hit = False
         self._media_recovery_dir = None
         self._media_recovery_identity = None
+        self._media_cancelled_navigation = None
         button = getattr(self, "_open_file_button", None)
         if button is not None:
             button.state(["disabled"])
@@ -1155,6 +1211,12 @@ class EngineWindow(tk.Tk):
         finally:
             if session is not None:
                 try:
+                    _retain_cancelled_publications(self, session)
+                except Exception:
+                    # A best-effort presentation refresh must never prevent
+                    # final cleanup or change the actual cancellation state.
+                    pass
+                try:
                     self._media_recovery_dir = session.finish()
                     self._media_recovery_identity = session.stage_identity if self._media_recovery_dir else None
                 except Exception:
@@ -1173,17 +1235,34 @@ class EngineWindow(tk.Tk):
         self.set_status("Cancelling", "Stopping at the next safe download checkpoint")
 
     def open_folder(self) -> None:
-        target = self.last_path.parent if self.last_path and self.last_path.parent.exists() else None
         recovery = self._media_recovery_dir
-        if recovery is not None:
-            try:
-                from native_media_output import _dir_identity
-                if _dir_identity(recovery) == self._media_recovery_identity:
-                    target = recovery
-            except (OSError, MediaOutputError):
-                pass
-        if target is None:
-            target = default_download_dir()
+        with self._state_lock:
+            cancelled = self._bridge_snapshot.get("state") == "cancelled"
+        navigation = self._media_cancelled_navigation
+        if cancelled or navigation is not None:
+            # Do not turn a previously verified cancelled publication into
+            # authority to open a replaced path or an unverified default.
+            target = navigation.current_folder(recovery) if navigation is not None else None
+            if target is None:
+                messagebox.showwarning(APP_NAME,
+                    "无法确认本次任务的原下载目录或暂存目录，目录可能已移动或更换。未打开替代目录。",
+                    parent=self)
+                return
+        else:
+            # Keep existing behavior for ordinary completed/other jobs.
+            target = self.last_path.parent if self.last_path and self.last_path.parent.exists() else None
+            if recovery is not None:
+                try:
+                    from native_media_output import _dir_identity, recovery_has_content
+                    if _dir_identity(recovery) == self._media_recovery_identity:
+                        has_final = target is not None and self.last_path.is_file()
+                        if not has_final or recovery_has_content(recovery, self._media_recovery_identity):
+                            if _dir_identity(recovery) == self._media_recovery_identity:
+                                target = recovery
+                except (OSError, MediaOutputError):
+                    pass
+            if target is None:
+                target = default_download_dir()
         try:
             if sys.platform == "win32":
                 os.startfile(str(target))  # type: ignore[attr-defined]

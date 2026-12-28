@@ -19,6 +19,9 @@ on:
       - 'local-engine/test_headless_gallery_dl_rate_ui.py'
       - 'local-engine/test_headless_gallery_dl_output_directory_ui.py'
       - 'local-engine/test_headless_learning_navigation_ui.py'
+      - 'local-engine/test_headless_learning_card_order.cjs'
+      - 'local-engine/headless_learning_structure.py'
+      - 'scripts/test-local-headless-learning-navigation-order.py'
       - 'local-engine/test_headless_learning_provider_ui.py'
       - 'local-engine/test_headless_learning_player_ui.py'
       - 'local-engine/test_headless_learning_progress_ui.py'
@@ -43,6 +46,9 @@ on:
       - 'local-engine/test_headless_gallery_dl_rate_ui.py'
       - 'local-engine/test_headless_gallery_dl_output_directory_ui.py'
       - 'local-engine/test_headless_learning_navigation_ui.py'
+      - 'local-engine/test_headless_learning_card_order.cjs'
+      - 'local-engine/headless_learning_structure.py'
+      - 'scripts/test-local-headless-learning-navigation-order.py'
       - 'local-engine/test_headless_learning_provider_ui.py'
       - 'local-engine/test_headless_learning_player_ui.py'
       - 'local-engine/test_headless_learning_progress_ui.py'
@@ -93,6 +99,8 @@ jobs:
         run: node --check local-engine/web-dashboard/learning-attachments.js
       - name: Validate Dashboard JavaScript syntax - learning-navigation.js
         run: node --check local-engine/web-dashboard/learning-navigation.js
+      - name: Verify complete, legacy and incomplete course-card order contract
+        run: node local-engine/test_headless_learning_card_order.cjs
       - name: Validate Dashboard JavaScript syntax - learning-player.js
         run: node --check local-engine/web-dashboard/learning-player.js
 
@@ -126,6 +134,19 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install playwright==1.51.0
       - run: python -m playwright install --with-deps chromium
+      - name: Actual owned course order and navigation in the local dashboard
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          python -B scripts/test-local-headless-learning-navigation-order.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/course-navigation-order"
+      - name: Upload actual course-navigation order evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: local-engine-course-navigation-order
+          path: ${{ runner.temp }}/course-navigation-order/
+          if-no-files-found: warn
       - run: python local-engine/test_workbench_v18_browser.py
       - run: python local-engine/test_workbench_r22_browser.py
       - run: python local-engine/test_workbench_r22_refresh_browser.py

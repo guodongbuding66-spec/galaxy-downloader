@@ -35,6 +35,18 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python scripts/test-local-native-media-output.py
+      - name: Cancel between real publications and safely retry only verified outputs
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B scripts/test-local-native-media-output-cancel-retry.py --out "${{ runner.temp }}/native-media-cancel-retry.json"
+      - name: Upload cancellation and retry proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-media-cancel-retry-${{ matrix.os }}
+          path: ${{ runner.temp }}/native-media-cancel-retry.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: NFO integration contract
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -60,6 +72,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg xvfb xauth python3-tk fonts-noto-cjk
+      - name: Native worker cancellation after actual final publication
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          mkdir -p "${{ runner.temp }}/output-qa/late-cancel"
+          python -B scripts/test-local-native-media-output-late-cancel.py --out "${{ runner.temp }}/output-qa/late-cancel/report.json"
       - name: Native embedded and CLI journeys (owned media only)
         env:
           PYTHONDONTWRITEBYTECODE: '1'

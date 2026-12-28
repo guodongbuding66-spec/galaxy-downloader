@@ -293,6 +293,105 @@ def _assert_chain(chain: tuple[tuple[Path, tuple[int, int]], ...]) -> None:
         raise MediaOutputError("目标或暂存目录已移动/更换。不会向替代目录发布。")
 
 
+def recovery_has_content(root: Path, identity: tuple[int, int]) -> bool:
+    """Metadata only, within a verified private stage; uncertainty is content.
+
+    This never confirms final outputs. It distinguishes nested empty folders
+    from actual retained files only when the user asks to open a directory.
+    """
+    directories = [root]
+    seen = 0
+    try:
+        while directories:
+            directory = directories.pop()
+            chain = _identity_chain(root, directory, expected=identity)
+            fd = None
+            try:
+                if os.name != "nt":
+                    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(directory, flags)
+                    info = os.fstat(fd)
+                    if (info.st_dev, info.st_ino) != chain[-1][1]:
+                        return True
+                with os.scandir(fd if fd is not None else directory) as entries:
+                    for entry in entries:
+                        seen += 1
+                        if seen > _MAX_STAGE_FILES:
+                            return True
+                        info = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISDIR(info.st_mode) or _reparse(info):
+                            return True
+                        directories.append(directory / entry.name)
+                _assert_chain(chain)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        return False
+    except (OSError, RuntimeError, ValueError):
+        return True
+
+
+def _current_directory(chain: tuple[tuple[Path, tuple[int, int]], ...]) -> Path | None:
+    """Recheck an already recorded directory, never a resolved replacement."""
+    try:
+        _assert_chain(chain)
+        path = chain[-1][0]
+        if path.resolve(strict=True) != path:
+            return None
+        _assert_chain(chain)
+        return path
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class PublishedFolderReceipt:
+    path: Path
+    directories: tuple[tuple[Path, tuple[int, int]], ...]
+    stamp: tuple[int, ...]
+
+    def current_folder(self) -> Path | None:
+        if _current_directory(self.directories) is None:
+            return None
+        try:
+            if _file_stamp(self.path) != self.stamp:
+                return None
+            return _current_directory(self.directories)
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+
+@dataclass(frozen=True)
+class CancelledFolderNavigation:
+    """In-memory navigation evidence, independent of stage or job lifetime."""
+
+    root: tuple[tuple[Path, tuple[int, int]], ...]
+    stage: tuple[tuple[Path, tuple[int, int]], ...]
+    final: PublishedFolderReceipt | None = None
+
+    def current_folder(self, recovery: Path | None) -> Path | None:
+        final = self.final.current_folder() if self.final is not None else None
+        owns_recovery = recovery == self.stage[-1][0]
+        if owns_recovery and _current_directory(self.stage) is not None:
+            # Keep actual partial contents accessible. Empty private
+            # directories should not obscure a still-verified final folder.
+            if final is None or recovery_has_content(recovery, self.stage[-1][1]):
+                stage = _current_directory(self.stage)
+                if stage is not None:
+                    return stage
+        # Stage inspection may take time or the directory may be replaced;
+        # a new metadata check of the final remains independent of it.
+        if self.final is not None:
+            final = self.final.current_folder()
+            if final is not None:
+                return final
+        if owns_recovery:
+            stage = _current_directory(self.stage)
+            if stage is not None:
+                return stage
+        return _current_directory(self.root)
+
+
 def _private_directory(parent: Path, expected: tuple[int, int], prefix: str) -> Path:
     if _dir_identity(parent) != expected:
         raise MediaOutputError("暂存父目录已更换。")
@@ -584,6 +683,9 @@ class MediaOutputSession:
         self.reused_count = 0
         self._new_records: list[LocalReceipt] = []
         self._published_stamps: dict[Path, tuple[int, ...]] = {}
+        # Explicit primary publication events survive cancellation unwinding
+        # without inferring receipts from the final or recovery directory.
+        self._published_primary: list[dict[str, Any]] = []
         self._attempted_sources: set[Path] = set()
         self._explicit_auxiliary: set[Path] = set()
         self.published_auxiliary_formats: set[str] = set()
@@ -897,6 +999,38 @@ class MediaOutputSession:
                         yield path
 
     def publish_receipts(self, receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        try:
+            return self._publish_receipts(receipts)
+        finally:
+            # Cancellation can interrupt the list between two atomic final
+            # publications. Retain the verified prefix's reuse identities
+            # without swallowing the cancellation or publishing further
+            # files. A receipt for a still-private item is never created.
+            self._save_verified_receipts()
+
+    def _save_verified_receipts(self) -> None:
+        if not self.can_reuse or not self._new_records:
+            return
+        records = []
+        skipped = False
+        for record in self._new_records:
+            try:
+                # The digest came from the actual checked source descriptor
+                # and no-replace publication. Recheck path/root/file identity
+                # without another potentially long content read on cancel.
+                # Future preseed still hashes the full local file.
+                self.verify_published(self.root / record.target_relative)
+                records.append(record)
+            except (OSError, RuntimeError, ValueError):
+                skipped = True
+        if skipped:
+            self.warnings.append("已发布成品身份发生变化，未保存该文件的跨进程复用记录。")
+        try:
+            self.store.save(records)
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.warnings.append("本次成品已保留，跨进程复用记录未保存：" + str(exc)[:180])
+
+    def _publish_receipts(self, receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         published = []
         successful_items: dict[tuple[Path, Path], Attempt] = {}
         original_paths = set()
@@ -911,7 +1045,9 @@ class MediaOutputSession:
             try:
                 attempt, relative, _ = self._attempt_for(source)
                 target, reused = self._publish_one(source, primary=True)
-                published.append({**receipt, "filepath": target, "reused": reused})
+                confirmed = {**receipt, "filepath": target, "reused": reused}
+                published.append(confirmed)
+                self._published_primary.append(dict(confirmed))
                 if relative.parts[0] == "items":
                     item_dir = attempt.directory.joinpath(*relative.parts[:4])
                     successful_items[(attempt.directory, item_dir)] = attempt
@@ -946,19 +1082,32 @@ class MediaOutputSession:
                 self._commit_archive(attempt, archive_ids.get(attempt.directory, set()))
             except (OSError, RuntimeError, ValueError) as exc:
                 self.warnings.append("已保留成品，归档未更新：" + str(exc)[:180])
-        try:
-            if self.can_reuse:
-                self.store.save(self._new_records)
-        except (OSError, RuntimeError, ValueError) as exc:
-            self.warnings.append("本次成品已保留，跨进程复用记录未保存：" + str(exc)[:180])
         return published
 
+    def published_primary_receipts(self) -> list[dict[str, Any]]:
+        """Only actual successful primary publication events, never a scan."""
+        return [dict(receipt) for receipt in self._published_primary]
+
     def verify_published(self, path: Path) -> None:
+        self.verified_folder_receipt(path)
+
+    def verified_folder_receipt(self, path: Path) -> PublishedFolderReceipt:
         self.validate()
         chain = _identity_chain(self.root, path.parent, expected=self.identity)
-        if path not in self._published_stamps or _file_stamp(path) != self._published_stamps[path]:
+        stamp = self._published_stamps.get(path)
+        if stamp is None or _file_stamp(path) != stamp:
             raise MediaOutputError("已发布成品在最终核验前发生变化。")
         _assert_chain(chain)
+        # Save exact identity evidence already checked by the publisher, not
+        # a later path-derived guess. The stage is not part of this receipt.
+        return PublishedFolderReceipt(path, ((self.stage_parent, self.stage_parent_identity),) + chain, stamp)
+
+    def cancelled_folder_navigation(self, final: PublishedFolderReceipt | None = None) -> CancelledFolderNavigation:
+        parent = (self.stage_parent, self.stage_parent_identity)
+        return CancelledFolderNavigation(
+            (parent, (self.root, self.identity)),
+            (parent, (self.stage, self.stage_identity)),
+            final)
 
     def _commit_archive(self, attempt: Attempt, allowed: set[str]) -> None:
         if not allowed or attempt.archive_private is None or attempt.archive_original is None:

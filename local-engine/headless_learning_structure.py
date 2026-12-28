@@ -83,19 +83,23 @@ def _with_navigation(
 
     ordered_items.extend(_ordered_rows(unsectioned))
     ordered_ids = [str(item.get("id") or "").strip() for item in ordered_items]
-    navigation: dict[str, tuple[str, str]] = {}
+    navigation: dict[str, tuple[int, str, str]] = {}
     for index, item_id in enumerate(ordered_ids):
         if not item_id:
             continue
         previous_item = ordered_ids[index - 1] if index > 0 else ""
         next_item = ordered_ids[index + 1] if index + 1 < len(ordered_ids) else ""
-        navigation[item_id] = (previous_item, next_item)
+        navigation[item_id] = (index + 1, previous_item, next_item)
 
     for item in values:
         item_id = str(item.get("id") or "").strip()
         if item_id not in navigation:
             continue
-        previous_item, next_item = navigation[item_id]
+        course_item_index, previous_item, next_item = navigation[item_id]
+        # The public ordinal uses the same authoritative course chain as
+        # Previous/Next. Consumers can sort without changing persisted order
+        # or reimplementing provider, section and unsectioned tie rules.
+        item["courseItemIndex"] = course_item_index
         item["previousItemId"] = previous_item
         item["nextItemId"] = next_item
     return values, section_values

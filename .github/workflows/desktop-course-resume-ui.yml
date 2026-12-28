@@ -7,6 +7,7 @@ on:
       - 'local-engine/desktop_learning_navigation.py'
       - 'local-engine/desktop_course_resume.py'
       - 'local-engine/headless_learning_resume.py'
+      - 'local-engine/headless_learning_structure.py'
       - 'local-engine/course_resume.py'
       - 'local-engine/test_desktop_learning_resume_ui.py'
       - 'local-engine/desktop_learning.py'
@@ -23,6 +24,7 @@ on:
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/test-native-course-navigation-receipt.py'
       - 'scripts/test-native-course-switch-failure.py'
+      - 'scripts/test-native-course-navigation-order.py'
       - '.github/workflows/desktop-course-resume-ui.yml'
   push:
     branches:
@@ -31,6 +33,7 @@ on:
       - 'local-engine/desktop_learning_navigation.py'
       - 'local-engine/desktop_course_resume.py'
       - 'local-engine/headless_learning_resume.py'
+      - 'local-engine/headless_learning_structure.py'
       - 'local-engine/course_resume.py'
       - 'local-engine/test_desktop_learning_resume_ui.py'
       - 'local-engine/desktop_learning.py'
@@ -47,6 +50,7 @@ on:
       - 'scripts/test-native-media-cleanup-batch-ui.py'
       - 'scripts/test-native-course-navigation-receipt.py'
       - 'scripts/test-native-course-switch-failure.py'
+      - 'scripts/test-native-course-navigation-order.py'
       - '.github/workflows/desktop-course-resume-ui.yml'
 
 permissions:
@@ -111,6 +115,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1440x960x24' python -B scripts/test-native-course-navigation-receipt.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --theme "${{ matrix.theme }}" --tk-scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --out "${{ runner.temp }}/course-navigation"
           # Actual B-only read failure, stale-row/selection clearing and same-course recovery.
           xvfb-run -a -s '-screen 0 1440x960x24' python -B scripts/test-native-course-switch-failure.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --theme "${{ matrix.theme }}" --scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --out "${{ runner.temp }}/course-navigation/course-switch-failure"
+          xvfb-run -a -s '-screen 0 1440x960x24' python -B scripts/test-native-course-navigation-order.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --theme "${{ matrix.theme }}" --scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --out "${{ runner.temp }}/course-navigation/course-order"
           if [ "${{ matrix.profile }}" = "normal-light" ]; then
             xvfb-run -a -s '-screen 0 1440x960x24' python -B scripts/test-native-course-navigation-receipt.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --theme "${{ matrix.theme }}" --tk-scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --scenario nonfirst --out "${{ runner.temp }}/course-navigation/nonfirst"
             xvfb-run -a -s '-screen 0 1440x960x24' python -B scripts/test-native-course-navigation-receipt.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --theme "${{ matrix.theme }}" --tk-scale "${{ matrix.scale }}" --geometry "${{ matrix.geometry }}" --scenario section-intent --out "${{ runner.temp }}/course-navigation/section-intent"

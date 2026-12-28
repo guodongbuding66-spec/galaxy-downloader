@@ -163,6 +163,7 @@ class HeadlessLearningStructureTests(unittest.TestCase):
             self.assertNotIn("url", str(attachment).lower())
             self.assertNotIn(str(context.downloads_path), str(detail))
             self.assertNotIn("attachments", detail["items"][1])
+            self.assertEqual([item["courseItemIndex"] for item in detail["items"]], [1, 2])
             self.assertEqual(detail["items"][0]["previousItemId"], "")
             self.assertEqual(detail["items"][0]["nextItemId"], second_item)
             self.assertEqual(detail["items"][1]["previousItemId"], first_item)
@@ -177,6 +178,7 @@ class HeadlessLearningStructureTests(unittest.TestCase):
 
             items = api.items(course_id)
             self.assertEqual(items["courseId"], course_id)
+            self.assertEqual([item["courseItemIndex"] for item in items["items"]], [1, 2])
             self.assertEqual([section["position"] for section in items["sections"]], [1, 2])
             self.assertEqual(items["items"][1]["sectionTitle"], "Python Basics")
             self.assertEqual(items["items"][1]["providerTitle"], "Variables and Types")
@@ -206,6 +208,8 @@ class HeadlessLearningStructureTests(unittest.TestCase):
             self.assertNotIn("attachments", detail["items"][0])
             self.assertNotIn("previousItemId", detail["items"][0])
             self.assertNotIn("nextItemId", detail["items"][0])
+            self.assertNotIn("courseItemIndex", detail["items"][0])
+            self.assertNotIn("courseItemIndex", api.items(course_id)["items"][0])
 
     def test_structure_lookup_failure_uses_typed_learning_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
