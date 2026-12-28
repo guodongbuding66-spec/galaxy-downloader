@@ -247,7 +247,7 @@ def classify_failure(detail: object, state: object = "failed") -> dict[str, Any]
 
 
 def smart_retry_payload(item: dict[str, Any]) -> dict[str, Any] | None:
-    if str(item.get("state") or "").lower() != "failed":
+    if str(item.get("state") or "").lower() != "failed" or item.get("retrySourceStatus") == "requires-original-link":
         return None
     payload = dict(item.get("retryPayload") or {})
     if not str(payload.get("sourceUrl") or "").strip():

@@ -1,0 +1,97 @@
+name: Native History Retry Source Integrity
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'local-engine/job_history.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/failure_policy.py'
+      - 'local-engine/batch_identity.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/workspace_policy.py'
+      - 'local-engine/bridge_submission_policy.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/desktop_task_identity.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-history-retry-source.py'
+      - 'scripts/test-owned-history-retry-legacy.py'
+      - 'scripts/test-owned-history-retry-authority.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/test-local-job-queue.py'
+      - '.github/workflows/native-history-source-integrity.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'local-engine/job_history.py'
+      - 'local-engine/desktop_manager.py'
+      - 'local-engine/task_center.py'
+      - 'local-engine/failure_policy.py'
+      - 'local-engine/batch_identity.py'
+      - 'local-engine/engine.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/workspace_policy.py'
+      - 'local-engine/bridge_submission_policy.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/desktop_task_identity.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-history-retry-source.py'
+      - 'scripts/test-owned-history-retry-legacy.py'
+      - 'scripts/test-owned-history-retry-authority.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'scripts/test-local-job-queue.py'
+      - '.github/workflows/native-history-source-integrity.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  actual-owned-history-retry:
+    # Real history disk, production retry dispatch and bounded owned HTTP.
+    # No desktop window, external media or real credentials.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r local-engine/requirements.txt
+      - name: Install Tk imports for headless manager helpers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+      - name: Privacy and original retry-admission contracts
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          python -B -c 'import sys;sys.path.insert(0,"local-engine");from job_history import run_history_self_test;run_history_self_test();print("History privacy contract passed")'
+          python -B scripts/test-local-job-queue.py
+      - name: Actual owned retry resource identity and historical-address consent
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          tree="$(git rev-parse HEAD^{tree})"
+          python -B scripts/test-owned-history-retry-source.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --out "${{ runner.temp }}/history-source-identity/original"
+          python -B scripts/test-owned-history-retry-legacy.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --out "${{ runner.temp }}/history-source-identity/legacy"
+          python -B scripts/test-owned-history-retry-authority.py --source "$GITHUB_WORKSPACE" --expect-commit "$commit" --expect-tree "$tree" --out "${{ runner.temp }}/history-source-identity/authority"
+      - name: Upload original owned fixture reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-history-retry-source
+          path: ${{ runner.temp }}/history-source-identity/
+          if-no-files-found: warn
+          retention-days: 7

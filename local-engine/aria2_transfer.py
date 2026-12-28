@@ -110,12 +110,12 @@ def direct_integrity_note(snapshot: Aria2TransferSnapshot) -> str:
         return "未提供 SHA-256；继续或重试将从零重新下载，旧暂存保留，不拼接不同版本。"
     if snapshot.restarts_without_sha:
         if snapshot.state == "completed":
-            return f"已从零重新下载 {snapshot.restarts_without_sha} 次；旧暂存未自动删除。"
+            return f"已从零重新下载 {snapshot.restarts_without_sha} 次；旧暂存未自动删除。本地文件与本次接收字节一致，未提供可信源文件 SHA-256。"
         if snapshot.state in {"running", "queued", "retrying", "pausing"}:
             return f"正在从零重新下载（第 {snapshot.restarts_without_sha} 次）；旧暂存保留。"
         return f"已尝试从零重新下载 {snapshot.restarts_without_sha} 次，任务尚未完成；旧暂存保留。"
     if snapshot.state == "completed":
-        return "本机 HTTP 单响应下载完成；未提供 SHA-256，未执行文件摘要比对。"
+        return "本机 HTTP 单响应下载完成；本地文件与本次接收字节一致，未提供可信源文件 SHA-256。"
     if snapshot.state == "failed":
         return "本机 HTTP 单响应未完成；未发布成品。"
     return "未提供 SHA-256，使用本机 HTTP 单响应下载；部分文件不作断点拼接。"
@@ -676,8 +676,18 @@ class Aria2TransferSession:
             except Aria2TransferError:
                 self._output_guard.child_exited(2)
                 raise
-            self._output_guard.child_exited(code)
             checkpoint=transfer.checkpoint
+            if code==0 and checkpoint is None:
+                # Ordinary no-SHA responses have a local received-byte receipt
+                # too. Do not make the stage ready until the manifest is bound
+                # to the actual verified artifact, not a substitute pathname.
+                receipt=transfer.local_receipt
+                if receipt is None:
+                    self._output_guard.child_exited(2)
+                    raise Aria2TransferError("缺少本任务单流字节核验凭据，停止发布。")
+                self._output_guard.child_exited(code,verified_single_file=(receipt.name,receipt.stamp))
+            else:
+                self._output_guard.child_exited(code)
             if code==0 and checkpoint is not None:
                 # Worker hashes and coverage were verified before returning;
                 # require the exact file stamp captured by that verification

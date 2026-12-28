@@ -19,7 +19,8 @@ from desktop_hooks import (
     register_job_lines_hook,
     show_desktop_presenter,
 )
-from job_history import clear_history, load_history
+from job_history import (clear_history, load_history, retry_source_advice, RETRY_SOURCE_SAFE,
+                         RETRY_SOURCE_REQUIRES_ORIGINAL, RETRY_SOURCE_ORIGINAL_LINK_ADVICE, RETRY_SOURCE_LEGACY_ADVICE)
 from bridge_submission_policy import JobSubmissionResult
 from workspace_policy import (
     DEFAULT_WORKSPACE_PREFERENCES,
@@ -178,6 +179,12 @@ def _finish_history_retry(window, ident: str, revision: str, token, result: JobS
 
 
 def _submit_history_retry(window, engine_module, item: dict[str, Any], payload: dict[str, Any]) -> bool:
+    # Both standard and smart paths may change options, but neither may
+    # synthesize a different source or bypass a blocked history record.
+    stored_source = str((item.get("retryPayload") or {}).get("sourceUrl") or "").strip()
+    if (item.get("retrySourceStatus") == "requires-original-link" or not stored_source
+            or str(payload.get("sourceUrl") or "").strip() != stored_source):
+        return False
     ident = _history_retry_id(item)
     revision = _history_retry_revision(item)
     token = _begin_history_retry(window, engine_module, item)
@@ -222,15 +229,33 @@ def _submit_history_retry(window, engine_module, item: dict[str, Any], payload: 
     return started
 
 
+def _confirm_historical_retry_source(engine_module, item: dict[str, Any], parent: tk.Misc) -> bool:
+    if item.get("retrySourceStatus") == RETRY_SOURCE_SAFE:
+        return True
+    if item.get("retrySourceStatus") == RETRY_SOURCE_REQUIRES_ORIGINAL:
+        messagebox.showinfo(engine_module.APP_NAME, RETRY_SOURCE_ORIGINAL_LINK_ADVICE, parent=parent)
+        return False
+    # Old records may have discarded an unknown resource selector. Keep an
+    # explicit user choice to use the saved address, not a silent original-
+    # parameters guarantee. Do not display or reconstruct removed fields.
+    return bool(messagebox.askyesno(
+        engine_module.APP_NAME,
+        RETRY_SOURCE_LEGACY_ADVICE + "\n\n是否仍使用历史保存的地址提交重试？",
+        parent=parent, default="no",
+    ))
+
+
 def _retry_history_item(window, engine_module, item: dict[str, Any], parent: tk.Misc) -> bool:
     payload = dict(item.get("retryPayload") or {})
     source_url = str(payload.get("sourceUrl") or "").strip()
     if not source_url:
         messagebox.showinfo(
             engine_module.APP_NAME,
-            "这个历史任务没有可安全重试的来源地址。\n\n为避免把 token、登录参数或跟踪参数写入历史，Galaxy 不会保存未知查询参数。",
+            RETRY_SOURCE_ORIGINAL_LINK_ADVICE,
             parent=parent,
         )
+        return False
+    if not _confirm_historical_retry_source(engine_module, item, parent):
         return False
 
     # A deliberate retry must not be suppressed by the optional download archive.
@@ -551,9 +576,10 @@ def _show_history_manager(window, engine_module) -> None:
             return
         item = _selected_history_item(tree, item_by_iid)
         pending, feedback = _history_retry_status(window, item)
-        retry_button.configure(text=_HISTORY_RETRY_PENDING_BUTTON if pending else "重新下载")
+        legacy = bool(item and item.get("retryable") and item.get("retrySourceStatus") != RETRY_SOURCE_SAFE)
+        retry_button.configure(text=_HISTORY_RETRY_PENDING_BUTTON if pending else "旧地址重试" if legacy else "重新下载")
         retry_button.state(["!disabled"] if item and item.get("retryable") and not pending else ["disabled"])
-        introduction.configure(text=feedback or (compact_introduction if history_compact else introduction_text))
+        introduction.configure(text=feedback or retry_source_advice(item) or (compact_introduction if history_compact else introduction_text))
 
     def refresh(*_args) -> None:
         selected_id = None

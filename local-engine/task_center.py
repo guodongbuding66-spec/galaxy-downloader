@@ -19,7 +19,7 @@ import desktop_ui as ui
 from desktop_hooks import register_after_build_ui_hook, register_desktop_presenter, register_history_button_hook
 from failure_policy import smart_retry_payload
 from desktop_task_identity import task_ui_metrics_ready, task_ui_run, task_ui_run_still_owned, task_ui_terminal
-from job_history import _redacted_source_url, history_generation, load_history
+from job_history import _redacted_source_url, history_generation, load_history, retry_source_advice, RETRY_SOURCE_SAFE
 from job_scheduler import media_worker_slot_busy
 from local_task_provider import perform_local_task_action
 
@@ -506,6 +506,8 @@ def _smart_retry(window, engine_module, item: dict[str, Any], parent: tk.Misc) -
             f"这个失败需要先处理原因，再重新下载。\n\n{advice}",
             parent=parent,
         )
+        return
+    if not manager._confirm_historical_retry_source(engine_module, item, parent):
         return
     manager._submit_history_retry(window, engine_module, item, payload)
 
@@ -1865,7 +1867,7 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
             cancel_terminal_follow()
         item = selected_history()
         history_retry_pending, retry_feedback_text = manager._history_retry_status(window, item)
-        introduction_text = retry_feedback_text or (compact_introduction if dense_layout else full_introduction)
+        introduction_text = retry_feedback_text or retry_source_advice(item) or (compact_introduction if dense_layout else full_introduction)
         if str(introduction.cget("text")) != introduction_text:
             introduction.configure(text=introduction_text)
             schedule_density_recheck()
@@ -1934,7 +1936,8 @@ def _show_task_center(window, engine_module, initial_filter: str | None = None) 
                 retry_button.configure(text="从头重试" if selected_aria2_restart() else "重试任务")
                 retry_button.state(["!disabled"])
             else:
-                retry_button.configure(text=manager._HISTORY_RETRY_PENDING_BUTTON if history_retry_pending else "原参数重试")
+                legacy = bool(item and item.get("retryable") and item.get("retrySourceStatus") != RETRY_SOURCE_SAFE)
+                retry_button.configure(text=manager._HISTORY_RETRY_PENDING_BUTTON if history_retry_pending else "旧地址重试" if legacy else "原参数重试")
                 retry_button.state(["!disabled"] if item and item.get("retryable") and not history_retry_pending else ["disabled"])
         if smart_button is not None:
             smart_button.state(["!disabled"] if item and item.get("smartRetryable") and not history_retry_pending else ["disabled"])

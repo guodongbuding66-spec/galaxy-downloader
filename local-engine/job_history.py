@@ -29,6 +29,12 @@ _ARIA2_TASK_ID = re.compile(r"aria2-[a-f0-9]{16}")
 _ARIA2_TYPES = frozenset({"HTTP", "HTTPS", "Magnet", "Torrent", "aria2"})
 _TERMINAL_STATES = {"completed", "failed", "cancelled"}
 _SAFE_YOUTUBE_QUERY_KEYS = {"v", "list", "index"}
+_YOUTUBE_TRACKING_QUERY_KEYS = {"si", "feature"}
+RETRY_SOURCE_SAFE = "safe-source"
+RETRY_SOURCE_REQUIRES_ORIGINAL = "requires-original-link"
+RETRY_SOURCE_UNVERIFIED = "unverified-address"
+RETRY_SOURCE_ORIGINAL_LINK_ADVICE = "为保护隐私，历史记录未保留原链接的全部参数。请重新输入原始链接后重试。"
+RETRY_SOURCE_LEGACY_ADVICE = "历史地址已脱敏，无法核实与原始链接一致；重试前请重新输入或确认保存的地址。"
 _RETRY_PAYLOAD_KEYS = {
     "sourceUrl",
     "videoQuality",
@@ -105,26 +111,86 @@ def _redacted_source_url(value: object) -> tuple[str, str]:
     return display[:600], hostname[:160]
 
 
-def _retry_source_url(value: object) -> tuple[str, str]:
-    """Keep only URL identity fields that are known to be non-secret.
+def _retry_source_policy(value: object) -> tuple[str, str, str | None]:
+    """Return a privacy-safe retry URL only when identity survives redaction.
 
-    Most media sites identify a post/video in the path, so all query data is
-    dropped. YouTube's watch URL is the important exception: v/list/index are
-    stable media identifiers and are preserved, while tracking/session fields
-    such as si, feature and tokens are removed.
+    Unknown query fields may select a different resource, not just contain
+    tracking data. Preserve the display address separately; never submit a
+    generic URL with the query stripped. The explicit YouTube identity keys
+    and known non-identity tracking keys are the bounded exception.
     """
-    parsed, host, hostname = _safe_url_parts(value)
+    parsed, _display_host, hostname = _safe_url_parts(value)
     if parsed is None:
-        return "", ""
+        return "", "", None
+    # Preserve the retry authority independently of the intentionally
+    # redacted display formatter. Invalid/ambiguous authority is not a
+    # license to silently substitute the default port or omit IPv6 brackets.
+    authority = parsed.netloc.rsplit("@", 1)[-1]
+    try:
+        port = parsed.port
+    except ValueError:
+        return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+    if port == 0 or authority.endswith(":"):
+        return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+    if authority.startswith("["):
+        if ":" not in hostname or "%" in hostname:
+            # IPvFuture/scoped IPv6 may have address semantics the generic
+            # formatter cannot certify. Never guess their identity.
+            return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+        host = f"[{hostname}]"
+    else:
+        if ":" in hostname:
+            return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+        host = hostname
+    if port is not None:
+        host = f"{host}:{port}"
+    # Query separators may be meaningful even without any query field. In
+    # particular a real HTTP origin can distinguish /file from /file?.
+    if not parsed.query and str(value or "").strip().split("#", 1)[0].endswith("?"):
+        return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
     query = ""
-    if hostname in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
-        safe_pairs: list[tuple[str, str]] = []
-        for key, raw_value in parse_qsl(parsed.query, keep_blank_values=False):
-            if key in _SAFE_YOUTUBE_QUERY_KEYS:
-                safe_pairs.append((key, raw_value[:200]))
+    if parsed.query:
+        if hostname not in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+            return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+        pairs = parse_qsl(parsed.query, keep_blank_values=True)
+        if not pairs or any(key not in _SAFE_YOUTUBE_QUERY_KEYS | _YOUTUBE_TRACKING_QUERY_KEYS for key, _ in pairs):
+            return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+        safe_pairs = [(key, raw) for key, raw in pairs if key in _SAFE_YOUTUBE_QUERY_KEYS]
+        stable_path = re.fullmatch(r"/(?:shorts|live|embed)/[A-Za-z0-9_-]+/?", parsed.path or "")
+        identity_keys = [key for key, _ in safe_pairs]
+        if (len(identity_keys) != len(set(identity_keys))
+                or any(not raw or len(raw) > 200
+                       or (key in {"v", "list"} and not re.fullmatch(r"[A-Za-z0-9_-]+", raw))
+                       or (key == "index" and not re.fullmatch(r"[0-9]+", raw))
+                       for key, raw in safe_pairs)
+                or (not stable_path and not any(key in {"v", "list"} for key, _ in safe_pairs))):
+            return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
         query = urlencode(safe_pairs)
     retry = urlunsplit((parsed.scheme, host, parsed.path or "/", query, ""))
-    return retry[:700], hostname[:160]
+    # Truncating an original identifier is not a safe retry either.
+    if len(retry) > 700:
+        return "", hostname[:160], RETRY_SOURCE_REQUIRES_ORIGINAL
+    # Preserve prior sanitization of user info and fragments, but never claim
+    # that an address with those removed has exact original-source provenance.
+    status = RETRY_SOURCE_UNVERIFIED if parsed.username is not None or parsed.password is not None or parsed.fragment else RETRY_SOURCE_SAFE
+    return retry, hostname[:160], status
+
+
+def _retry_source_url(value: object) -> tuple[str, str]:
+    retry, host, _status = _retry_source_policy(value)
+    return retry, host
+
+
+def retry_source_advice(item: dict[str, Any] | None) -> str:
+    if not item:
+        return ""
+    if item.get("retrySourceStatus") == RETRY_SOURCE_REQUIRES_ORIGINAL:
+        return RETRY_SOURCE_ORIGINAL_LINK_ADVICE
+    if item.get("retryable") and item.get("retrySourceStatus") != RETRY_SOURCE_SAFE:
+        # A legacy sanitized path is useful only with informed user intent;
+        # its discarded original parameters cannot be inferred or restored.
+        return RETRY_SOURCE_LEGACY_ADVICE
+    return ""
 
 
 def _safe_retry_payload(value: object) -> dict[str, Any]:
@@ -291,7 +357,7 @@ def _clean_aria2_item(engine_module, value: dict[str, Any], state: str, *, prese
     }
 
 
-def _clean_item(engine_module, value: object, *, preserve_existing: bool = False) -> dict[str, Any] | None:
+def _clean_item(engine_module, value: object, *, preserve_existing: bool = False, new_record: bool = False) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     state = str(value.get("state") or "").strip().lower()
@@ -308,8 +374,17 @@ def _clean_item(engine_module, value: object, *, preserve_existing: bool = False
         duration = max(0.0, min(float(value.get("durationSeconds") or 0), 14 * 24 * 3600))
     except (TypeError, ValueError):
         duration = 0.0
-    retry_payload = _safe_retry_payload(value.get("retryPayload"))
-    batch_id, batch_index, batch_size = batch_identity_from_payload(retry_payload)
+    raw_retry = value.get("retryPayload")
+    raw_retry_source = raw_retry.get("sourceUrl") if isinstance(raw_retry, dict) else None
+    _checked_retry_url, _checked_retry_host, checked_status = _retry_source_policy(raw_retry_source)
+    stored_status = value.get("retrySourceStatus")
+    requires_original = (stored_status == RETRY_SOURCE_REQUIRES_ORIGINAL
+                         or checked_status == RETRY_SOURCE_REQUIRES_ORIGINAL)
+    retry_payload = {} if requires_original else _safe_retry_payload(raw_retry)
+    # Batch identity is harmless history metadata even when no retry URL can
+    # safely be retained. Preserve it without retaining the unsafe payload.
+    batch_source = raw_retry if requires_original and isinstance(raw_retry, dict) and raw_retry else value if requires_original else retry_payload
+    batch_id, batch_index, batch_size = batch_identity_from_payload(batch_source)
     detail = sanitize_failure_detail(value.get("detail"), 360)
     result = {
         "id": _safe_text(value.get("id"), 64) or uuid.uuid4().hex,
@@ -332,6 +407,18 @@ def _clean_item(engine_module, value: object, *, preserve_existing: bool = False
         "retryable": bool(retry_payload.get("sourceUrl")),
     }
     result.update(_failure_fields(detail, state))
+    if requires_original:
+        result["retrySourceStatus"] = RETRY_SOURCE_REQUIRES_ORIGINAL
+        result["smartRetryable"] = False
+        result["failureAdvice"] = RETRY_SOURCE_ORIGINAL_LINK_ADVICE
+    elif result["retryable"] and (stored_status == RETRY_SOURCE_UNVERIFIED or checked_status == RETRY_SOURCE_UNVERIFIED):
+        result["retrySourceStatus"] = RETRY_SOURCE_UNVERIFIED
+    elif (result["retryable"] and checked_status == RETRY_SOURCE_SAFE
+          and (stored_status == RETRY_SOURCE_SAFE or new_record)):
+        # Only explicit newly supplied retry-source data or a previously
+        # recorded proof can establish provenance. Never infer it from the
+        # displayed redacted address or an unmarked legacy stored record.
+        result["retrySourceStatus"] = RETRY_SOURCE_SAFE
     return result
 
 
@@ -387,7 +474,7 @@ def history_generation() -> int:
 
 def append_history(engine_module, item: dict[str, Any], *,
                    ui_commit: list[tuple[str, str, int]] | None = None) -> dict[str, Any] | None:
-    cleaned = _clean_item(engine_module, item)
+    cleaned = _clean_item(engine_module, item, new_record=True)
     if cleaned is None:
         return None
     with _HISTORY_LOCK:
@@ -467,7 +554,7 @@ def clear_history(engine_module) -> int:
 
 def _history_record(engine_module, job: Any, snapshot: dict[str, Any], last_path: object, duration: float) -> dict[str, Any]:
     source_url, source_host = _redacted_source_url(getattr(job, "source_url", ""))
-    retry_source, _retry_host = _retry_source_url(getattr(job, "source_url", ""))
+    retry_source, _retry_host, retry_source_status = _retry_source_policy(getattr(job, "source_url", ""))
     file_path = _safe_download_path(engine_module, last_path)
     file_name = Path(file_path).name if file_path else ""
     state = str(snapshot.get("state") or "failed").lower()
@@ -496,6 +583,8 @@ def _history_record(engine_module, job: Any, snapshot: dict[str, Any], last_path
         "durationSeconds": round(max(0.0, duration), 1),
         "retryPayload": retry_payload,
     }
+    if retry_source_status:
+        result["retrySourceStatus"] = retry_source_status
     result.update(_failure_fields(detail, state))
     return result
 
@@ -607,10 +696,16 @@ def run_history_self_test() -> None:
         )
         assert failed is not None
         assert failed["failureCategory"] == "network"
-        assert failed["smartRetryable"] is True
+        # A removed unknown query can select different bytes. The network
+        # diagnosis remains, but neither original nor smart retry may infer
+        # the stripped address is the same resource.
+        assert failed["retryable"] is False
+        assert failed["smartRetryable"] is False
+        assert failed["retrySourceStatus"] == RETRY_SOURCE_REQUIRES_ORIGINAL
         failed_json = json.dumps(failed)
         assert "very-secret" not in failed_json
         assert "raw-secret" not in failed_json
-        assert failed["retryPayload"]["concurrentFragments"] == 4
+        assert failed["retryPayload"] == {}
+        assert RETRY_SOURCE_ORIGINAL_LINK_ADVICE == failed["failureAdvice"]
         assert clear_history(FakeEngine) == 2
         assert load_history(FakeEngine) == []

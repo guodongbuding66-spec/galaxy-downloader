@@ -33,6 +33,8 @@ on:
       - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
       - 'scripts/test-local-direct-http-pause-write-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-boundaries.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
       - 'scripts/test-native-verified-http-ranges.py'
@@ -84,6 +86,8 @@ on:
       - 'scripts/test-native-recovery-dormant.py'
       - 'scripts/test-local-direct-http-stream.py'
       - 'scripts/test-local-direct-http-pause-write-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-integrity.py'
+      - 'scripts/test-local-direct-http-receipt-boundaries.py'
       - 'scripts/test-native-http-open-cancel.py'
       - 'scripts/test-local-verified-http-ranges.py'
       - 'scripts/test-native-verified-http-ranges.py'
@@ -155,6 +159,14 @@ jobs:
           --source .
           --expect-commit "${{ github.sha }}"
           --out "${{ runner.temp }}/galaxy-native-screens/pause-write-integrity"
+      - name: Actual single HTTP byte receipt, artifact identity and cancellation
+        if: runner.os == 'Linux'
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          NO_PROXY: 127.0.0.1,localhost
+        run: |
+          python -B scripts/test-local-direct-http-receipt-integrity.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/galaxy-native-screens/single-receipt-integrity"
+          python -B scripts/test-local-direct-http-receipt-boundaries.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --out "${{ runner.temp }}/galaxy-native-screens/single-receipt-boundaries"
       - name: Actual OS no-replace publication and session output guards
         run: python scripts/test-local-aria2-output.py
       - run: python scripts/test-local-desktop-transfers.py
