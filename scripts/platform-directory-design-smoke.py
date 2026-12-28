@@ -9,6 +9,8 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+from platform_directory_late_layout import run_late_layout
+from platform_mark_visibility import visible_marks, painted_pixels
 from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
 
@@ -24,6 +26,8 @@ CASES={
 KEYS={'pinterest':'downloadVerified','odysee':'parseVerified','youtube':'attemptOnly'}
 PARSER_PATHS=('/api/web-document','/api/parse','/api/local-parse','/api/download','/api/proxy-image','/api/proxy-media','/api/vimeo-native')
 SELECTORS={
+    'open':'[data-platform-directory-open]',
+    'close':'[data-platform-directory-close]',
     'search':'[data-platform-directory-search]',
     'toggle':'[data-platform-directory-toggle]',
     'category':'[data-platform-directory-category]',
@@ -57,6 +61,28 @@ VISUAL="""root=>{
  return {width:innerWidth,documentWidth:document.documentElement.scrollWidth,root:rr,rows,overflow};
 }"""
 
+WORKSPACE="""root=>{
+ const r=root.getBoundingClientRect(), panel=root.closest('[data-platform-directory-workspace]');
+ const first=root.querySelector('[data-platform-directory-entry]');
+ const name=first?.querySelector('[data-platform-directory-entry-name]')?.getBoundingClientRect();
+ const status=first?.querySelector('[data-platform-directory-status]')?.getBoundingClientRect();
+ const scrollers=[];
+ const rail=document.querySelector('[data-platform-directory-rail]')?.getBoundingClientRect(), surface=panel.getBoundingClientRect();
+ const railOverlap=rail?Math.max(0,Math.min(rail.right,surface.right)-Math.max(rail.left,surface.left))*Math.max(0,Math.min(rail.bottom,surface.bottom)-Math.max(rail.top,surface.top)):null;
+ for(let p=root;p&&p!==document.scrollingElement;p=p.parentElement){
+   const css=getComputedStyle(p);
+   if(['auto','scroll'].includes(css.overflowY)&&p.scrollHeight>p.clientHeight+1) scrollers.push(p.tagName);
+ }
+ return {rootWidth:r.width,firstEntryOffset:first?first.getBoundingClientRect().top-r.top:null,
+   nameRight:name?.right??null,nameTop:name?.top??null,statusLeft:status?.left??null,statusTop:status?.top??null,
+   scrollers,railOverlap,instances:document.querySelectorAll('[data-platform-directory]').length,
+   inDetails:!!root.closest('details'),inModal:!!root.closest('dialog,[role="dialog"]'),
+   panelWidth:panel.getBoundingClientRect().width,
+   headingFocused:document.activeElement===document.querySelector('#platform-directory-heading'),
+   withinPanel:panel.contains(root)};
+}"""
+MAIN_VALUE='https://owned.invalid/r83-directory-do-not-submit'
+
 async def run(args):
     records=[]
     async with async_playwright() as pw:
@@ -79,10 +105,16 @@ async def run(args):
                     p=await ctx.new_page();p.on('pageerror',lambda e:errors.append(str(e)))
                     root=p.locator('[data-platform-directory]')
                     grid=root.locator('[data-platform-support-grid]')
-                    summary=root.locator('xpath=ancestor::details[1]').locator(':scope > summary')
-                    def loc(name):return root.locator(SELECTORS[name])
+                    summary=p.locator('[data-downloader-helper] > summary')
+                    workspace=p.locator('[data-platform-directory-workspace]')
+                    heading=p.locator('#platform-directory-heading')
+                    def loc(name):return p.locator(SELECTORS[name]) if name in ('open','close') else root.locator(SELECTORS[name])
                     async def snap(tag):
-                        name=prefix+'-'+tag+'.png';await p.screenshot(path=str(args.evidence/name));shots.append(name)
+                        name=prefix+'-'+tag+'.png'
+                        marks = await visible_marks(p) if tag in ('workspace-open','featured') else []
+                        bitmap = await p.screenshot(path=str(args.evidence/name))
+                        if marks: await painted_pixels(p,bitmap,marks)
+                        shots.append(name)
                     async def center(el):
                         await el.evaluate("e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})")
                         await p.wait_for_timeout(100)
@@ -108,7 +140,8 @@ async def run(args):
                         await p.goto(args.origin+'/'+locale,wait_until='domcontentloaded')
                         await p.wait_for_function("""()=>{
                             const s=document.querySelector('[data-downloader-helper]>summary'), input=document.querySelector('[data-platform-directory-search]');
-                            return s && !s.inert && !s.hasAttribute('aria-disabled') && s.parentElement.getAttribute('aria-busy')==='false' && input && !input.disabled
+                            const opener=document.querySelector('[data-platform-directory-open]');
+                            return s && !s.inert && !s.hasAttribute('aria-disabled') && s.parentElement.getAttribute('aria-busy')==='false' && input && !input.disabled && opener && !opener.disabled
                         }""",timeout=45000)
                         await p.wait_for_function("(theme)=>document.documentElement.classList.contains(theme)",arg=theme)
                         assert await summary.locator('xpath=..').get_attribute('open') is None
@@ -117,10 +150,30 @@ async def run(args):
                         # real tap; record the exact pre-tap hit target, not a retry.
                         await p.wait_for_function("""()=>new Promise(resolve=>{const e=document.querySelector('[data-downloader-helper]>summary');const a=e.getBoundingClientRect();requestAnimationFrame(()=>requestAnimationFrame(()=>{const b=e.getBoundingClientRect();resolve(Math.abs(a.top-b.top)<.5&&Math.abs(a.left-b.left)<.5&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))}))})""")
                         await activate(summary)
-                        assert await summary.locator('xpath=..').get_attribute('open') is not None, (prefix,'first actual guide activation lost')
+                        assert await summary.locator('xpath=..').get_attribute('open') is not None, (prefix,'first actual helper activation lost')
+                        assert not await workspace.is_visible()
+                        # Keep a real unsubmitted primary input mounted during
+                        # every browse/close/reopen transition.
+                        await p.locator('#url').fill(MAIN_VALUE)
+                        await p.evaluate("()=>{window.__r83Input=document.querySelector('#url')}")
+                        # Stable-open scenario: the actual asynchronously
+                        # loaded batch/collection workspace must be present.
+                        # A separate gate deliberately opens before it mounts.
+                        await p.locator('[data-snapshot-compare]').wait_for(state='attached')
+                        await p.wait_for_function("""()=>new Promise(resolve=>{const row=document.querySelector('[data-platform-directory-download-row]');const a=row.getBoundingClientRect();requestAnimationFrame(()=>requestAnimationFrame(()=>{const b=row.getBoundingClientRect();resolve(Math.abs(a.height-b.height)<.5&&Math.abs(a.width-b.width)<.5)}))})""")
+                        await observe('open','workspace-open')
+                        await loc('open').evaluate("e=>e.addEventListener('click',()=>{window.__r83OpenScroll={top:scrollY,left:scrollX}},{once:true,capture:true})")
+                        await activate(loc('open'))
+                        origin_scroll=await p.evaluate("window.__r83OpenScroll")
+                        await workspace.wait_for(state='visible')
+                        assert await loc('open').get_attribute('aria-expanded')=='true'
+                        initial_focus=await heading.evaluate("e=>{const r=e.getBoundingClientRect();return document.activeElement===e&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}")
+                        assert initial_focus,(prefix,'first workspace heading focus or hit')
+                        await snap('workspace-open')
                         await grid.wait_for(state='visible')
                         initial=await grid.locator('[data-platform-support-item]').count()
                         assert initial==33 and not index
+                        await observe('close','workspace-close')
                         await observe('search','featured-search');await observe('toggle','featured-toggle')
                         await center(loc('toggle'));await snap('featured')
                         featured_vis=await root.evaluate(VISUAL)
@@ -128,6 +181,11 @@ async def run(args):
                         # fetch the catalog exactly once, without parser/API data.
                         await activate(loc('toggle'));await root.locator('[data-platform-directory-source]').wait_for()
                         source=await root.locator('[data-platform-directory-source]').inner_text()
+                        await heading.evaluate("e=>e.scrollIntoView({block:'start',inline:'nearest',behavior:'instant'})")
+                        await p.wait_for_timeout(100)
+                        layout=await root.evaluate(WORKSPACE)
+                        await snap('workspace-browse')
+
                         assert all(token in source for token in ('929','1121','98'))
                         rows=root.locator('[data-platform-directory-entry]')
                         assert await rows.count()==12
@@ -166,6 +224,23 @@ async def run(args):
                         await loc('search').fill('bluesky')
                         await p.wait_for_function("()=>document.querySelector('[data-platform-directory-entry]')?.dataset.platformDirectoryEntry==='bluesky'")
                         assert await loc('search').input_value()=='bluesky'
+                        preserved_before=await rows.evaluate_all("els=>els.map(e=>e.dataset.platformDirectoryEntry)")
+                        await activate(loc('close'))
+                        closed=not await workspace.is_visible() and await loc('open').get_attribute('aria-expanded')=='false'
+                        restored=await loc('open').evaluate("e=>{const r=e.getBoundingClientRect();return document.activeElement===e&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}")
+                        assert closed and restored
+                        returned_scroll=await p.evaluate("()=>({top:scrollY,left:scrollX})")
+                        await snap('workspace-closed')
+                        await loc('open').press('Enter')
+                        await workspace.wait_for(state='visible')
+                        reopened_focus=await heading.evaluate('e=>document.activeElement===e')
+                        preserved_after=await rows.evaluate_all("els=>els.map(e=>e.dataset.platformDirectoryEntry)")
+                        same_input=await p.evaluate("()=>window.__r83Input===document.querySelector('#url')")
+                        input_value=await p.locator('#url').input_value()
+                        interaction=dict(initialHeadingFocus=initial_focus,closed=closed,focusReturned=restored,
+                                         reopenedHeadingFocus=reopened_focus,query=await loc('search').input_value(),
+                                         before=preserved_before,after=preserved_after,mainInputSame=same_input,mainInputValue=input_value,
+                                         originScroll=origin_scroll,returnedScroll=returned_scroll)
                         await observe('reset','filtered-reset')
                         await center(loc('reset'));await snap('filtered')
                         filtered_vis=await root.evaluate(VISUAL)
@@ -229,13 +304,23 @@ async def run(args):
                             'keyboardPageAndReset':True,
                             'noPageErrors':not errors,
                             'normalAndReducedMotion':checks_motion,
+                            'singleFlowWorkspace':layout['instances']==1 and not layout['inDetails'] and not layout['inModal'] and not layout['scrollers'] and layout['railOverlap']==0 and layout['withinPanel'],
+                            'directoryWidthAndFirstRow':layout['rootWidth']>=(1000 if width>=1280 else width-51)
+                                and 0<=layout['firstEntryOffset']<=(320 if width>=1280 else 620)
+                                and (layout['nameRight']<=layout['statusLeft']+.75 if width>=1280 else layout['nameTop']<layout['statusTop']),
+                            'workspaceFocusAndPrimaryPreserved':interaction['initialHeadingFocus'] and interaction['closed'] and interaction['focusReturned']
+                                and interaction['reopenedHeadingFocus'] and interaction['query']=='bluesky' and bool(interaction['before'])
+                                and interaction['before']==interaction['after'] and interaction['mainInputSame'] and interaction['mainInputValue']==MAIN_VALUE,
+                            'workspaceScrollRestored':all(abs(interaction['originScroll'][axis]-interaction['returnedScroll'][axis])<=1 for axis in ('top','left')),
                         }
-                        row=dict(locale=locale,width=width,theme=theme,checks=checks,targets=targets,durationsMs=durations,featured=featured_vis,browse=browse_vis,filtered=filtered_vis,indexRequests=index,blockedRequests=blocked,pageErrors=errors,screens=shots,source=source,motion=motion,statusSeen=status_seen,initialKeys=initial_keys,secondKeys=second_keys)
+                        row=dict(locale=locale,width=width,theme=theme,checks=checks,targets=targets,durationsMs=durations,featured=featured_vis,browse=browse_vis,filtered=filtered_vis,indexRequests=index,blockedRequests=blocked,pageErrors=errors,screens=shots,source=source,motion=motion,statusSeen=status_seen,initialKeys=initial_keys,secondKeys=second_keys,workspaceLayout=layout,workspaceInteraction=interaction)
                         records.append(row)
                         print(prefix,[k for k,v in checks.items() if not v],flush=True)
                     except Exception:
                         await snap('harness-error');raise
                     finally:await ctx.close()
+            if set(args.locales.split(','))==set(CASES):
+                await run_late_layout(browser,args.origin,args.evidence)
         finally:await browser.close()
     (args.evidence/'report.json').write_text(json.dumps(records,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
     if not all(all(r['checks'].values()) for r in records):raise SystemExit(1)

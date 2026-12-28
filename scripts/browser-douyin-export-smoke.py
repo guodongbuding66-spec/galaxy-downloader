@@ -171,6 +171,9 @@ async def smoke(args):
                             assert await start.is_enabled() and not downloads and not errors
                             assert not await page.get_by_text('100%', exact=True).count()
                             assert calls.count('direct '+video) == 1, calls
+                            if case=='retry-complete':
+                                attached=await start.evaluate("b=>{const id=b.getAttribute('aria-describedby');return !!id&&document.getElementById(id)?.getAttribute('role')==='alert'}")
+                                assert attached, 'Retry control does not describe its current error'
                         if case in ['separate-short', 'direct-denial', 'resolver-denial', 'transport-unknown',
                              'resolver-get-unknown', 'resolver-private-url', 'resolver-source-url', 'resolver-nested-denial']:
                             await start.click()
@@ -181,7 +184,8 @@ async def smoke(args):
                             assert not await page.get_by_text('100%', exact=True).count()
                         elif not bad_file or case == 'retry-complete':
                             async with page.expect_download(timeout=90000) as pending:
-                                await start.click()
+                                if case=='retry-complete':await start.press('Enter')
+                                else:await start.click()
                             file = folder / 'result.mp4'
                             await (await pending.value).save_as(str(file))
                             info = json.loads(run('ffprobe', '-v', 'error', '-show_entries',
@@ -192,6 +196,12 @@ async def smoke(args):
                             assert len(downloads) == 1 and not errors
                             print('Verified complete output', file.stat().st_size, hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
                             proof={'bytes':file.stat().st_size,'sha256':hashlib.sha256(file.read_bytes()).hexdigest(),'fullDecode':True,'streams':info['streams']}
+                            if case=='retry-complete':
+                                await start.wait_for(timeout=10000)
+                                cleared=await start.get_attribute('aria-describedby') is None and await page.locator('[data-browser-export-error]').count()==0
+                                requests=calls.count('direct '+video)
+                                assert cleared and requests==2
+                                proof.update(retryClearedFailure=cleared,exactAttempts=requests)
                             file.unlink()
                         resolvers = [x for x in calls if isinstance(x, tuple)]
                         assert not any(x[2] != [source] or x[3] != ['video'] for x in resolvers), calls

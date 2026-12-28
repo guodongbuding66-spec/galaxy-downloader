@@ -34,9 +34,9 @@ async def main(args):
         async with async_playwright() as p:
             browser = await p.chromium.launch(executable_path=args.chromium)
             for case in args.cases.split(','):
-                assert case in ('ts','fmp4','ts-mismatch','map-mismatch','fragment-mismatch','wrong-range')
+                assert case in ('ts','fmp4','ts-mismatch','map-mismatch','fragment-mismatch','wrong-range','ts-whole-206','ts-partial-206','child-partial-206')
                 mp4_expected = case.startswith(('fmp4','map-','fragment-'))
-                negative = case not in ('ts','fmp4')
+                negative = case not in ('ts','fmp4','ts-whole-206')
                 playlist = '#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n'
                 if mp4_expected: playlist += f'#EXT-X-MAP:URI="{map_url}"\n'
                 if case == 'wrong-range': playlist += f'#EXT-X-BYTERANGE:{len(ts)}@{len(ts)}\n'
@@ -49,7 +49,7 @@ async def main(args):
                     const orig=URL.createObjectURL; window.qaBlobTypes=[];
                     URL.createObjectURL=function(item){if(item instanceof Blob)window.qaBlobTypes.push(item.type);return orig.call(this,item)}""")
                 page = await context.new_page()
-                requests, downloads, errors = [],[],[]
+                requests, downloads, errors, child_calls = [],[],[],[]
                 page.on('download',lambda d: downloads.append(d))
                 page.on('pageerror',lambda e: errors.append(str(e)))
                 async def intercept(r):
@@ -62,6 +62,13 @@ async def main(args):
                             'kind':'video','noteType':'video','duration':3,'videoAudioMode':'muxed',
                             'mediaActions':{'video':'browser-hls-download','audio':'hide'},
                             'downloadVideoUrl':manifest,'originDownloadVideoUrl':manifest}},headers=cors)
+                    if url==manifest and case=='child-partial-206':
+                        return await r.fulfill(content_type='application/vnd.apple.mpegurl',body='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=200000\n'+base+'api/hls-proxy?child\n',headers=cors)
+                    if url==base+'api/hls-proxy?child':
+                        child_calls.append(url)
+                        body=playlist.replace('#EXT-X-ENDLIST\n','')
+                        return await r.fulfill(status=206,content_type='application/vnd.apple.mpegurl',body=body,headers={**cors,
+                            'Content-Range':f'bytes 0-{len(body)-1}/{len(playlist)+5}','Access-Control-Expose-Headers':'Content-Range'})
                     if url==manifest:
                         return await r.fulfill(content_type='application/vnd.apple.mpegurl',body=playlist,headers=cors)
                     if url in (map_url,segment):
@@ -72,10 +79,15 @@ async def main(args):
                             payload = ts if case in ('fragment-mismatch','ts','wrong-range') else (
                                 fragment if case in ('fmp4','map-mismatch','ts-mismatch') else expected)
                         headers={**cors,'Content-Type':'application/octet-stream'}
+                        if case in ('ts-whole-206','ts-partial-206'):
+                            assert 'range' not in r.request.headers
+                            if case=='ts-partial-206':
+                                payload=ts[:(len(ts)//(2*188))*188]
+                            headers.update({'Content-Range':f'bytes 0-{len(payload)-1}/{len(ts)}','Access-Control-Expose-Headers':'Content-Range'})
                         if case=='wrong-range':
                             headers.update({'Content-Range':f'bytes 0-{len(ts)-1}/{len(ts)*2}',
                                             'Access-Control-Expose-Headers':'Content-Range'})
-                        return await r.fulfill(status=206 if case=='wrong-range' else 200,body=payload,headers=headers)
+                        return await r.fulfill(status=206 if case in ('wrong-range','ts-whole-206','ts-partial-206') else 200,body=payload,headers=headers)
                     if url.startswith(origin+'/') and (bits.path in ('/zh', '/zh.rsc') or bits.path.startswith(('/assets/','/ffmpeg-core/','/icons/','/fonts/'))):
                         return await r.continue_()
                     return await r.abort()
@@ -86,15 +98,23 @@ async def main(args):
                     await page.locator('form').filter(has=page.locator('#url')).locator('button[type=submit]').click()
                     await page.get_by_role('button',name='浏览器下载',exact=True).click(timeout=30000)
                     start=page.get_by_role('button',name='在浏览器下载',exact=True)
+                    if case=='child-partial-206':
+                        await page.get_by_role('alert').filter(has_text='下载失败，请重试。').wait_for(timeout=30000)
+                        assert len(child_calls)==1 and not requests and not errors and not downloads
+                        assert await page.get_by_role('button',name='重试',exact=True).is_enabled()
+                        await capture(page, 'hls-container',case,outcome='EXPECTED_REJECTION',checks={'downloads':0,'requests':0,'childRequests':1,'pageErrors':0,'retryAvailable':True})
+                        print(case,'no segment admission',flush=True)
+                        continue
                     await start.wait_for()
                     label = 'fMP4 (.mp4)' if mp4_expected else 'MPEG-TS (.ts)'
                     await page.get_by_text(label,exact=False).wait_for()
                     assert not requests, requests # No added source-media format probe.
                     if negative:
                         await start.click()
-                        message = '下载失败，请重试。' if case=='wrong-range' else '实际分段格式与预期不符或不受支持'
+                        message = '下载失败，请重试。' if case in ('wrong-range','ts-partial-206') else '实际分段格式与预期不符或不受支持'
                         await page.get_by_role('alert').filter(has_text=message).wait_for(timeout=30000)
                         assert not downloads and not errors
+                        if case=='ts-partial-206': assert requests==[segment]
                         assert not await page.get_by_text('100%',exact=True).count()
                         assert await page.get_by_role('button',name='重试',exact=True).is_enabled()
                         print(case,'no download','requests',len(requests),flush=True)
@@ -127,5 +147,5 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin',default='http://127.0.0.1:8787')
     parser.add_argument('--chromium')
-    parser.add_argument('--cases',default='ts,fmp4,ts-mismatch,map-mismatch,fragment-mismatch,wrong-range')
+    parser.add_argument('--cases',default='ts,fmp4,ts-mismatch,map-mismatch,fragment-mismatch,wrong-range,ts-whole-206,ts-partial-206,child-partial-206')
     asyncio.run(main(parser.parse_args()))

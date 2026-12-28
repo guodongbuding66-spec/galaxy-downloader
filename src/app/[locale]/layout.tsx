@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "../globals.css";
 import { DeferredRuntimeServices } from "@/components/deferred-runtime-services"
 import { ThemeProvider } from "@/components/theme-provider";
+import { CoreRuntimeRecovery, RuntimeFailureBoundary } from "@/components/runtime-failure-boundary";
 import { DeferredToaster } from "@/components/deferred-toaster"
 import { hasLocale } from "next-intl";
 import { getMessages, setRequestLocale } from "next-intl/server";
@@ -144,21 +145,23 @@ export default async function RootLayout({
     return (
         <html lang={htmlLang} suppressHydrationWarning>
             <body className="antialiased">
-                <AppI18nProvider locale={locale} dictionary={dict}>
-                    <DeferredRuntimeServices />
-                    <ThemeProvider
-                        attribute="class"
-                        defaultTheme="dark"
-                        enableSystem={true}
-                        disableTransitionOnChange
-                    >
-                        <TopBarActionsProvider>
-                            <AppTopBar />
-                            {children}
-                        </TopBarActionsProvider>
-                        <DeferredToaster />
-                    </ThemeProvider>
-                </AppI18nProvider>
+                <RuntimeFailureBoundary key={locale} fallback={<CoreRuntimeRecovery locale={locale} />}>
+                    <AppI18nProvider locale={locale} dictionary={dict}>
+                        <DeferredRuntimeServices />
+                        <ThemeProvider
+                            attribute="class"
+                            defaultTheme="dark"
+                            enableSystem={true}
+                            disableTransitionOnChange
+                        >
+                            <TopBarActionsProvider>
+                                <AppTopBar />
+                                {children}
+                            </TopBarActionsProvider>
+                            <RuntimeFailureBoundary><DeferredToaster /></RuntimeFailureBoundary>
+                        </ThemeProvider>
+                    </AppI18nProvider>
+                </RuntimeFailureBoundary>
             </body>
         </html>
     )

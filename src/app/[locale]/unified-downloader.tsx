@@ -19,6 +19,8 @@ import {
     ArrowUp,
     CheckCircle2,
     ChevronDown,
+    ArrowRight,
+    Globe,
     ClipboardPaste,
     Info,
     Loader2,
@@ -32,7 +34,8 @@ import { useInstallPrompt } from '@/hooks/use-install-prompt';
 import type { UnifiedParseResult } from '@/lib/types';
 import { readRecentParseHistory } from '@/lib/recent-parse-history';
 import { DOWNLOAD_HISTORY_STORAGE_KEY } from '@/lib/constants';
-import { useDictionary } from '@/i18n/client';
+import { useAppLocale, useDictionary } from '@/i18n/client';
+import { getPlatformDirectoryCopy } from '@/lib/platform-directory-copy';
 import { isApiRequestError, resolveApiErrorMessage } from '@/lib/api-errors';
 import { normalizePlatform } from '@/lib/platforms';
 import { getParsedResultStatus } from '@/lib/parse-result-label';
@@ -48,6 +51,7 @@ const UnifiedDownloaderLowerSections = dynamic(
 interface UnifiedDownloaderProps {
     leftRail?: ReactNode;
     rightRail?: ReactNode;
+    platformDirectory?: ReactNode;
     mobileAd?: ReactNode;
     mobileGuides?: ReactNode;
     heroMeta?: ReactNode;
@@ -159,14 +163,81 @@ function focusAndScrollPage(target: HTMLElement | null, top: number) {
 }
 
 
+// A lazy workbench chunk may expand the row above the new focused panel.
+// Compensate for measured layout changes only while the heading retains
+// focus, and relinquish scroll control on any new user intent. No polling or
+// delayed open: the initial target is visible immediately.
+function anchorDirectoryHeading(heading: HTMLHeadingElement | null, row: HTMLDivElement | null): () => void {
+    if (!heading) return () => {};
+    const target = heading;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+    if (!row || typeof ResizeObserver === 'undefined') return () => {};
+
+    let size = row.getBoundingClientRect();
+    let alignedY = window.scrollY;
+    let frame = 0;
+    let corrections = 0;
+    let stopped = false;
+    const inputs = ['pointerdown', 'touchstart', 'wheel', 'keydown'] as const;
+    const observer = new ResizeObserver(() => {
+        if (stopped || document.activeElement !== target) {
+            stop();
+            return;
+        }
+        const next = row.getBoundingClientRect();
+        if (Math.abs(next.height - size.height) < .5 && Math.abs(next.width - size.width) < .5) return;
+        size = next;
+        if (frame) return;
+        frame = window.requestAnimationFrame(() => {
+            frame = 0;
+            if (stopped || document.activeElement !== target) {
+                stop();
+                return;
+            }
+            target.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+            alignedY = window.scrollY;
+            // Initial workbench/collection chunks can commit separately; a
+            // hard bound prevents recurrent correction on a changing page.
+            if (++corrections >= 3) stop();
+        });
+    });
+
+    function stop() {
+        if (stopped) return;
+        stopped = true;
+        observer.disconnect();
+        if (frame) window.cancelAnimationFrame(frame);
+        frame = 0;
+        for (const event of inputs) window.removeEventListener(event, stop, true);
+        window.removeEventListener('scroll', onScroll);
+        target.removeEventListener('blur', stop);
+    }
+    function onScroll() {
+        const next = row?.getBoundingClientRect();
+        if (!next || frame || Math.abs(next.height - size.height) >= .5 || Math.abs(next.width - size.width) >= .5) return;
+        // A scrollbar drag may not dispatch a pointer event to the document.
+        // A scroll with no layout change and no requested correction is intent.
+        if (Math.abs(window.scrollY - alignedY) > 1) stop();
+    }
+    for (const event of inputs) window.addEventListener(event, stop, { capture: true, passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    target.addEventListener('blur', stop);
+    observer.observe(row);
+    return stop;
+}
+
+
 export function UnifiedDownloader({
     leftRail,
     rightRail,
+    platformDirectory,
     mobileAd,
     heroMeta,
     footer,
 }: UnifiedDownloaderProps) {
     const dict = useDictionary();
+    const directoryCopy = getPlatformDirectoryCopy(useAppLocale());
     const { setActions: setTopBarActions } = useTopBarActions();
     const pathname = usePathname();
     const workbenchCopy = resolveWorkbenchCopy(pathname);
@@ -185,6 +256,64 @@ export function UnifiedDownloader({
     const [parseResult, setParseResult] = useState<UnifiedParseResult['data'] | null>(null);
     const [activePreview, setActivePreview] = useState<ActivePreview | null>(null);
     const [showBackToTop, setShowBackToTop] = useState(false);
+    const [directoryOpen, setDirectoryOpen] = useState(false);
+    const directoryShortcutRef = useRef<HTMLButtonElement>(null);
+    const directoryHeadingRef = useRef<HTMLHeadingElement>(null);
+    const directoryRowRef = useRef<HTMLDivElement>(null);
+    const directoryAnchor = useRef<(() => void) | null>(null);
+    const directoryFocus = useRef<'heading' | 'shortcut' | null>(null);
+    const directoryOrigin = useRef<{ top: number; left: number } | null>(null);
+
+    // The directory is one normal document-flow surface, not a drawer.
+    // Explicit disclosure preserves the live download form and catalog state.
+    useEffect(() => {
+        const requested = directoryFocus.current;
+        directoryFocus.current = null;
+        if (requested === 'heading' && directoryOpen) {
+            directoryAnchor.current?.();
+            directoryAnchor.current = anchorDirectoryHeading(directoryHeadingRef.current, directoryRowRef.current);
+        }
+        if (requested === 'shortcut' && !directoryOpen) {
+            const target = directoryShortcutRef.current;
+            const origin = directoryOrigin.current;
+            directoryOrigin.current = null;
+            if (!target) return;
+            // The user returns to the same point in the working document,
+            // not to the top edge of the shortcut. If the underlying page
+            // changed meanwhile, reveal the focused target only as needed.
+            target.focus({ preventScroll: true });
+            if (origin) window.scrollTo({ top: origin.top, left: origin.left, behavior: 'instant' });
+            const rect = target.getBoundingClientRect();
+            const headerBottom = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0;
+            const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+            if (rect.width <= 0 || rect.height <= 0 || rect.top < headerBottom || rect.bottom > window.innerHeight
+                || rect.left < 0 || rect.right > window.innerWidth || !hit || !target.contains(hit)) {
+                target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+            }
+        }
+        return () => {
+            directoryAnchor.current?.();
+            directoryAnchor.current = null;
+        };
+    }, [directoryOpen]);
+
+    function revealDirectory() {
+        if (!formReady) return;
+        directoryOrigin.current = { top: window.scrollY, left: window.scrollX };
+        if (directoryOpen) {
+            directoryAnchor.current?.();
+            directoryAnchor.current = anchorDirectoryHeading(directoryHeadingRef.current, directoryRowRef.current);
+        } else {
+            directoryFocus.current = 'heading';
+            setDirectoryOpen(true);
+        }
+    }
+    function closeDirectory() {
+        directoryAnchor.current?.();
+        directoryFocus.current = 'shortcut';
+        setDirectoryOpen(false);
+    }
+
     const historyRef = useRef<HTMLDivElement>(null);
     const pageHeadingRef = useRef<HTMLHeadingElement>(null);
     const urlInputRef = useRef<HTMLTextAreaElement>(null);
@@ -519,7 +648,9 @@ export function UnifiedDownloader({
         let timerId: ReturnType<typeof setTimeout> | null = null;
 
         const preloadInteractiveChunks = () => {
-            void import('./unified-downloader-lower-sections');
+            // Warming is optional. The actual lazy render reports failure to
+            // the core recovery boundary; this speculative promise is not fatal.
+            void import('./unified-downloader-lower-sections').catch(() => undefined);
         };
 
         if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
@@ -591,7 +722,10 @@ export function UnifiedDownloader({
             />
 
             <main id="main-content" className="flex-1 px-3 py-4 sm:px-6 lg:px-8">
-                <div className="mx-auto grid w-full max-w-[1440px] min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
+                <div className="mx-auto grid w-full max-w-[1440px] min-w-0 gap-4">
+                    {/* Bound the sticky support rail to the download row.
+                        It must never paint over the following wide directory. */}
+                    <div ref={directoryRowRef} data-platform-directory-download-row className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_300px] xl:items-start">
                     <div className="min-w-0 space-y-4">
                     <section data-link-intake className="rounded-xl border bg-card p-3 sm:p-5">
                         <div className="flex min-w-0 flex-col gap-2.5">
@@ -766,11 +900,28 @@ export function UnifiedDownloader({
                     />
 
                     </div>
-                    {(leftRail || rightRail) && (
-                        <details
+                    {(leftRail || rightRail || platformDirectory) && (
+                        <aside data-platform-directory-rail className="grid min-w-0 gap-3 xl:sticky xl:top-20 xl:flex xl:max-h-[calc(100dvh-6rem)] xl:flex-col">
+                            {platformDirectory && (
+                                <section className="shrink-0 min-w-0 rounded-xl border bg-card p-3">
+                                    <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+                                        <Globe aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                                        {directoryCopy.title}
+                                    </h2>
+                                    <p className="mt-1.5 text-[13px] leading-5 text-muted-foreground">{directoryCopy.workspaceHint}</p>
+                                    <Button ref={directoryShortcutRef} data-platform-directory-open type="button" variant="outline"
+                                        disabled={!formReady} aria-expanded={directoryOpen} aria-controls="platform-directory-workspace"
+                                        onClick={revealDirectory}
+                                        className="mt-3 h-auto min-h-11 w-full min-w-0 scroll-mt-24 justify-between whitespace-normal px-3 py-2 text-start text-sm leading-snug [overflow-wrap:anywhere]">
+                                        <span className="min-w-0">{directoryCopy.openWorkspace}</span>
+                                        <ArrowRight aria-hidden="true" />
+                                    </Button>
+                                </section>
+                            )}
+                            {(leftRail || rightRail) && <details
                             data-downloader-helper
                             aria-busy={!formReady}
-                            className={`group min-w-0 rounded-xl border bg-card p-3 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-6rem)] xl:overflow-auto ${!formReady ? 'cursor-wait' : ''}`}
+                            className={`group min-h-0 min-w-0 rounded-xl border bg-card p-3 xl:overflow-auto ${!formReady ? 'cursor-wait' : ''}`}
                         >
                             {/* Native details can toggle before React attaches, then
                                 lose that action if hydration replaces the SSR node.
@@ -797,7 +948,27 @@ export function UnifiedDownloader({
                                 {leftRail}
                                 {rightRail}
                             </div>
-                        </details>
+                        </details>}
+                        </aside>
+                    )}
+                    </div>
+                    {platformDirectory && (
+                        <section id="platform-directory-workspace" data-platform-directory-workspace
+                            hidden={!directoryOpen} aria-labelledby="platform-directory-heading"
+                            className="min-w-0 rounded-xl border bg-card p-3 sm:p-5">
+                            <header className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-3 border-b pb-3">
+                                <h2 id="platform-directory-heading" ref={directoryHeadingRef} tabIndex={-1}
+                                    className="min-w-0 scroll-mt-24 rounded-sm text-xl font-semibold leading-tight tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]">
+                                    {directoryCopy.title}
+                                </h2>
+                                <Button data-platform-directory-close type="button" variant="outline" onClick={closeDirectory}
+                                    className="h-auto min-h-11 min-w-0 whitespace-normal px-3 py-2 text-sm leading-snug [overflow-wrap:anywhere]">
+                                    <X aria-hidden="true" />
+                                    {directoryCopy.closeWorkspace}
+                                </Button>
+                            </header>
+                            {platformDirectory}
+                        </section>
                     )}
                 </div>
                 {/* A narrow viewport has no guaranteed exterior gutter. Keep

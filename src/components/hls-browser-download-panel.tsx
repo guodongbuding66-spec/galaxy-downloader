@@ -11,7 +11,7 @@ import { useDictionary } from '@/i18n/client'
 import type { ByteRange, HlsOutputExtension, HlsSegment } from '@/lib/hls-browser-download'
 import {
     assertHlsOutputContainer,
-    HlsContainerError,
+    HlsContainerError, HlsAudioRenditionError,
     buildRangeHeader,
     decryptAes128Cbc,
     importAes128Key,
@@ -21,7 +21,8 @@ import {
     shouldBlockLargeHlsDownloadWithoutStreamingSave,
     sliceHlsSegments,
 } from '@/lib/hls-browser-download'
-import { readHlsRange } from '@/lib/hls-range-response'
+import { readHlsRange, readWholeHlsResource } from '@/lib/hls-range-response'
+import { createOrderedHlsStream } from '@/lib/hls-ordered-stream'
 import { IncompleteMediaError } from '@/lib/whole-media-response'
 import { HLS_PLAYLIST_ACCEPT } from '@/lib/hls-playback'
 import { requestUnifiedParse } from '@/lib/unified-parse'
@@ -128,7 +129,7 @@ async function fetchWorkerText(
         throw new HttpStatusError(response.status, `Worker request failed with HTTP ${response.status}`)
     }
 
-    return response.text()
+    return new TextDecoder().decode(await readWholeHlsResource(response, signal))
 }
 
 function assertWorkerResourceUrl(target: string, workerOrigin: string, allowRoot: boolean): string {
@@ -159,8 +160,7 @@ async function fetchWorkerBytes(
         throw new HttpStatusError(response.status, `Worker request failed with HTTP ${response.status}`)
     }
 
-    if (byterange) return readHlsRange(response, byterange)
-    return new Uint8Array(await response.arrayBuffer())
+    return byterange ? readHlsRange(response, byterange, signal) : readWholeHlsResource(response, signal)
 }
 
 async function fetchBytesWithRetry(
@@ -216,6 +216,9 @@ async function resolvePlaylist(
         if (!bestVariant) {
             break
         }
+        // Raw segment concatenation cannot mux a separate audio rendition.
+        // Do not save a silent video as a complete copy.
+        if (bestVariant.audio && bestVariant.audio.kind !== 'in-band') throw new HlsAudioRenditionError()
         activePlaylistUrl = assertWorkerResourceUrl(bestVariant.url, workerOrigin, false)
         playlistText = await fetchWorkerText(
             activePlaylistUrl,
@@ -251,27 +254,7 @@ async function resolvePlaylist(
     }
 }
 
-async function runWithConcurrency<T>(
-    items: T[],
-    concurrency: number,
-    worker: (item: T, index: number) => Promise<void>
-): Promise<void> {
-    let nextIndex = 0
-
-    async function runWorker(): Promise<void> {
-        while (nextIndex < items.length) {
-            const currentIndex = nextIndex
-            nextIndex += 1
-            await worker(items[currentIndex], currentIndex)
-        }
-    }
-
-    await Promise.all(
-        Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker())
-    )
-}
-
-function createStreamingDownloadResponse({
+export function createStreamingDownloadResponse({
     targets,
     resolution,
     extension,
@@ -289,77 +272,32 @@ function createStreamingDownloadResponse({
     onFormatMismatch: () => void
 }): Response {
     const keyCache = new Map<string, Promise<CryptoKey>>()
-    let started = false
-
-    const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-            if (started) {
-                return
-            }
-
-            started = true
-
-            void (async () => {
-                const pendingChunks = new Map<number, Uint8Array>()
-                let nextWriteIndex = 0
-
-                const flushReadyChunks = () => {
-                    while (pendingChunks.has(nextWriteIndex)) {
-                        const chunk = pendingChunks.get(nextWriteIndex)
-                        pendingChunks.delete(nextWriteIndex)
-                        nextWriteIndex += 1
-
-                        if (!chunk) {
-                            continue
-                        }
-
-                        controller.enqueue(chunk)
+    const stream = createOrderedHlsStream({
+        items: targets,
+        concurrency: DOWNLOAD_CONCURRENCY,
+        signal,
+        async load(target, index, taskSignal) {
+            try {
+                const bytes = await fetchBytesWithRetry(target.url, taskSignal, target.byterange)
+                let outputChunk = bytes
+                if (target.keyUrl) {
+                    if (!target.iv) throw new Error('Encrypted HLS segment is missing IV')
+                    if (!keyCache.has(target.keyUrl)) {
+                        keyCache.set(target.keyUrl, fetchBytesWithRetry(target.keyUrl, taskSignal).then(importAes128Key))
                     }
+                    outputChunk = await decryptAes128Cbc(bytes, await keyCache.get(target.keyUrl)!, target.iv)
                 }
 
-                try {
-                    await runWithConcurrency(targets, DOWNLOAD_CONCURRENCY, async (target, index) => {
-                        const bytes = await fetchBytesWithRetry(
-                            target.url,
-                            signal,
-                            target.byterange
-                        )
-
-                        let outputChunk = bytes
-                        if (target.keyUrl) {
-                            if (!target.iv) {
-                                throw new Error('Encrypted HLS segment is missing IV')
-                            }
-
-                            if (!keyCache.has(target.keyUrl)) {
-                                keyCache.set(target.keyUrl, (async () => {
-                                    const rawKey = await fetchBytesWithRetry(
-                                        target.keyUrl!,
-                                        signal
-                                    )
-                                    return importAes128Key(rawKey)
-                                })())
-                            }
-
-                            const cryptoKey = await keyCache.get(target.keyUrl)!
-                            outputChunk = await decryptAes128Cbc(bytes, cryptoKey, target.iv)
-                        }
-
-                        assertHlsOutputContainer(outputChunk, extension, Boolean(resolution.mapUrl && index === 0))
-                        pendingChunks.set(index, outputChunk)
-                        onChunkDownloaded(outputChunk.byteLength)
-                        flushReadyChunks()
-                    })
-
-                    flushReadyChunks()
-                    controller.close()
-                } catch (error) {
-                    // Response.blob() may replace a stream's error with a
-                    // generic TypeError. Preserve the observed local cause.
-                    if (error instanceof HlsContainerError) onFormatMismatch()
-                    controller.error(error)
-                }
-            })()
+                taskSignal.throwIfAborted()
+                assertHlsOutputContainer(outputChunk, extension, Boolean(resolution.mapUrl && index === 0))
+                onChunkDownloaded(outputChunk.byteLength)
+                return outputChunk
+            } catch (error) {
+                // Response.blob() may replace a stream's error with a generic
+                // TypeError. Preserve this actual local format mismatch.
+                if (error instanceof HlsContainerError) onFormatMismatch()
+                throw error
+            }
         },
     })
 
@@ -521,12 +459,12 @@ export function HlsBrowserDownloadPanel({
             }
 
             setPhase('failed')
-            setStatus(dict.hlsDownload.downloadFailedStatus)
+            setStatus(error instanceof HlsAudioRenditionError ? dict.hlsDownload.separateAudioStatus : dict.hlsDownload.downloadFailedStatus)
             console.error('Browser HLS playlist preparation failed:', error)
         } finally {
             finishTask(controller)
         }
-    }, [dict.hlsDownload.downloadFailedStatus, dict.hlsDownload.idleStatus, dict.hlsDownload.largeVideoBrowserLimitedStatus, dict.hlsDownload.resolvingStatus, finishTask, initialResolvedPlaylistUrl, initialSourceUrl, initialTitle, resetDownloadMetrics, startTask])
+    }, [dict.hlsDownload.downloadFailedStatus, dict.hlsDownload.separateAudioStatus, dict.hlsDownload.idleStatus, dict.hlsDownload.largeVideoBrowserLimitedStatus, dict.hlsDownload.resolvingStatus, finishTask, initialResolvedPlaylistUrl, initialSourceUrl, initialTitle, resetDownloadMetrics, startTask])
 
     useEffect(() => {
         const timer = window.setTimeout(() => {

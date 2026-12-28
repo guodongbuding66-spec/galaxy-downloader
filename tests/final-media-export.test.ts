@@ -58,7 +58,8 @@ describe('final media export', () => {
     const mapPairs = args
       .map((value, index) => value === '-map' ? args[index + 1] : null)
       .filter(Boolean);
-    expect(mapPairs).toContain('0:v:0');
+    expect(mapPairs).toContain('0:V:0');
+    expect(mapPairs).not.toContain('0:v:0');
     expect(mapPairs).toContain('0:a:0?');
     expect(args).not.toContain('mov_text');
     expect(args).not.toContain('attached_pic');

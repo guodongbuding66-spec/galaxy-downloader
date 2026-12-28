@@ -290,6 +290,7 @@
         "downloadingStatus": "ブラウザで {count} 個の HLS リソースをダウンロード中...",
         "downloadCompletedStatus": "ダウンロードが完了しました。このダイアログを閉じることができます。",
         "rawOutputFormat": "元のセグメント出力：{format}。再エンコードやコンテナ変換は行いません。",
+        "separateAudioStatus": "元のセグメントには選択した音声が含まれない可能性があるため、保存しませんでした。完成動画の書き出しを試すか、音声トラックを指定してください。",
         "formatMismatchStatus": "セグメントの形式が一致しないか、未対応です。保存は完了していません。最終動画の書き出しをお試しください。",
         "downloadFailedStatus": "ブラウザでのダウンロードに失敗しました。",
         "largeVideoBrowserLimitedStatus": "この大きな動画は現在のブラウザではダウンロードに向いていません。Chrome または Edge でお試しください。",

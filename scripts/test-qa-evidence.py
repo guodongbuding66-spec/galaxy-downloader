@@ -16,6 +16,24 @@ verify_module = importlib.import_module("verify-qa-evidence")
 
 
 class EvidenceContract(unittest.TestCase):
+    def test_hls_audio_receipts_admit_expected_and_reject_wrong_requests_or_output(self):
+        prefix=["master.m3u8","video/child.m3u8","video/v.ts"]
+        good={"mediaRequests":prefix+["audio/default.m3u8","audio/tracks/silence.ts"],"pageErrors":0,"downloads":1,
+              "bytes":3000,"sha256":"1"*64,"fullDecode":True,"fullVideoSha256":"8ea21d32a2b137fa64b10c928a59f1046d2c776b02a10ef9db91699ab63da3fc",
+              "fullPcmSha256":hashlib.sha256(bytes(98304)).hexdigest(),
+              "streams":[{"codec_name":"h264","nb_frames":"8","duration":"1"},{"codec_name":"aac","sample_rate":"48000","duration":"1.024"}]}
+        check=lambda case,result,receipt: verify_module.verify_checks("hls-default-audio",case,result,receipt)
+        check("final-default","PASS",good)
+        for bad in ({"downloads":0},{"fullVideoSha256":"2"*64},{"fullPcmSha256":None},{"streams":good["streams"][:1]},{"mediaRequests":prefix}):
+            with self.assertRaises(AssertionError):check("final-default","PASS",{**good,**bad})
+        deny={"pageErrors":0,"downloads":0,"mediaRequests":prefix,"retryAvailable":True}
+        for case in ("final-inband-missing","final-inband-missing-off","final-missing","final-ambiguous"):
+            check(case,"EXPECTED_REJECTION",deny)
+            with self.assertRaises(AssertionError):check(case,"EXPECTED_REJECTION",{**deny,"downloads":1})
+        check("raw-missing","EXPECTED_REJECTION",{**deny,"mediaRequests":prefix[:1]})
+        with self.assertRaises(AssertionError):check("raw-missing","EXPECTED_REJECTION",deny)
+        with self.assertRaises(AssertionError):check("final-default","EXPECTED_REJECTION",deny)
+
     def test_disabled_does_not_create_directory(self):
         with patch.dict(os.environ, {"GALAXY_QA_EVIDENCE_DIR": ""}):
             self.assertIsNone(target("suite", "case", "about:blank"))

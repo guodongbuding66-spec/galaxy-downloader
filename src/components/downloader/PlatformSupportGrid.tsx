@@ -9,16 +9,18 @@ import { PlatformDirectoryStatus } from './PlatformDirectoryStatus';
 interface PlatformSupportGridProps {
     dict: Pick<Dictionary, 'guide'>;
     copy: PlatformDirectoryCopy;
+    workspace?: boolean;
 }
 
-export function PlatformSupportGrid({ dict, copy }: PlatformSupportGridProps) {
+export function PlatformSupportGrid({ dict, copy, workspace = false }: PlatformSupportGridProps) {
     const items = getPlatformSupportItems(dict);
 
     return (
         <ul
             role="list"
             data-platform-support-grid
-            className="grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,6.25rem),1fr))] gap-2"
+            className={cn('grid min-w-0 grid-cols-[repeat(auto-fill,minmax(min(100%,6.25rem),1fr))] gap-2',
+                workspace && 'sm:grid-cols-[repeat(auto-fill,minmax(min(100%,8.75rem),1fr))]')}
         >
             {items.map((item) => (
                 <li
@@ -33,7 +35,7 @@ export function PlatformSupportGrid({ dict, copy }: PlatformSupportGridProps) {
                     <span
                         data-platform-support-icon
                         aria-hidden="true"
-                        className="relative flex h-6 w-6 shrink-0 items-center justify-center"
+                        className={cn('relative flex h-6 w-6 shrink-0 items-center justify-center', item.visual.markSurfaceClassName)}
                     >
                         {item.visual.src && item.visual.darkSrc ? (
                             <>

@@ -19,8 +19,9 @@ def outcomes(passed, rejected=()):
 
 EXPECTED = {
     "media": {
-        "hls-container": outcomes(("ts", "fmp4"), ("ts-mismatch", "map-mismatch", "fragment-mismatch", "wrong-range")),
-        "hls-range": outcomes(("right",), ("wrong", "ignored", "hidden", "short", "malformed", "malformed-offset")),
+        "hls-default-audio": outcomes(("final-default","final-explicit","final-audio-off"),("final-denied","final-partial","final-ambiguous","final-missing","final-inband-missing","final-inband-missing-off","raw-external","raw-missing")),
+        "hls-container": outcomes(("ts", "fmp4", "ts-whole-206"), ("ts-mismatch", "map-mismatch", "fragment-mismatch", "wrong-range", "ts-partial-206", "child-partial-206")),
+        "hls-range": outcomes(("right","whole-206"), ("wrong", "ignored", "hidden", "short", "malformed", "malformed-offset", "partial-whole-206")),
         "video-export": outcomes(("muxed-direct", "muxed-job", "separate-match", "full-206", "retry-complete"),
           ("separate-short", "direct-denial", "resolver-denial", "transport-unknown", "resolver-get-unknown",
            "resolver-private-url", "resolver-source-url", "resolver-nested-denial", "partial-206",
@@ -71,7 +72,23 @@ def png_dimensions(data: bytes) -> tuple[int, int]:
 
 def verify_checks(suite, case, outcome, checks):
     assert isinstance(checks, dict)
-    if suite in ("hls-container","hls-range","video-export"):
+    if suite == "hls-default-audio":
+        assert EXPECTED["media"][suite].get(case)==outcome
+        required=["master.m3u8"]+([] if case.startswith("raw-") else ["video/child.m3u8","video/v.ts"])
+        if case in ("final-default","final-partial"): required+=["audio/default.m3u8","audio/tracks/silence.ts"]
+        if case=="final-denied": required+=["audio/default.m3u8"]
+        if case=="final-explicit": required+=["explicit.ts"]
+        assert checks.get("mediaRequests")==required and checks.get("pageErrors")==0
+        if outcome=="PASS":
+            assert checks.get("downloads")==1 and checks.get("fullDecode") is True and positive(checks.get("bytes")) and hex_digest(checks.get("sha256"),64)
+            assert checks.get("fullVideoSha256")=="8ea21d32a2b137fa64b10c928a59f1046d2c776b02a10ef9db91699ab63da3fc"
+            streams=checks["streams"]; assert len(streams)==(1 if case=="final-audio-off" else 2)
+            assert streams[0]["codec_name"]=="h264" and streams[0]["nb_frames"]=="8" and float(streams[0]["duration"])==1
+            if case=="final-audio-off":assert checks.get("fullPcmSha256") is None
+            else:assert checks["fullPcmSha256"]==hashlib.sha256(bytes(98304)).hexdigest() and streams[1]["codec_name"]=="aac" and streams[1]["sample_rate"]=="48000" and abs(float(streams[1]["duration"])-1.024)<0.002
+        else:
+            assert checks.get("downloads")==0 and checks.get("retryAvailable") is True
+    elif suite in ("hls-container","hls-range","video-export"):
         assert checks.get("pageErrors") == 0
         if outcome == "PASS":
             assert positive(checks.get("bytes")) and hex_digest(checks.get("sha256"),64) and checks.get("fullDecode") is True
@@ -83,8 +100,16 @@ def verify_checks(suite, case, outcome, checks):
                 assert checks.get("downloads") == 1
         else:
             assert checks.get("downloads") == 0
+        if suite == "hls-container" and case == "child-partial-206":
+            assert checks.get("childRequests") == 1 and checks.get("requests") == 0 and checks.get("retryAvailable") is True
+        if suite == "hls-container" and case == "ts-partial-206":
+            assert checks.get("requests") == 1 and checks.get("retryAvailable") is True
+        if suite == "hls-range" and case in ("whole-206","partial-whole-206"):
+            assert checks.get("requests") == 1
         if suite == "video-export":
             assert positive(checks.get("requestCount"))
+            if case == "retry-complete":
+                assert checks.get("retryClearedFailure") is True and checks.get("exactAttempts")==2
     elif suite == "parser-refusal":
         fallback = outcome == "PASS"
         calls = checks.get("parserCalls")
@@ -162,11 +187,16 @@ def verify(root: Path, suite: str) -> int:
         rows = list(folder.glob("*.json"))
         pictures = list(folder.glob("*.png"))
         assert {p.stem for p in rows} == {p.stem for p in pictures} == set(expected), (name, sorted(p.stem for p in rows), sorted(expected))
+        if name=="hls-default-audio":
+            assert {p.stem for p in folder.glob("*.mp4")}=={k for k,v in expected.items() if v=="PASS"}
         for path in rows:
             row = json.loads(path.read_text())
             assert row["case"] == path.stem and row["suite"] == name
             assert row["outcome"] == expected[path.stem], row
             verify_checks(name,path.stem,row["outcome"],row["checks"])
+            if name=="hls-default-audio" and row["outcome"]=="PASS":
+                actual=path.with_suffix(".mp4").read_bytes()
+                assert row["checks"]["bytes"]==len(actual) and row["checks"]["sha256"]==hashlib.sha256(actual).hexdigest()
             viewport = row["viewport"]
             assert positive(viewport["width"]) and positive(viewport["height"])
             assert row["screenshot"] == path.stem + ".png"

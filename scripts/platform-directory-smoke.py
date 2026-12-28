@@ -68,13 +68,16 @@ async def smoke_locale(browser, origin, locale, sem, screenshots):
             await p.goto(origin+"/"+locale,wait_until="commit")
             root=p.locator("[data-platform-directory]")
             grid=root.locator("[data-platform-support-grid]")
-            summary=root.locator("xpath=ancestor::details[1]").locator(":scope > summary")
+            summary=p.locator("[data-downloader-helper] > summary")
+            opener=p.locator("[data-platform-directory-open]")
+            workspace=p.locator("[data-platform-directory-workspace]")
             await summary.wait_for()
             details=summary.locator("xpath=..")
             search=root.locator("[data-platform-directory-search]")
             toggle=root.locator("[data-platform-directory-toggle]")
             assert await grid.locator("[data-platform-support-item]").count()==33,locale
-            assert not await search.is_enabled() and not await toggle.is_enabled(),(locale,"cold search must be disabled")
+            assert not await search.is_enabled() and not await toggle.is_enabled() and not await opener.is_enabled(),(locale,"cold directory controls must be disabled")
+            assert not await workspace.is_visible()
             assert await summary.get_attribute("aria-disabled")=="true"
             assert await details.get_attribute("aria-busy")=="true"
             assert await summary.evaluate("(s)=>s.inert")
@@ -82,19 +85,31 @@ async def smoke_locale(browser, origin, locale, sem, screenshots):
             assert cold_description and await p.locator("[data-input-recovery] a").is_visible()
             # Real mouse click (not locator actionability or a synthetic JS click)
             # and keyboard activation must be honestly unavailable on cold SSR.
+            await summary.scroll_into_view_if_needed()
             box=await summary.bounding_box()
-            assert box
+            assert box and 0<=box["x"]+box["width"]/2<=width and 0<=box["y"]+box["height"]/2<=p.viewport_size["height"]
             await p.mouse.click(box["x"]+box["width"]/2,box["y"]+box["height"]/2)
             assert await details.get_attribute("open") is None,(locale,"cold mouse wrongly opened")
             await summary.evaluate("(s)=>s.focus()")
             assert not await summary.evaluate("(s)=>document.activeElement===s")
             await p.keyboard.press("Enter")
             assert await details.get_attribute("open") is None,(locale,"cold keyboard wrongly opened")
+            # The new independent shortcut is also cold-disabled; preserve
+            # the original helper's inert mouse/keyboard gate above.
+            await opener.scroll_into_view_if_needed()
+            box=await opener.bounding_box()
+            assert box and 0<=box["x"]+box["width"]/2<=width and 0<=box["y"]+box["height"]/2<=p.viewport_size["height"]
+            await p.mouse.click(box["x"]+box["width"]/2,box["y"]+box["height"]/2)
+            await opener.evaluate("(b)=>b.focus()")
+            assert not await opener.evaluate("(b)=>document.activeElement===b")
+            await p.keyboard.press("Enter")
+            assert not await workspace.is_visible()
             assert not index_calls,(locale,"eager index",index_calls)
             hold.set()
             await p.wait_for_function("""()=>{
                 const s=document.querySelector('[data-downloader-helper]>summary'), input=document.querySelector('[data-platform-directory-search]');
-                return s && !s.inert && !s.hasAttribute('aria-disabled') && input && !input.disabled
+                const opener=document.querySelector('[data-platform-directory-open]');
+                return s && !s.inert && !s.hasAttribute('aria-disabled') && input && !input.disabled && opener && !opener.disabled
             }""",timeout=45000)
             assert await details.get_attribute("open") is None
             assert await summary.locator("[data-helper-description]").inner_text()!=cold_description
@@ -103,7 +118,13 @@ async def smoke_locale(browser, origin, locale, sem, screenshots):
             # No retry/reopen branch can hide a hydration lost-click regression.
             if width>=1280:await summary.click()
             else:await summary.press("Enter")
-            assert await details.get_attribute("open") is not None,(locale,"first user activation after ready failed")
+            assert await details.get_attribute("open") is not None,(locale,"first helper activation after ready failed")
+            assert not await workspace.is_visible()
+            if width>=1280:await opener.click()
+            else:await opener.press("Enter")
+            await workspace.wait_for(state="visible")
+            assert await opener.get_attribute("aria-expanded")=="true"
+            assert await p.locator("#platform-directory-heading").evaluate("e=>document.activeElement===e")
             await grid.wait_for(state="visible")
             assert await search.is_enabled()
             assert await grid.locator("[data-platform-support-item]").count()==33
@@ -220,8 +241,10 @@ async def smoke_service_worker(browser,origin):
         assert not any("platform-extractor-catalog" in url for url in cache_urls),cache_urls
         assert not index_requests,("index requested during SW install",index_requests)
         root=page.locator("[data-platform-directory]")
-        summary=root.locator("xpath=ancestor::details[1]").locator(":scope > summary")
-        if await summary.locator("xpath=..").get_attribute("open") is None:await summary.press("Enter")
+        opener=page.locator("[data-platform-directory-open]")
+        await opener.press("Enter")
+        await page.locator("[data-platform-directory-workspace]").wait_for(state="visible")
+        assert not index_requests,"opening common entries must not load the extended index"
         await root.locator("[data-platform-directory-toggle]").press("Enter")
         await root.locator("[data-platform-directory-source]").wait_for(timeout=30000)
         assert index_requests,"opening directory did not request the static extractor index"

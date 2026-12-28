@@ -3,6 +3,10 @@ import type { PlatformDirectoryCategory, PlatformDirectoryStatus, PlatformEviden
 
 export interface PlatformDirectoryCopy {
     title: string
+    openWorkspace: string
+    closeWorkspace: string
+    workspaceHint: string
+    evidenceGuide: string
     intro: string
     quickIntro: string
     preparing: string
@@ -36,6 +40,7 @@ export interface PlatformDirectoryCopy {
 
 const COPY: Record<Locale, PlatformDirectoryCopy> = {
     zh: {
+        openWorkspace:'打开平台目录', closeWorkspace:'收起目录', workspaceHint:'查找平台、引擎入口与样例验收状态。', evidenceGuide:'样例验收说明',
         title:'平台目录', intro:'查找平台与引擎入口，查看实际样例验收状态。单个样例通过不代表整个平台的所有内容均可下载。',
         quickIntro:'样例状态只限已验类型；扩展索引供本地或已配置引擎尝试，不保证线上下载。', preparing:'正在准备搜索…',
         engineScope:'扩展索引只供已连接的本地或已配置引擎参考，并非正式站线上支持清单。Gallery-dl 是可选桌面工具，需另行安装后尝试图库。',
@@ -51,6 +56,7 @@ const COPY: Record<Locale, PlatformDirectoryCopy> = {
         scopes:{directMedia:'直链媒体',spokenAudio:'公开朗读音频',originalImage:'原始图片',staticImages:'静态图片',thumbnailImage:'仅缩略图',directImageOnly:'仅图片直链',videoMetadata:'视频信息',audioMetadata:'音频信息',bookText:'书籍正文',bookTextIllustration:'正文解析 + 插图样本'},
     },
     'zh-tw': {
+        openWorkspace:'開啟平台目錄', closeWorkspace:'收起目錄', workspaceHint:'尋找平台、引擎入口與樣本驗收狀態。', evidenceGuide:'樣本驗收說明',
         title:'平台目錄', intro:'尋找平台與引擎入口，查看實際樣本驗收狀態。單一樣本通過不代表整個平台的所有內容均可下載。',
         quickIntro:'樣本狀態僅限已驗類型；延伸索引供本機或已設定引擎嘗試，不保證線上下載。', preparing:'正在準備搜尋…',
         engineScope:'延伸索引只供已連接的本機或已設定引擎參考，並非正式站線上支援清單。Gallery-dl 為選用桌面工具，須另行安裝後嘗試圖庫。',
@@ -66,6 +72,7 @@ const COPY: Record<Locale, PlatformDirectoryCopy> = {
         scopes:{directMedia:'直接媒體連結',spokenAudio:'公開朗讀音訊',originalImage:'原始圖片',staticImages:'靜態圖片',thumbnailImage:'僅縮圖',directImageOnly:'僅圖片直接連結',videoMetadata:'影片資訊',audioMetadata:'音訊資訊',bookText:'書籍正文',bookTextIllustration:'正文解析 + 插圖樣本'},
     },
     en: {
+        openWorkspace:'Open platform directory', closeWorkspace:'Close directory', workspaceHint:'Find platforms, extractor entries and sample checks.', evidenceGuide:'How to read sample checks',
         title:'Platform directory', intro:'Find platforms and extractor entries, with the status of real sample checks. One passing sample never verifies every item or format on a site.',
         quickIntro:'Checks cover only the stated sample types. The extended index is for local/configured engine attempts, not guaranteed web downloads.', preparing:'Preparing search…',
         engineScope:'The extended index is a reference for a connected local or configured engine, not the live website’s support list. Gallery-dl is an optional desktop tool that must be installed separately to try galleries.',
@@ -81,6 +88,7 @@ const COPY: Record<Locale, PlatformDirectoryCopy> = {
         scopes:{directMedia:'Direct media files',spokenAudio:'Public spoken audio',originalImage:'Original image',staticImages:'Static images',thumbnailImage:'Thumbnail only',directImageOnly:'Direct image only',videoMetadata:'Video metadata',audioMetadata:'Audio metadata',bookText:'Book text',bookTextIllustration:'Book text + sample illustration'},
     },
     ja: {
+        openWorkspace:'プラットフォーム一覧を開く', closeWorkspace:'一覧を閉じる', workspaceHint:'プラットフォーム、抽出エンジン、サンプルの検証状況を検索できます。', evidenceGuide:'サンプル検証の見方',
         title:'プラットフォーム一覧', intro:'プラットフォームや処理エンジンの項目と、実際のサンプル検証状況を確認できます。1件の成功ですべてのコンテンツや形式が保証されるわけではありません。',
         quickIntro:'検証は表示されたサンプルの種類に限ります。拡張索引はローカル・設定済みエンジンの試行用で、ウェブのダウンロードを保証しません。', preparing:'検索を準備中…',
         engineScope:'拡張索引は接続済みローカルまたは設定済みエンジンの参考情報であり、公開サイトの対応一覧ではありません。Gallery-dl は別途インストールしてギャラリーを試す任意のデスクトップツールです。',
@@ -96,6 +104,7 @@ const COPY: Record<Locale, PlatformDirectoryCopy> = {
         scopes:{directMedia:'直接メディアファイル',spokenAudio:'公開朗読音声',originalImage:'元画像',staticImages:'静止画像',thumbnailImage:'サムネイルのみ',directImageOnly:'画像の直接リンクのみ',videoMetadata:'動画メタデータ',audioMetadata:'音声メタデータ',bookText:'書籍本文',bookTextIllustration:'本文解析＋挿絵1点'},
     },
     es: {
+        openWorkspace:'Abrir directorio de plataformas', closeWorkspace:'Cerrar directorio', workspaceHint:'Busca plataformas, extractores y el estado de las muestras.', evidenceGuide:'Cómo interpretar las comprobaciones',
         title:'Directorio de plataformas', intro:'Busca plataformas y entradas del motor, y consulta las pruebas con muestras reales. Una muestra correcta no garantiza todos los contenidos ni formatos del sitio.',
         quickIntro:'Las pruebas solo cubren los tipos indicados. El índice ampliado sirve para intentos del motor local o configurado, sin garantizar descargas web.', preparing:'Preparando búsqueda…',
         engineScope:'El índice ampliado sirve de referencia para un motor local conectado o configurado, no es la lista de compatibilidad del sitio web. Gallery-dl es una herramienta de escritorio opcional que se instala por separado para probar galerías.',
@@ -111,6 +120,7 @@ const COPY: Record<Locale, PlatformDirectoryCopy> = {
         scopes:{directMedia:'Archivos de medios directos',spokenAudio:'Audio hablado público',originalImage:'Imagen original',staticImages:'Imágenes estáticas',thumbnailImage:'Solo miniatura',directImageOnly:'Solo enlace directo a imagen',videoMetadata:'Metadatos de vídeo',audioMetadata:'Metadatos de audio',bookText:'Texto del libro',bookTextIllustration:'Texto y una ilustración de muestra'},
     },
     ru: {
+        openWorkspace:'Открыть каталог платформ', closeWorkspace:'Закрыть каталог', workspaceHint:'Поиск платформ, экстракторов и статуса проверки образцов.', evidenceGuide:'Как читать результаты проверок',
         title:'Каталог платформ', intro:'Найдите платформы и записи движка и посмотрите результаты проверок реальных образцов. Успех одного образца не гарантирует загрузку всех материалов и форматов сайта.',
         quickIntro:'Проверены только указанные типы образцов. Расширенный индекс — для попыток локального или настроенного движка, без гарантии загрузки с сайта.', preparing:'Подготовка поиска…',
         engineScope:'Расширенный индекс — справочник для подключённого локального или настроенного движка, а не список поддержки сайта. Gallery-dl — дополнительный настольный инструмент, устанавливаемый отдельно для пробной обработки галерей.',

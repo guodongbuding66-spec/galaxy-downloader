@@ -64,6 +64,7 @@ jobs:
           if [ "$QA_SUITE" = media ]; then
             python3 scripts/browser-hls-container-smoke.py --origin "$origin"
             python3 scripts/browser-hls-range-smoke.py --origin "$origin"
+            python3 scripts/browser-hls-default-audio-smoke.py --origin "$origin"
             python3 scripts/browser-douyin-export-smoke.py --origin "$origin"
             python3 scripts/parser-refusal-smoke.py "$origin" GREEN
             python3 scripts/audio-completeness-smoke.py --origin "$origin" --evidence "$GALAXY_QA_EVIDENCE_DIR/audio-completeness"

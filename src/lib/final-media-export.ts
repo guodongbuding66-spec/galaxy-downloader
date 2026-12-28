@@ -1,4 +1,4 @@
-import { readHlsRange } from './hls-range-response';
+import { readHlsRange, readWholeHlsResource } from './hls-range-response';
 import { IncompleteMediaError, wholeMediaLength, verifyWholeMediaSize } from './whole-media-response';
 import pRetry from 'p-retry';
 import type { FFmpeg } from '@ffmpeg/ffmpeg';
@@ -10,11 +10,14 @@ import {
   importAes128Key,
   parseHlsMediaPlaylist,
   pickBestVariant,
+  HlsAudioRenditionError,
+  type HlsAudioRendition,
   type ByteRange,
   type HlsSegment,
 } from '@/lib/hls-browser-download';
 import { assertMediaAccess, fetchMediaResource, MediaAccessRestrictionError } from '@/lib/media-download-access';
 import { getProxiedDownloadUrl, sanitizeFilename } from '@/lib/utils';
+import { RASTER_SNIFF_BYTES, sniffRasterType } from '@/lib/raster-image-file';
 
 export type FinalMediaStage =
   | 'resolving'
@@ -35,6 +38,7 @@ export interface FinalMediaProgress {
 }
 
 export interface FinalMediaInput {
+  allowHlsExternalAudio?: boolean;
   title: string;
   videoUrl: string;
   audioUrl?: string | null;
@@ -48,7 +52,26 @@ export interface FinalMediaInput {
   onWarning?: (warning: 'duration-unverified') => void;
 }
 
+export class VideoSourceTypeError extends Error {
+  constructor() {
+    super('The requested video source returned an image instead of a video stream');
+    this.name = 'VideoSourceTypeError';
+  }
+}
+
+/** Use the actual returned file, including assembled HLS, and the response's
+ * original MIME (an OPFS File's type may instead be derived from its filename).
+ * A missing MIME is not evidence against a valid video. */
+export async function assertPrimaryVideoFile(file: File, declaredContentType: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (/^image\//i.test(declaredContentType.trim())) throw new VideoSourceTypeError();
+  const prefix = new Uint8Array(await file.slice(0, RASTER_SNIFF_BYTES).arrayBuffer());
+  signal?.throwIfAborted();
+  if (sniffRasterType(prefix)) throw new VideoSourceTypeError();
+}
+
 interface RemoteFileResult {
+  hlsAudio?: HlsAudioRendition;
   file: File;
   contentType: string;
 }
@@ -234,12 +257,13 @@ async function fetchText(url: string, signal?: AbortSignal): Promise<{ text: str
   assertMediaAccess(response);
   if (!response.ok) throw new Error(`HLS playlist request failed (${response.status})`);
   return {
-    text: await response.text(),
+    text: new TextDecoder().decode(await readWholeHlsResource(response, signal)),
     finalUrl: resolveLogicalHlsBaseUrl(url, response.url),
   };
 }
 
 async function resolveHlsMediaPlaylist(initialText: string, initialUrl: string, signal?: AbortSignal) {
+  let hlsAudio: HlsAudioRendition | undefined;
   let playlistText = initialText;
   let playlistUrl = initialUrl;
 
@@ -248,8 +272,14 @@ async function resolveHlsMediaPlaylist(initialText: string, initialUrl: string, 
     if (!variant) {
       return {
         playlistUrl,
-        media: parseHlsMediaPlaylist(playlistText, playlistUrl),
+        hlsAudio, media: parseHlsMediaPlaylist(playlistText, playlistUrl),
       };
+    }
+    if (variant.audio) {
+      // An outer and inner master that disagree do not establish a single
+      // default; do not silently substitute a different track.
+      hlsAudio = hlsAudio && (hlsAudio.kind !== variant.audio.kind || (hlsAudio.kind === 'external' && variant.audio.kind === 'external' && hlsAudio.url !== variant.audio.url))
+        ? { kind: 'undetermined' } : variant.audio;
     }
     const next = await fetchText(variant.url, signal);
     playlistText = next.text;
@@ -261,7 +291,7 @@ async function resolveHlsMediaPlaylist(initialText: string, initialUrl: string, 
   }
   return {
     playlistUrl,
-    media: parseHlsMediaPlaylist(playlistText, playlistUrl),
+    hlsAudio, media: parseHlsMediaPlaylist(playlistText, playlistUrl),
   };
 }
 
@@ -276,10 +306,7 @@ async function fetchHlsBytes(url: string, signal?: AbortSignal, byterange?: Byte
     });
     assertMediaAccess(response);
     if (!response.ok) throw new Error(`HLS media request failed (${response.status})`);
-    if (byterange) return readHlsRange(response, byterange);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength === 0) throw new Error('HLS media resource is empty');
-    return bytes;
+    return byterange ? readHlsRange(response, byterange, signal) : readWholeHlsResource(response, signal);
   }, {
     retries: HLS_DOWNLOAD_RETRIES,
     shouldRetry: ({error}) => !(error instanceof MediaAccessRestrictionError || error instanceof IncompleteMediaError),
@@ -375,7 +402,7 @@ async function createHlsFile({
   const contentType = extension === 'mp4' ? 'video/mp4' : 'video/mp2t';
   const file = new File([joined], `${filenameBase}.${extension}`, { type: contentType });
   onProgress?.({ stage, progress: progressEnd, loaded: total, total });
-  return { file, contentType };
+  return { file, contentType, hlsAudio: resolved.hlsAudio };
 }
 
 async function fetchRemoteFile({
@@ -408,6 +435,13 @@ async function fetchRemoteFile({
   }
 
   const contentType = response.headers.get('content-type') || '';
+  // A fresh resolver may return a poster instead of the requested video.
+  // Image demuxers otherwise allow FFmpeg to copy one still into an MP4 and
+  // report exit 0. Do not apply this guard to the legitimate cover input.
+  if (stage === 'downloading-video' && /^image\//i.test(contentType.trim())) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new VideoSourceTypeError();
+  }
   const bytes = await readResponseBytes({ response, signal, stage, progressStart, progressEnd, onProgress });
   const logicalResourceUrl = resolveLogicalHlsBaseUrl(url, response.url);
 
@@ -483,15 +517,19 @@ async function trackDuration(ffmpeg: FFmpeg, input: string, track: 'v' | 'a', si
   try {
     const result = await ffmpeg.ffprobe([
       '-v', 'error', '-show_entries',
-      'stream=codec_type,duration:format=duration', '-of', 'json', input, '-o', output,
+      'stream=codec_type,duration:stream_disposition=attached_pic,timed_thumbnails:format=duration', '-of', 'json', input, '-o', output,
     ], 15_000, { signal });
     // The shipped 0.12.9 core returns its unset ret=-1 on successful
     // ffprobe calls; check the actual complete JSON artifact in that case.
     if (result !== 0 && result !== -1) return NaN;
     const bytes = await ffmpeg.readFile(output, 'utf8', { signal });
     if (typeof bytes !== 'string') return NaN;
-    const info = JSON.parse(bytes) as { streams?: Array<{codec_type?: string; duration?: string}>, format?: { duration?: string } };
-    const mediaStreams = info.streams?.filter(s => s.codec_type === 'video' || s.codec_type === 'audio');
+    const info = JSON.parse(bytes) as {
+      streams?: Array<{codec_type?: string; duration?: string; disposition?: {attached_pic?: number; timed_thumbnails?: number}}>;
+      format?: {duration?: string};
+    };
+    const mediaStreams = info.streams?.filter(s => s.codec_type === 'audio'
+      || (s.codec_type === 'video' && !s.disposition?.attached_pic && !s.disposition?.timed_thumbnails));
     const stream = mediaStreams?.find(s => s.codec_type === (track === 'v' ? 'video' : 'audio'));
     if (!stream) return NaN;
     const duration = Number(stream.duration);
@@ -522,6 +560,7 @@ export async function requireMatchingRelatedMedia(ffmpeg: FFmpeg, video: string,
 export function buildFinalMediaFfmpegArgs({
   videoInput,
   audioInput,
+  requireEmbeddedAudio = false,
   subtitleInput,
   coverInput,
   subtitleLanguage,
@@ -533,6 +572,7 @@ export function buildFinalMediaFfmpegArgs({
 }: {
   videoInput: string;
   audioInput?: string | null;
+  requireEmbeddedAudio?: boolean;
   subtitleInput?: string | null;
   coverInput?: string | null;
   subtitleLanguage?: string | null;
@@ -552,11 +592,13 @@ export function buildFinalMediaFfmpegArgs({
   const coverIndex = coverInput ? inputIndex++ : null;
   if (coverInput) args.push('-i', coverInput);
 
-  args.push('-map', '0:v:0');
+  // Upper-case V excludes attached artwork/thumbnail streams. An audio file
+  // with an embedded album cover must never become a 'finished video'.
+  args.push('-map', '0:V:0');
   if (audioIndex !== null) {
     args.push('-map', `${audioIndex}:a:0`);
   } else {
-    args.push('-map', '0:a:0?');
+    args.push('-map', requireEmbeddedAudio ? '0:a:0' : '0:a:0?');
   }
   if (subtitleIndex !== null) args.push('-map', `${subtitleIndex}:0`);
   if (coverIndex !== null) args.push('-map', `${coverIndex}:v:0`);
@@ -604,6 +646,14 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
     onProgress: input.onProgress,
   });
 
+  // Check the actual final input, not just the resolver's MIME or filename.
+  // This also checks assembled HLS: a text playlist might point at a poster.
+  await assertPrimaryVideoFile(video.file, video.contentType, input.signal);
+
+  // Opting out of extra audio must not suppress a declared in-band track.
+  const rendition = input.allowHlsExternalAudio !== false || video.hlsAudio?.kind === 'in-band' ? video.hlsAudio : undefined;
+  if (!input.audioUrl && rendition?.kind === 'undetermined') throw new HlsAudioRenditionError();
+  const inferredAudio = !input.audioUrl && rendition?.kind === 'external' ? rendition.url : undefined;
   const audio = input.audioUrl
     ? await fetchRemoteFile({
         url: input.audioUrl,
@@ -615,7 +665,11 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
         progressEnd: 52,
         onProgress: input.onProgress,
       })
-    : null;
+    : inferredAudio ? await (async () => {
+        const playlist = await fetchText(inferredAudio, input.signal);
+        return createHlsFile({initialPlaylistText:playlist.text, playlistUrl:playlist.finalUrl, filenameBase:safeTitle+'-audio',
+          signal:input.signal, stage:'downloading-audio', progressStart:36, progressEnd:52, onProgress:input.onProgress});
+      })() : null;
 
   const subtitle = input.subtitleUrl
     ? await fetchRemoteFile({
@@ -675,6 +729,7 @@ export async function createFinalMediaFile(input: FinalMediaInput): Promise<void
       checkFFmpegExit(await ffmpeg.exec(buildFinalMediaFfmpegArgs({
         videoInput: videoName,
         audioInput: audioName,
+        requireEmbeddedAudio: !audioName && rendition?.kind === 'in-band',
         subtitleInput: subtitleName,
         coverInput: coverName,
         subtitleLanguage: input.subtitleLanguage,

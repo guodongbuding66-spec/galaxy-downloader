@@ -36,7 +36,9 @@ async def main(args):
         async with async_playwright() as p:
             browser = await p.chromium.launch(executable_path=args.chromium)
             for case in args.cases.split(','):
-                assert case in ('right', 'wrong', 'ignored', 'hidden', 'short', 'malformed', 'malformed-offset')
+                assert case in ('right', 'wrong', 'ignored', 'hidden', 'short', 'malformed', 'malformed-offset', 'whole-206', 'partial-whole-206')
+                whole = case in ('whole-206','partial-whole-206')
+                successful = case in ('right','whole-206')
                 context = await browser.new_context(service_workers='block',accept_downloads=True)
                 page = await context.new_page()
                 calls, ranges, downloads, errors = [], [], [], []
@@ -53,16 +55,17 @@ async def main(args):
                             'kind':'video','noteType':'video','duration':3,'videoAudioMode':'muxed',
                             'downloadVideoUrl':manifest,'originDownloadVideoUrl':manifest}},headers=cors)
                     if req.url == manifest:
-                        return await route.fulfill(status=200,content_type='application/vnd.apple.mpegurl',body=playlist.replace(f'{n}@{n}',f'0@{n}') if case=='malformed' else playlist.replace(f'{n}@{n}',f'{n}@null') if case=='malformed-offset' else playlist,headers=cors)
+                        return await route.fulfill(status=200,content_type='application/vnd.apple.mpegurl',body=playlist.replace(f'#EXT-X-BYTERANGE:{n}@{n}\n','') if whole else playlist.replace(f'{n}@{n}',f'0@{n}') if case=='malformed' else playlist.replace(f'{n}@{n}',f'{n}@null') if case=='malformed-offset' else playlist,headers=cors)
                     if req.url == segment or bits.path == '/api/download' and query.get('url')==[segment]:
                         if req.method == 'OPTIONS':
                             return await route.fulfill(status=204,headers={**cors,'Access-Control-Allow-Headers':'Range','Access-Control-Allow-Methods':'GET,OPTIONS'})
                         ranges.append(req.headers.get('range'))
-                        body = pieces['red'] if case=='right' else pieces['blue']
+                        body = pieces['red'] if successful else pieces['blue']
                         if case == 'short': body = body[:-188]
-                        start = 0 if case == 'wrong' else n
+                        start = 0 if case == 'wrong' or whole else n
                         headers = {**cors,'Content-Type':'video/mp2t'}
-                        if case != 'ignored': headers['Content-Range'] = f'bytes {start}-{start+n-1}/{2*n}'
+                        resource_size = n if case=='whole-206' else 2*n
+                        if case != 'ignored': headers['Content-Range'] = f'bytes {start}-{start+n-1}/{resource_size}'
                         if case != 'hidden': headers['Access-Control-Expose-Headers'] = 'Content-Range'
                         return await route.fulfill(status=200 if case=='ignored' else 206,body=body,headers=headers)
                     if req.url.startswith(origin+'/') and (bits.path in ('/zh', '/zh.rsc') or bits.path.startswith(('/assets/','/ffmpeg-core/','/icons/','/fonts/'))):
@@ -77,7 +80,7 @@ async def main(args):
                     await page.locator('form').filter(has=inp).locator('button[type=submit]').click()
                     start = page.get_by_role('button',name='浏览器备用下载',exact=True)
                     await start.click(timeout=30000)
-                    if args.demonstrate_baseline or case=='right':
+                    if args.demonstrate_baseline or successful:
                         async with asyncio.timeout(70):
                             while not downloads: await asyncio.sleep(.05)
                         result = folder / 'result.mp4'
@@ -88,17 +91,17 @@ async def main(args):
                         correct = rgb[0] > 230 and rgb[2] < 30
                         probe = json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries','stream=codec_name,duration','-of','json',str(result)]))
                         print(case, len(result.read_bytes()), hashlib.sha256(result.read_bytes()).hexdigest(), rgb, probe,flush=True)
-                        assert bool(correct) == (case == 'right')
+                        assert bool(correct) == successful
                     else:
                         await page.get_by_role('alert').filter(has_text='来源未返回完整的媒体文件').first.wait_for(timeout=20000)
                         assert not downloads and await start.is_enabled()
                         assert not await page.get_by_text('100%',exact=True).count()
-                    assert ranges==([] if case.startswith('malformed') else [f'bytes={n}-{2*n-1}']) and not errors, (calls,ranges,errors)
+                    assert ranges==([] if case.startswith('malformed') else [None] if whole else [f'bytes={n}-{2*n-1}']) and not errors, (calls,ranges,errors)
                     print(case, 'requests',len(ranges),'downloads',len(downloads),flush=True)
                     if not args.demonstrate_baseline:
                         proof={'requests':len(ranges),'downloads':len(downloads),'pageErrors':len(errors)}
-                        if case=='right': proof.update(bytes=len(result.read_bytes()),sha256=hashlib.sha256(result.read_bytes()).hexdigest(),firstFrameRgb=rgb,fullDecode=True)
-                        await capture(page,'hls-range',case,outcome='PASS' if case=='right' else 'EXPECTED_REJECTION',checks=proof)
+                        if successful: proof.update(bytes=len(result.read_bytes()),sha256=hashlib.sha256(result.read_bytes()).hexdigest(),firstFrameRgb=rgb,fullDecode=True)
+                        await capture(page,'hls-range',case,outcome='PASS' if successful else 'EXPECTED_REJECTION',checks=proof)
                 except Exception as error:
                     await capture_failure(page,'hls-range',case,error)
                     raise
@@ -111,6 +114,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--origin',default='http://127.0.0.1:8787')
     parser.add_argument('--chromium')
-    parser.add_argument('--cases',default='right,wrong,ignored,hidden,short,malformed,malformed-offset')
+    parser.add_argument('--cases',default='right,wrong,ignored,hidden,short,malformed,malformed-offset,whole-206,partial-whole-206')
     parser.add_argument('--demonstrate-baseline',action='store_true')
     asyncio.run(main(parser.parse_args()))
