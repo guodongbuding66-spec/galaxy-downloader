@@ -89,6 +89,43 @@ class EvidenceContract(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     verify_module.verify_collection_row_transfer(changed,backend,query,"fixtureKey","p2-audio","typed-resolver")
 
+    def test_collection_alert_actual_color_and_geometry_contract(self):
+        import copy
+        record={
+            "themeDark":True,"colorScheme":"dark","rowHover":True,"viewport":[390,844],
+            "text":verify_module.COLLECTION_ALERT_TEXT,"fontSize":"12px","fontWeight":"400",
+            "foregroundRGBA":[236,125,121,255],"foregroundCSS":"rgb(236,125,121)",
+            "layers":[{"rgba":[0,0,0,0],"opacity":"1","filter":"none","blend":"normal","image":"none"},
+                      {"rgba":[23,25,28,255],"opacity":"1","filter":"none","blend":"normal","image":"none"}],
+            "opaqueLayerIndex":1,"supportedComposition":True,"effectiveForeground":[236.0,125.0,121.0,255.0],
+            "effectiveBackground":[23.0,25.0,28.0,255.0],"contrast":6.522207202401581,
+            "alert":[20,100,330,16],"row":[10,70,350,60],"textRects":[[20,100,310,16]],
+            "rowScroll":[350,350],"alertScroll":[330,330,16,16],"documentWidth":[390,390],
+            "buttons":[{"name":"播放音频: Owned P2 Green","rect":[20,75,80,20]},
+                       {"name":"下载视频: Owned P2 Green","rect":[105,75,80,20]},
+                       {"name":"下载音频: Owned P2 Green","rect":[190,75,80,20]}],
+        }
+        self.assertGreaterEqual(verify_module.verify_collection_alert_measurement(record,"dark","hover",(390,844)),4.5)
+        for invalid in ("swapped-theme","wrong-hover","forged-ratio","low-contrast","fake-composition","unsupported-image","translucent-layer","clipped-text","document-overflow","alert-overflow","overlap-button","neighbor-removed","wrong-warning"):
+            with self.subTest(invalid=invalid):
+                r=copy.deepcopy(record)
+                if invalid=="swapped-theme":r["themeDark"]=False;r["colorScheme"]="light"
+                elif invalid=="wrong-hover":r["rowHover"]=False
+                elif invalid=="forged-ratio":r["contrast"]=9.0
+                elif invalid=="low-contrast":
+                    r["foregroundRGBA"]=[209,71,66,255];r["effectiveForeground"]=[209,71,66,255];r["contrast"]=3.9345931430403316
+                elif invalid=="fake-composition":r["effectiveBackground"]=[255,255,255,255]
+                elif invalid=="unsupported-image":r["layers"][0]["image"]="linear-gradient(red, blue)"
+                elif invalid=="translucent-layer":r["layers"][0]["opacity"]="0.5"
+                elif invalid=="clipped-text":r["textRects"][0][2]=400
+                elif invalid=="document-overflow":r["documentWidth"]=[390,415]
+                elif invalid=="alert-overflow":r["alertScroll"]=[330,350,16,16]
+                elif invalid=="overlap-button":r["buttons"][0]["rect"]=[20,100,80,15]
+                elif invalid=="neighbor-removed":r["buttons"].pop()
+                else:r["text"]="Downloaded"
+                with self.assertRaises(AssertionError):
+                    verify_module.verify_collection_alert_measurement(r,"dark","hover",(390,844))
+
     def test_valid_png_crc_dimensions_and_corruption(self):
         def chunk(kind, value):
             return struct.pack(">I", len(value))+kind+value+struct.pack(">I",zlib.crc32(kind+value))

@@ -103,6 +103,10 @@ jobs:
               python3 scripts/test-web-row-download-identity-v2.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-row-core-$viewport" --width "$width" --height "$height" --cases p2-stale-absolute,p2-direct,s2-direct
               require_owned_bridge_ports_idle
               python3 scripts/test-web-row-download-expanded.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-row-expanded-$viewport" --width "$width" --height "$height" --cases p2-audio-wrong-type,p2-audio-wrong-source,s2-video-stale-job,nonbili-p2-unknown-job,p2-valid-scoped-typed,s2-valid-raw-proxy
+              for theme in dark light; do
+                require_owned_bridge_ports_idle
+                python3 scripts/test-web-row-unknown-alert-contrast.py --source "$PWD" --expect-commit "$commit" --expect-tree "$tree" --origin "$origin" --out "$GALAXY_QA_EVIDENCE_DIR/collection-alert-$viewport-$theme" --width "$width" --height "$height" --theme "$theme" --cases nonbili-p2-unknown-job
+              done
             done
           else
             exit 1

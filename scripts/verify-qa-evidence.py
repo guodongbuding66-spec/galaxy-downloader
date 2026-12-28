@@ -155,6 +155,8 @@ COLLECTION_EXPORT_CHECKS = (143, "e91740c70042bbcf2193f264ef5dc08b685496624f281c
 COLLECTION_NATIVE_CHECKS = (52, "5b65a77491c5f3fed1f597ae150ef90edf46c1e82dc3dedd4827e100047bf283")
 COLLECTION_ROW_CORE_CHECKS = (47, "e2a182c5fe43221edc2321f53cb5c4942b0440a287f5d1c89cdc684805c30f39")
 COLLECTION_ROW_EXPANDED_CHECKS = (99, "d9675f3b2d7581012e2923b3910947616da80b802a1270f3d402d3dd015eb3e0")
+COLLECTION_ALERT_CHECKS = (28, "75751f1a6dbbcffa9109b6043be9fe77df6cb4e88e911199da1c98d9c8c26507")
+COLLECTION_ALERT_TEXT = "无法确认此条目的下载来源，未发起下载。请重新解析原链接。"
 
 
 def verify_check_inventory(checks, expected):
@@ -175,6 +177,139 @@ def verify_collection_row_transfer(scene, backend, expected_query, fixture_field
     assert f"{url.scheme}://{url.netloc}"==backend and url.path=="/api/download" and not url.fragment
     assert parse_qs(url.query,keep_blank_values=True)==expected_query and anchor.get("download") is not None and not anchor.get("fixturePreventedUnsafeLocal")
     return requests[0]
+
+
+def verify_collection_alert_measurement(record, theme, state, dims):
+    """Independently recompute the persisted actual CSS RGBA measurements."""
+    import math
+    assert theme in ("dark","light") and state in ("hover","rest")
+    assert record["themeDark"] is (theme=="dark") and record["colorScheme"]==theme and record["rowHover"] is (state=="hover")
+    assert record["text"]==COLLECTION_ALERT_TEXT and record["viewport"]==list(dims)
+    assert re.fullmatch(r"[0-9]+(?:\.[0-9]+)?px",record["fontSize"]) and float(record["fontSize"][:-2])>0
+    assert isinstance(record["fontWeight"],str) and record["fontWeight"]
+
+    def finite(x):
+        return type(x) in (int,float) and math.isfinite(x)
+
+    def rgba(value):
+        return isinstance(value,list) and len(value)==4 and all(type(x) is int and 0<=x<=255 for x in value)
+
+    layers=record["layers"]; fg_raw=record["foregroundRGBA"]
+    assert layers and rgba(fg_raw) and isinstance(record["foregroundCSS"],str) and record["foregroundCSS"]
+    assert all(rgba(x["rgba"]) and x["opacity"]=="1" and x["filter"]=="none" and x["blend"]=="normal" for x in layers)
+    opaque=next((i for i,x in enumerate(layers) if x["rgba"][3]==255),None)
+    assert opaque is not None and record["opaqueLayerIndex"]==opaque and record["supportedComposition"] is True
+    assert all(x["image"]=="none" for x in layers[:opaque+1])
+
+    def composite(top,bottom):
+        a,b=top[3]/255,bottom[3]/255
+        combined=a+b*(1-a)
+        if not combined:return [0,0,0,0]
+        return [(top[i]*a+bottom[i]*b*(1-a))/combined for i in range(3)]+[combined*255]
+
+    background=[0,0,0,0]
+    for layer in reversed(layers[:opaque+1]):background=composite(layer["rgba"],background)
+    foreground=composite(fg_raw,background)
+
+    def same_color(a,b):
+        return len(a)==len(b)==4 and all(finite(x) and math.isclose(x,y,rel_tol=1e-9,abs_tol=1e-8) for x,y in zip(a,b))
+
+    assert same_color(record["effectiveBackground"],background) and same_color(record["effectiveForeground"],foreground)
+    def luminance(color):
+        channels=[x/255 for x in color[:3]]
+        channels=[x/12.92 if x<=0.04045 else ((x+0.055)/1.055)**2.4 for x in channels]
+        return sum(x*y for x,y in zip(channels,(0.2126,0.7152,0.0722)))
+    low,high=sorted((luminance(foreground),luminance(background))); ratio=(high+0.05)/(low+0.05)
+    assert finite(record["contrast"]) and math.isclose(record["contrast"],ratio,rel_tol=1e-9,abs_tol=1e-8) and ratio>=4.5
+
+    def rect(r):
+        return isinstance(r,list) and len(r)==4 and all(finite(x) for x in r) and r[2]>0 and r[3]>0
+    def contained(a,b):
+        assert rect(a) and rect(b)
+        x,y,w,h=a; bx,by,bw,bh=b
+        return x>=bx-1.5 and y>=by-1.5 and x+w<=bx+bw+1.5 and y+h<=by+bh+1.5
+    def overlap(a,b):
+        assert rect(a) and rect(b)
+        x,y,w,h=a; bx,by,bw,bh=b
+        return max(0,min(x+w,bx+bw)-max(x,bx))*max(0,min(y+h,by+bh)-max(y,by))
+
+    alert,row=record["alert"],record["row"]; viewport=[0,0,*dims]
+    assert contained(alert,row) and contained(alert,viewport) and record["textRects"]
+    assert all(contained(r,alert) and contained(r,viewport) for r in record["textRects"])
+    cw,sw,ch,sh=record["alertScroll"]; rw,rsw=record["rowScroll"]; dw,dsw=record["documentWidth"]
+    assert all(finite(x) and x>0 for x in (cw,sw,ch,sh,rw,rsw,dw,dsw))
+    assert sw<=cw+1 and sh<=ch+1 and rsw<=rw+1 and dsw<=dw+1 and dw<=dims[0]
+    buttons=record["buttons"]
+    assert {x["name"] for x in buttons}=={"播放音频: Owned P2 Green","下载视频: Owned P2 Green","下载音频: Owned P2 Green"} and len(buttons)==3
+    assert all(contained(x["rect"],row) and contained(x["rect"],viewport) and overlap(alert,x["rect"])<=1 for x in buttons)
+    return ratio
+
+
+def verify_collection_alert_evidence(root: Path, build: dict, expected_chunk=None, expected_origin=None):
+    """Admit four real theme/viewport alert reports for ONE exact build.
+
+    Also usable for an isolated read-only audit of this new gate. The full CI
+    collection verifier supplies its previously checked build, origin and
+    served chunk so historical reports from different builds cannot mix.
+    """
+    from importlib import import_module
+    from urllib.parse import urlsplit
+    fixture=import_module("test-web-row-unknown-alert-contrast")
+    case="nonbili-p2-unknown-job"
+    assert tuple(fixture.CASES)==(case,)
+    repo=Path(__file__).resolve().parents[1]; product_blobs={}
+    for path in fixture.PRODUCTS:
+        data=fixture.command("git","-C",str(repo),"show",build["commit"]+":"+path)
+        product_blobs[path]={"gitBlob":fixture.git(repo,"rev-parse",build["commit"]+":"+path),"sha256":hashlib.sha256(data).hexdigest()}
+    identity={"artifactCommit":build["commit"],"artifactTree":build["tree"],"actualHead":build["commit"],"actualHeadTree":build["tree"],
+              "trackedClean":True,"ciOnlyHeadDelta":[],"productBlobs":product_blobs}
+    build_raw=(root/"build-info.json").read_bytes()
+    assert json.loads(build_raw)==build and build["trackedChanges"] is False
+    build_sha=hashlib.sha256(build_raw).hexdigest()
+    records=[]; ratios=[]; chunk=expected_chunk; app_origin=expected_origin
+    for width,dims in (("wide",(1440,900)),("mobile",(390,844))):
+        for theme in ("dark","light"):
+            folder=root/f"collection-alert-{width}-{theme}"
+            raw=(folder/"report.json").read_bytes(); report=json.loads(raw)
+            assert report["passed"] is True and not report.get("exception") and report["viewport"]==list(dims) and report["themeRequested"]==theme
+            assert report["build"]==build and report["buildInfoSha256"]==build_sha and report["sourceBefore"]==report["sourceAfter"]==identity
+            current=report["servedChunk"]
+            assert current["path"].startswith("/assets/") and current["path"].endswith(".js") and hex_digest(current["sha256"],64)
+            assert chunk is None or chunk==current; chunk=current
+            assert tuple(report["cases"])==(case,); verify_check_inventory(report["checks"],COLLECTION_ALERT_CHECKS)
+            assert sum(k.startswith(case+"/") for k in report["checks"])==27 and report["checks"]["scope/unchanged_artifact_source_and_bundle"] is True
+            s=report["cases"][case]; assert not s.get("exception") and not s["pageErrors"] and not s["downloadRequests"] and not s["generatedAnchors"]
+            assert not any(x["kind"]=="anchor" for x in s["clicks"])
+            assert any(x["kind"]=="button" and x["trusted"] is True and x["name"]=="下载视频: Owned P2 Green" for x in s["clicks"])
+            assert len(s["hitProbes"])==3 and all(x["stable"] is True and len(x["samples"])>=2 and all(z["ok"] is True for z in x["samples"][-2:]) for x in s["hitProbes"])
+            origins={x["origin"] for x in s["continued"]}; assert len(origins)==1
+            value=next(iter(origins)); origin=urlsplit(value)
+            assert origin.scheme=="http" and origin.hostname in ("127.0.0.1","localhost") and origin.port and not origin.username and not origin.password and not origin.path and not origin.query and not origin.fragment
+            assert app_origin is None or app_origin==value; app_origin=value
+            assert all(x["method"] in ("GET","HEAD") and not x["path"].startswith("/api/") for x in s["continued"])
+            # A bodyless own-app parse-statistics logical POST is observed and
+            # blocked, not a download/engine dispatch. Do not claim zero
+            # browser requests: only zero actual or logical download attempts.
+            posts=[x for x in s["optional"] if x["method"]=="POST"]; assert len(posts)==1
+            post=posts[0]; assert post["origin"]==app_origin and post["path"]=="/api/site-stats" and post["phase"]=="parse" and post["query"]=={} and post["bodyAbsent"] is True and post["forwarded"] is False
+            assert not any(x["method"] not in ("GET","HEAD","OPTIONS") for x in s["blocked"])
+            forbidden_paths={"/api/download","/api/play","/download","/download-batch"}
+            assert not any(x["path"] in forbidden_paths for x in s["blocked"])
+            for request in s["cdp"]:
+                target=urlsplit(request["url"])
+                assert target.scheme!="galaxy-downloader" and target.path not in forbidden_paths
+                if request["method"]=="POST":
+                    assert f"{target.scheme}://{target.netloc}"==app_origin and target.path=="/api/site-stats" and not target.query and not target.fragment
+            assert set(s["measurements"])=={"hover","rest"}
+            for state in ("hover","rest"):ratios.append(verify_collection_alert_measurement(s["measurements"][state],theme,state,dims))
+            wanted=[f"{case}-{suffix}.png" for suffix in ("before","hover-contrast","rest-contrast","after")]
+            assert s["screens"]==wanted and {p.name for p in folder.iterdir()}=={"report.json",*wanted}
+            records.append({"file":f"{folder.name}/report.json","sha256":hashlib.sha256(raw).hexdigest()})
+            for file in wanted:
+                png=(folder/file).read_bytes(); assert png_dimensions(png)==dims
+                records.append({"file":f"{folder.name}/{file}","sha256":hashlib.sha256(png).hexdigest()})
+    assert len(records)==20 and len(ratios)==8
+    return records,min(ratios)
 
 
 def verify_collection_export(root: Path, build: dict) -> int:
@@ -393,8 +528,12 @@ def verify_collection_export(root: Path, build: dict) -> int:
                 records.append({"file":f"{folder.name}/{file}","sha256":actual["sha256"]}); total_outputs+=1
             assert {p.name for p in folder.iterdir()}==files
     assert total_screens==90 and total_outputs==26 and len(records)==124
+    # Preserve all preceding 682 actual checks and their exact build identity.
+    alert_records,min_contrast=verify_collection_alert_evidence(root,build,chunk,app_origin)
+    records.extend(alert_records); total_screens+=16
+    assert total_screens==106 and total_outputs==26 and len(records)==144
     (root/"collection-export-hashes.json").write_text(json.dumps(records,indent=2)+"\n")
-    print("collection-export: 286 real export checks, 104 controlled bridge checks, 292 real row checks, 90 complete screenshots, 26 re-read media files (22 MP4, 4 silent WAV); 2 missing-media and 2 unknown-row refusals; 4 native POST fixtures rejected, not native downloads")
+    print(f"collection-export: 682 existing real/controlled checks plus 112 real alert checks; 106 complete screenshots, 26 re-read media files (22 MP4, 4 silent WAV), min text contrast {min_contrast:.3f}:1; 2 missing-media and 6 unknown-row refusals; 4 native POST fixtures rejected, not native downloads")
     return total_screens
 
 
