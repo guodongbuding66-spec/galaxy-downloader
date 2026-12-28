@@ -6,6 +6,55 @@ on:
     paths:
       - 'local-engine/web-dashboard/learning-player.js'
       - 'local-engine/test_headless_learning_progress_ui.py'
+      - 'local-engine/web-dashboard/learning.js'
+      - 'local-engine/web-dashboard/learning-player.css'
+      - 'local-engine/web-dashboard/learning-navigation.js'
+      - 'local-engine/web-dashboard/app.js'
+      - 'local-engine/web-dashboard/index.html'
+      - 'local-engine/headless_web_dashboard.py'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/headless_learning_api.py'
+      - 'local-engine/headless_learning_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/course_workspace.py'
+      - 'local-engine/course_resume.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-music-learning-active-fault.py'
+      - 'scripts/test-owned-learning-healthy-progress.py'
+      - 'scripts/test-owned-learning-zh-localization.py'
+      - 'local-engine/web-dashboard/learning-notes.js'
+      - 'local-engine/web-dashboard/learning-notes.css'
+      - 'local-engine/web-dashboard/learning-search.js'
+      - 'local-engine/web-dashboard/learning-search.css'
+      - 'local-engine/web-dashboard/learning-attachments.js'
+      - 'local-engine/web-dashboard/learning-attachments.css'
+      - 'local-engine/web-dashboard/learning-navigation.css'
+      - 'local-engine/web-dashboard/learning.css'
+      - 'local-engine/web-dashboard/workbench-v18.js'
+      - 'local-engine/course_structure.py'
+      - 'local-engine/course_subtitles.py'
+      - 'local-engine/course_attachments.py'
+      - 'local-engine/course_attachment_files.py'
+      - 'local-engine/test_headless_learning_notes_ui.py'
+      - 'local-engine/test_headless_learning_navigation_ui.py'
+      - 'local-engine/test_headless_learning_player_ui.py'
+      - 'local-engine/test_headless_learning_search_ui.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
       - '.github/workflows/learning-progress-sync.yml'
   push:
     branches:
@@ -13,6 +62,55 @@ on:
     paths:
       - 'local-engine/web-dashboard/learning-player.js'
       - 'local-engine/test_headless_learning_progress_ui.py'
+      - 'local-engine/web-dashboard/learning.js'
+      - 'local-engine/web-dashboard/learning-player.css'
+      - 'local-engine/web-dashboard/learning-navigation.js'
+      - 'local-engine/web-dashboard/app.js'
+      - 'local-engine/web-dashboard/index.html'
+      - 'local-engine/headless_web_dashboard.py'
+      - 'local-engine/headless_api.py'
+      - 'local-engine/headless_learning_api.py'
+      - 'local-engine/headless_learning_media_http.py'
+      - 'local-engine/headless_media_playback_http.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/course_workspace.py'
+      - 'local-engine/course_resume.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/requirements.txt'
+      - 'scripts/test-owned-music-learning-active-fault.py'
+      - 'scripts/test-owned-learning-healthy-progress.py'
+      - 'scripts/test-owned-learning-zh-localization.py'
+      - 'local-engine/web-dashboard/learning-notes.js'
+      - 'local-engine/web-dashboard/learning-notes.css'
+      - 'local-engine/web-dashboard/learning-search.js'
+      - 'local-engine/web-dashboard/learning-search.css'
+      - 'local-engine/web-dashboard/learning-attachments.js'
+      - 'local-engine/web-dashboard/learning-attachments.css'
+      - 'local-engine/web-dashboard/learning-navigation.css'
+      - 'local-engine/web-dashboard/learning.css'
+      - 'local-engine/web-dashboard/workbench-v18.js'
+      - 'local-engine/course_structure.py'
+      - 'local-engine/course_subtitles.py'
+      - 'local-engine/course_attachments.py'
+      - 'local-engine/course_attachment_files.py'
+      - 'local-engine/test_headless_learning_notes_ui.py'
+      - 'local-engine/test_headless_learning_navigation_ui.py'
+      - 'local-engine/test_headless_learning_player_ui.py'
+      - 'local-engine/test_headless_learning_search_ui.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/web-dashboard/**'
+      - 'local-engine/headless_*.py'
+      - 'local-engine/music_*.py'
+      - 'local-engine/course_*.py'
+      - 'local-engine/platform_paths.py'
+      - 'local-engine/runtime_storage.py'
+      - 'local-engine/spaced_repetition.py'
+      - 'local-engine/media_format_catalog.py'
+      - 'local-engine/native_media_output.py'
+      - 'local-engine/url_policy.py'
       - '.github/workflows/learning-progress-sync.yml'
 
 permissions:
@@ -46,3 +144,132 @@ jobs:
 
       - name: Run progress sync contract
         run: python local-engine/test_headless_learning_progress_ui.py
+
+  actual-learning-version-failure:
+    # The actual course resume button, native media controls, owned silent
+    # video, real version-bound HTTP and durable course progress readback.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install local runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install silent fixture tools and UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual course seek failure, progress preservation and explicit recovery
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-music-learning-active-fault.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --audit-support scripts/test-local-headless-active-playback-failure.py --chromium "$chromium" --route learning --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/learning-active-failure"
+      - name: Upload genuine course failure and recovery screenshots
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: learning-active-failure-${{ matrix.profile }}
+          path: ${{ runner.temp }}/learning-active-failure/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-learning-healthy-progress:
+    # Independent normal-playback counterpart: actual native paused seeks under
+    # the progress throttle, real EOF and direct SQLite item-isolation evidence.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install local runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install silent fixture tools and UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual normal pause, short seeks, resumed playback and completed lesson
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-learning-healthy-progress.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/learning-healthy-progress"
+      - name: Upload actual healthy course screenshot and progress evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: learning-healthy-progress-${{ matrix.profile }}
+          path: ${{ runner.temp }}/learning-healthy-progress/
+          if-no-files-found: warn
+          retention-days: 7
+
+  actual-learning-zh-localization:
+    # This Headless local workbench declares zh-CN. Verify its actual Chinese
+    # UI without translating customer course content or changing machine IDs.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install isolated local-runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install silent fixture tools and Chinese UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual Chinese Learning text, IDs, original content and exact note time
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          python -B scripts/test-owned-learning-zh-localization.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --out "${{ runner.temp }}/learning-zh-localization"
+      - name: Upload actual Chinese Learning screenshots and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: learning-zh-localization-${{ matrix.profile }}
+          path: ${{ runner.temp }}/learning-zh-localization/
+          if-no-files-found: warn
+          retention-days: 7

@@ -11,7 +11,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
 from job_history import load_history
-from local_download_paths import inspect_download_path
+from local_download_paths import DownloadPath, DownloadReadProof, inspect_download_path
 from runtime_storage import state_dir as runtime_state_dir
 
 DATABASE_FILENAME = "media-library.sqlite3"
@@ -396,7 +396,7 @@ def media_library_summary(engine_module) -> MediaLibrarySummary:
     )
 
 
-def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
+def _indexed_media_path(engine_module, item_id: object, *, capture_read_proof: bool = False) -> DownloadPath | None:
     clean_id = str(item_id or "").strip()
     if not clean_id:
         return None
@@ -404,8 +404,19 @@ def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
         row = connection.execute("SELECT file_path FROM media_items WHERE id=?", (clean_id,)).fetchone()
     if row is None:
         return None
-    checked = inspect_download_path(engine_module, row["file_path"])
+    if capture_read_proof:
+        return inspect_download_path(engine_module, row["file_path"], capture_read_proof=True)
+    return inspect_download_path(engine_module, row["file_path"])
+
+
+def resolve_media_item_path(engine_module, item_id: object) -> Path | None:
+    checked = _indexed_media_path(engine_module, item_id)
     return checked.path if checked is not None and checked.available else None
+
+
+def resolve_media_item_read_proof(engine_module, item_id: object) -> DownloadReadProof | None:
+    checked = _indexed_media_path(engine_module, item_id, capture_read_proof=True)
+    return checked.read_proof if checked is not None and checked.available else None
 
 
 def set_media_item_tags(engine_module, item_id: object, tags: Iterable[object]) -> tuple[str, ...]:

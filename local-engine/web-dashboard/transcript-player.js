@@ -7,10 +7,14 @@
     media: null,
     mediaId: '',
     mediaType: '',
+    requestedSeconds: 0,
+    metadataReady: false,
     activeButton: null,
     segments: [],
     generation: 0,
+    pending: null,
     observer: null,
+    lifecycleObserver: null,
   }
 
   const $ = (id) => document.getElementById(id)
@@ -173,12 +177,24 @@
     return { mediaType, url }
   }
 
+  function transcriptVisible() {
+    const view = $('transcriptView')
+    return Boolean(view && !view.hidden && !view.classList.contains('is-hidden') &&
+      !document.body.classList.contains('credential-context-switching') &&
+      !document.documentElement.classList.contains('credential-cache-suspended'))
+  }
+
   function stopPlayer({ keepStatus = false } = {}) {
     state.generation += 1
+    const pending = state.pending
+    state.pending = null
+    pending?.abort()
     const media = state.media
     state.media = null
     state.mediaId = ''
     state.mediaType = ''
+    state.requestedSeconds = 0
+    state.metadataReady = false
     state.segments = []
     clearActiveSegment()
     if (media) {
@@ -195,23 +211,48 @@
     if (!keepStatus) setStatus('Choose a transcript timestamp to begin.')
   }
 
+  function transcriptCurrent(media, generation) {
+    return state.media === media && state.generation === generation && transcriptVisible()
+  }
+
+  function failTranscriptPlayer(media, generation) {
+    if (!transcriptCurrent(media, generation)) return
+    // Invalidate before removing the failed element. Queued pause/error
+    // events and rejected play promises from it cannot erase this error.
+    stopPlayer({ keepStatus: true })
+    setStatus('Playback stopped because the local media stream became unavailable or changed. Click a timestamp again to reopen the current file.', 'error')
+  }
+
   function seekMounted(seconds) {
     const media = state.media
     if (!media) return false
+    const generation = state.generation
     const target = safeSeconds(seconds)
-    if (Number.isFinite(media.duration) && media.duration > 0) {
-      media.currentTime = Math.min(target, Math.max(0, media.duration - 0.05))
-    } else {
-      media.currentTime = target
+    if (media.error) { failTranscriptPlayer(media, generation); return false }
+    // Retain only the newest explicit timestamp while the mounted file is
+    // still reading metadata. Do not seek/play or highlight an unready clock.
+    state.requestedSeconds = target
+    if (!state.metadataReady) return true
+    try {
+      if (Number.isFinite(media.duration) && media.duration > 0) {
+        media.currentTime = Math.min(target, Math.max(0, media.duration - 0.05))
+      } else {
+        media.currentTime = target
+      }
+      syncActiveSegment(media.currentTime)
+      const playAttempt = media.play()
+      if (playAttempt && typeof playAttempt.catch === 'function') {
+        playAttempt.catch(() => {
+          if (!transcriptCurrent(media, generation)) return
+          if (media.error) { failTranscriptPlayer(media, generation); return }
+          setStatus(mediaTitle(state.mediaId) + ' · ready at ' + formatTime(target) + '. Press play to continue.')
+        })
+      }
+      return true
+    } catch (_) {
+      failTranscriptPlayer(media, generation)
+      return false
     }
-    syncActiveSegment(media.currentTime)
-    const playAttempt = media.play()
-    if (playAttempt && typeof playAttempt.catch === 'function') {
-      playAttempt.catch(() => {
-        if (state.media === media) setStatus(mediaTitle(state.mediaId) + ' · ready at ' + formatTime(target) + '. Press play to continue.')
-      })
-    }
-    return true
   }
 
   function mountPlayer(mediaId, mediaType, playbackUrl, seconds) {
@@ -228,34 +269,67 @@
     state.media = media
     state.mediaId = mediaId
     state.mediaType = mediaType
+    state.requestedSeconds = safeSeconds(seconds)
+    state.metadataReady = false
     collectSegments(mediaId)
-
-    const target = safeSeconds(seconds)
+    const generation = state.generation
+    const current = () => transcriptCurrent(media, generation)
+    const working = () => {
+      if (!current()) return false
+      if (media.error) { failTranscriptPlayer(media, generation); return false }
+      return true
+    }
+    let lastClock = 0
+    const preparing = () => setStatus(mediaTitle(mediaId) + ' · preparing playback…')
     media.addEventListener('loadedmetadata', () => {
-      if (state.media !== media) return
-      seekMounted(target)
+      if (!working()) return
+      state.metadataReady = true
+      lastClock = media.currentTime
+      seekMounted(state.requestedSeconds)
     }, { once: true })
+    media.addEventListener('play', () => {
+      if (!working()) return
+      lastClock = media.currentTime
+      preparing()
+    })
+    media.addEventListener('playing', () => {
+      if (working()) lastClock = media.currentTime
+    })
     media.addEventListener('timeupdate', () => {
-      if (state.media === media) syncActiveSegment(media.currentTime)
+      if (!working()) return
+      const now = media.currentTime
+      syncActiveSegment(now)
+      // A seek, ticket or play event alone is not a running media clock.
+      if (state.metadataReady && !media.paused && !media.ended && !media.seeking && now > lastClock + .01) {
+        setStatus(mediaTitle(mediaId) + ' · playing at ' + formatTime(now), 'success')
+      }
+      lastClock = now
+    })
+    media.addEventListener('seeking', () => {
+      if (!working()) return
+      lastClock = media.currentTime
+      setStatus(mediaTitle(mediaId) + ' · seeking…')
     })
     media.addEventListener('seeked', () => {
-      if (state.media === media) syncActiveSegment(media.currentTime)
+      if (!working()) return
+      lastClock = media.currentTime
+      syncActiveSegment(lastClock)
+      if (media.paused) setStatus(mediaTitle(mediaId) + ' · paused at ' + formatTime(lastClock))
+      else preparing()
     })
-    media.addEventListener('play', () => {
-      if (state.media === media) setStatus(mediaTitle(mediaId) + ' · playing at ' + formatTime(media.currentTime), 'success')
+    for (const event of ['waiting', 'stalled']) media.addEventListener(event, () => {
+      if (working() && !media.paused) setStatus(mediaTitle(mediaId) + ' · buffering…')
     })
     media.addEventListener('pause', () => {
-      if (state.media === media && !media.ended) setStatus(mediaTitle(mediaId) + ' · paused at ' + formatTime(media.currentTime))
+      if (working() && !media.ended && state.metadataReady) setStatus(mediaTitle(mediaId) + ' · paused at ' + formatTime(media.currentTime))
     })
     media.addEventListener('ended', () => {
-      if (state.media === media) {
+      if (working() && media.ended) {
         clearActiveSegment()
         setStatus(mediaTitle(mediaId) + ' · playback complete', 'success')
       }
     })
-    media.addEventListener('error', () => {
-      if (state.media === media) setStatus('Playback stopped because the local media stream became unavailable.', 'error')
-    })
+    media.addEventListener('error', () => failTranscriptPlayer(media, generation))
 
     stage.textContent = ''
     stage.appendChild(media)
@@ -265,6 +339,7 @@
   }
 
   async function openAtTimestamp(button) {
+    if (!transcriptVisible()) return
     installPlayer()
     const mediaId = publicMediaId(button?.dataset?.transcriptMediaId)
     const seconds = safeSeconds(button?.dataset?.transcriptSeek)
@@ -272,19 +347,28 @@
       setStatus('This transcript row is not linked to a playable Library item.', 'error')
       return
     }
-    if (state.media && state.mediaId === mediaId) {
+    if (state.media && state.mediaId === mediaId && !state.media.error) {
       seekMounted(seconds)
       return
     }
+    // An explicit timestamp activation can reopen an unavailable media item.
+    // A failed player never requests another ticket on its own.
+    if (state.media || state.pending) stopPlayer({ keepStatus: true })
 
     const generation = ++state.generation
+    const pending = new AbortController()
+    state.pending = pending
     setStatus('Preparing secure local playback…')
     try {
-      const playback = await issuePlayback(mediaId)
-      if (generation !== state.generation) return
+      const playback = await issuePlayback(mediaId, pending.signal)
+      if (generation !== state.generation || state.pending !== pending) return
+      if (!transcriptVisible()) { stopPlayer(); return }
+      state.pending = null
       mountPlayer(mediaId, playback.mediaType, playback.url, seconds)
     } catch (error) {
-      if (generation !== state.generation) return
+      if (generation !== state.generation || state.pending !== pending) return
+      if (!transcriptVisible()) { stopPlayer(); return }
+      state.pending = null
       setStatus(error instanceof Error ? error.message : 'Unable to open local media.', 'error')
     }
   }
@@ -524,9 +608,23 @@
     state.observer.observe(results, { childList: true, subtree: true })
   }
 
+  function observeTranscriptLifecycle() {
+    const view = $('transcriptView')
+    if (!view || state.lifecycleObserver) return
+    // All dashboard routes, including optional views, use the actual view
+    // visibility class. Stop even if the departure has no navigation button.
+    state.lifecycleObserver = new MutationObserver(() => {
+      if ((state.media || state.pending) && !transcriptVisible()) stopPlayer()
+    })
+    for (const node of [view, document.body, document.documentElement]) {
+      state.lifecycleObserver.observe(node, { attributes: true, attributeFilter: ['class', 'hidden'] })
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     installPlayer()
     observeTranscriptResults()
+    observeTranscriptLifecycle()
     observeLibraryLifecycle()
   })
 
@@ -558,8 +656,12 @@
   })
 
   window.addEventListener('pagehide', () => closeLibraryPreview())
+  window.addEventListener('pagehide', () => {
+    if (state.media || state.pending) stopPlayer()
+  })
   window.addEventListener('beforeunload', () => {
     state.observer?.disconnect()
+    state.lifecycleObserver?.disconnect()
     library.observer?.disconnect()
     closeLibraryPreview()
     stopPlayer({ keepStatus: true })

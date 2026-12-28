@@ -20,8 +20,14 @@
     lastSavedSeconds: 0,
     lastQueuedSeconds: 0,
     saveChain: Promise.resolve(),
+    immediateProgress: new Set(),
     volumeTimer: 0,
-    recoveryAttempts: 0,
+    session: null,
+    failure: null,
+    operation: null,
+    viewEpoch: 0,
+    viewOpen: false,
+    loadEpoch: 0,
   }
 
   const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char]))
@@ -29,6 +35,54 @@
   function mediaId(value) {
     const clean = String(value || '').trim().toLowerCase()
     return idPattern.test(clean) ? clean : ''
+  }
+
+  function credentialStamp() {
+    try {
+      if (document.body?.classList.contains('credential-context-switching') ||
+          sessionStorage.getItem('galaxy.headless.pending-token') !== null) return null
+      return {
+        token: sessionStorage.getItem('galaxy.headless.token') || '',
+        context: sessionStorage.getItem('galaxy.headless.connection-context'),
+      }
+    } catch { return null }
+  }
+
+  function sameCredential(stamp) {
+    const live = credentialStamp()
+    return Boolean(stamp && live && live.token === stamp.token && live.context === stamp.context)
+  }
+
+  function operationCurrent(operation) {
+    return state.operation === operation && operation.viewEpoch === state.viewEpoch && sameCredential(operation.credential)
+  }
+
+  function beginOperation() {
+    const credential = credentialStamp()
+    if (!credential || state.loading) return null
+    ++state.loadEpoch
+    $('musicRefreshButton').disabled = false
+    const operation = { credential, viewEpoch: state.viewEpoch }
+    state.operation = operation
+    state.loading = true
+    renderQueue()
+    return operation
+  }
+
+  function endOperation(operation) {
+    if (!operation || state.operation !== operation) return
+    state.operation = null
+    state.loading = false
+    renderQueue()
+    if (state.viewOpen && operation.viewEpoch !== state.viewEpoch && sameCredential(operation.credential)) {
+      void loadMusic({ prepareCurrent: false })
+    }
+  }
+
+  function sessionCurrent(session) {
+    return Boolean(session && !session.navigationPending && state.session === session && state.audio === session.audio &&
+      session.audio.dataset.mediaId === session.id && mediaId(state.player.currentMediaId) === session.id &&
+      sameCredential(session.credential))
   }
 
   function authHeaders(extra = {}) {
@@ -64,8 +118,9 @@
   function setStatus(message, tone = '') {
     const node = $('musicStatus')
     if (!node) return
-    node.textContent = String(message || '')
-    node.dataset.tone = tone
+    // Playback failure remains visible through late pause/save/load results.
+    node.textContent = state.failure ? state.failure.message : String(message || '')
+    node.dataset.tone = state.failure ? 'error' : tone
   }
 
   function showError(message) {
@@ -151,6 +206,7 @@
                 <label class="field music-volume-field" for="musicVolume"><span>Volume</span><input id="musicVolume" type="range" min="0" max="1" step="0.05" value="1"></label>
               </div>
               <div id="musicStatus" class="music-status" aria-live="polite">Ready.</div>
+              <button class="button secondary is-hidden" id="musicRetryButton" type="button">Retry current track</button>
             </div>
           </section>
 
@@ -174,19 +230,30 @@
   }
 
   function hideCoreAndOpsViews() {
-    for (const id of ['dashboardView', 'downloadsView', 'libraryView', 'transcriptView', 'aiView', 'subscriptionsView']) {
+    for (const id of ['dashboardView', 'downloadsView', 'libraryView', 'transcriptView', 'aiView', 'subscriptionsView', 'learningView']) {
       $(id)?.classList.add('is-hidden')
     }
-    document.querySelectorAll('[data-view], [data-ops-view]').forEach((button) => button.classList.remove('is-active'))
+    document.querySelectorAll('[data-view], [data-ops-view], [data-learning-view]').forEach((button) => button.classList.remove('is-active'))
   }
 
   function closeMusicView() {
+    if (state.viewOpen) {
+      state.viewOpen = false
+      ++state.viewEpoch
+      ++state.loadEpoch
+      // Let an already dispatched selection finish its request before
+      // releasing the lock; its old view epoch cannot mount audio.
+    }
     $('musicView')?.classList.add('is-hidden')
     $('musicNavButton')?.classList.remove('is-active')
   }
 
   async function showMusicView() {
     installSurface()
+    if (!state.viewOpen) {
+      state.viewOpen = true
+      ++state.viewEpoch
+    }
     hideCoreAndOpsViews()
     $('musicView')?.classList.remove('is-hidden')
     $('musicNavButton')?.classList.add('is-active')
@@ -235,6 +302,11 @@
     $('musicClearQueue').disabled = state.queue.length === 0 || state.loading
     $('musicPrevious').disabled = state.queue.length === 0 || state.loading
     $('musicNext').disabled = state.queue.length === 0 || state.loading
+    const retry = $('musicRetryButton')
+    if (retry) {
+      retry.classList.toggle('is-hidden', !state.failure)
+      retry.disabled = !state.failure || state.loading
+    }
     if (!state.queue.length) {
       container.innerHTML = '<div class="empty small-empty">Queue is empty.</div>'
       return
@@ -263,7 +335,10 @@
       $('musicCurrentTitle').textContent = song.title || 'Unknown Track'
       $('musicCurrentArtist').textContent = song.artist || 'Unknown Artist'
       $('musicNowPlayingMeta').textContent = `${song.album || 'Unknown Album'} · ${formatDuration(song.durationSeconds)}`
-      $('musicPlayerState').textContent = state.audio && !state.audio.paused ? 'Playing' : 'Ready'
+      $('musicPlayerState').textContent = state.failure ? 'Unavailable'
+        : sessionCurrent(state.session) && !state.audio.paused
+          ? state.session.clockConfirmed ? 'Playing' : 'Preparing'
+          : 'Ready'
       $('musicPlayerStateDetail').textContent = song.title || 'selected track'
     } else {
       $('musicCurrentTitle').textContent = 'No track selected'
@@ -293,7 +368,7 @@
     node.textContent = String(lyrics.text || '').trim() || 'No lyrics available.'
   }
 
-  async function loadLyrics(song) {
+  async function loadLyrics(song, session) {
     const id = mediaId(song?.mediaId)
     if (!id) {
       renderLyrics(null, null)
@@ -301,14 +376,19 @@
     }
     try {
       const payload = await api(`/v1/music/songs/${encodeURIComponent(id)}/lyrics`)
-      if (mediaId(state.currentSong?.mediaId) === id) renderLyrics(payload, song)
+      if (sessionCurrent(session)) renderLyrics(payload, song)
     } catch {
-      if (mediaId(state.currentSong?.mediaId) === id) renderLyrics(null, song)
+      if (sessionCurrent(session)) renderLyrics(null, song)
     }
   }
 
   async function loadMusic({ prepareCurrent = false } = {}) {
     installSurface()
+    if (state.loading) return
+    const loadEpoch = ++state.loadEpoch
+    const viewEpoch = state.viewEpoch
+    const credential = credentialStamp()
+    const current = () => loadEpoch === state.loadEpoch && viewEpoch === state.viewEpoch && sameCredential(credential)
     setStatus('Loading music library…')
     $('musicRefreshButton').disabled = true
     try {
@@ -320,23 +400,27 @@
         api('/v1/music/queue'),
         api('/v1/music/player'),
       ])
+      if (!current()) return
       state.songs = Array.isArray(songs.songs) ? songs.songs : []
       state.queue = Array.isArray(queue.queue) ? queue.queue : []
       state.player = player?.player && typeof player.player === 'object' ? player.player : state.player
-      state.currentSong = currentSongFromCollections()
+      const selected = currentSongFromCollections()
+      state.currentSong = selected || (mediaId(state.currentSong?.mediaId) === mediaId(state.player.currentMediaId) ? state.currentSong : null)
       renderPlayer()
       showError('')
       setStatus(`${state.songs.length} tracks loaded.`, 'success')
       const currentId = mediaId(state.currentSong?.mediaId)
       const mountedId = mediaId(state.audio?.dataset.mediaId)
-      if (prepareCurrent && currentId && currentId !== mountedId) {
-        await prepareSong(state.currentSong, { autoplay: false, incrementPlay: false, resume: true, updatePlayer: false })
+      if (state.session && state.session.id !== currentId) clearAudioSource()
+      if (prepareCurrent && !state.failure && currentId && currentId !== mountedId) {
+        await prepareSong(state.currentSong, { autoplay: false, incrementPlay: false, resume: true, updatePlayer: false, explicit: false })
       }
     } catch (error) {
+      if (!current()) return
       showError(error instanceof Error ? error.message : 'Unable to load Music')
       setStatus('Music library could not be loaded.', 'error')
     } finally {
-      $('musicRefreshButton').disabled = false
+      if (current()) $('musicRefreshButton').disabled = false
     }
   }
 
@@ -348,17 +432,48 @@
     return url
   }
 
-  async function ensureQueued(id) {
+  async function ensureQueued(id, operation) {
     if (state.queue.some((row) => mediaId(row?.track?.mediaId) === id)) return
     const payload = await postJson('/v1/music/queue', { mediaIds: [id] })
-    state.queue = Array.isArray(payload.queue) ? payload.queue : state.queue
+    if (operationCurrent(operation)) state.queue = Array.isArray(payload.queue) ? payload.queue : state.queue
+  }
+
+  function confirmedPosition(session) {
+    if (!sessionCurrent(session)) return false
+    const audio = session.audio
+    const seconds = audio.currentTime
+    // currentTime changes immediately when the native timeline is dragged,
+    // even when that target still has no decodable frame and will fail.
+    if (audio.seeking || audio.error || audio.readyState < 2 || !Number.isFinite(seconds) || seconds < 0) return false
+    if (!audio.ended && !Array.from({ length: audio.buffered.length }, (_, i) => i).some((i) =>
+      seconds >= audio.buffered.start(i) - 0.05 && seconds <= audio.buffered.end(i) + 0.05)) return false
+    session.confirmedSeconds = seconds
+    session.positionConfirmed = true
+    return true
   }
 
   function progressSnapshot() {
-    const audio = state.audio
-    const id = mediaId(state.player.currentMediaId)
-    if (!audio || !id || mediaId(audio.dataset.mediaId) !== id) return null
-    return { id, seconds: Math.max(0, Number(audio.currentTime) || 0) }
+    const session = state.session
+    if (!sessionCurrent(session)) return null
+    confirmedPosition(session)
+    if (!session.positionConfirmed) return null
+    return { id: session.id, seconds: session.confirmedSeconds, credential: session.credential, session }
+  }
+
+  function trackImmediateProgress(request) {
+    // Lifecycle keepalive and repeat-one reset have to start immediately, but
+    // their writes target the server's selected track just like queued saves.
+    state.immediateProgress.add(request)
+    const finished = () => state.immediateProgress.delete(request)
+    request.then(finished, finished)
+    return request
+  }
+
+  async function drainSelectionProgress() {
+    // The caller has stopped old-source progress production first. Drain
+    // every already accepted update before changing the server's selected ID.
+    await state.saveChain.catch(() => false)
+    await Promise.allSettled([...state.immediateProgress])
   }
 
   function queueProgress({ force = false, keepalive = false } = {}) {
@@ -369,6 +484,7 @@
     state.lastQueuedSeconds = snapshot.seconds
 
     const write = async () => {
+      if (!sameCredential(snapshot.credential) || mediaId(state.player.currentMediaId) !== snapshot.id) return false
       try {
         const response = await fetch('/v1/music/player/seek', {
           method: 'POST',
@@ -379,21 +495,24 @@
         })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) throw new Error(payload.error || `Seek save failed (${response.status})`)
-        if (mediaId(state.player.currentMediaId) === snapshot.id) state.lastSavedSeconds = snapshot.seconds
+        if (state.session === snapshot.session && sameCredential(snapshot.credential) && mediaId(state.player.currentMediaId) === snapshot.id) state.lastSavedSeconds = snapshot.seconds
         return true
       } catch {
-        if (mediaId(state.player.currentMediaId) === snapshot.id) state.lastQueuedSeconds = state.lastSavedSeconds
+        if (state.session === snapshot.session && sameCredential(snapshot.credential) && mediaId(state.player.currentMediaId) === snapshot.id) state.lastQueuedSeconds = state.lastSavedSeconds
         return false
       }
     }
 
-    if (keepalive) return write()
+    if (keepalive) return trackImmediateProgress(write())
     state.saveChain = state.saveChain.catch(() => false).then(write)
     return state.saveChain
   }
 
   function clearAudioSource() {
     const audio = state.audio
+    // Invalidate before pause/load dispatch teardown events. Never save their
+    // reset time or let their promises replace the next track's status.
+    state.session = null
     if (!audio) return
     try { audio.pause() } catch (_) {}
     audio.removeAttribute('src')
@@ -401,96 +520,227 @@
     try { audio.load() } catch (_) {}
   }
 
-  async function prepareSong(song, { autoplay = true, incrementPlay = true, resume = true, updatePlayer = true } = {}) {
+  function failPlayback(session) {
+    if (!sessionCurrent(session)) return
+    // Save only a previously decoded point, never the attempted failed seek.
+    const position = session.confirmedSeconds
+    void queueProgress({ force: true })
+    state.failure = {
+      id: session.id,
+      position,
+      message: 'Playback stopped because the local audio stream became unavailable. Retry the current track to open it again.',
+    }
+    clearAudioSource()
+    renderPlayer()
+    setStatus(state.failure.message, 'error')
+  }
+
+  function bindAudioEvents(session) {
+    const audio = session.audio
+    audio.addEventListener('loadedmetadata', () => {
+      if (!sessionCurrent(session) || !session.startSeconds || !Number.isFinite(audio.duration) || audio.duration <= 0) return
+      audio.currentTime = Math.min(session.startSeconds, Math.max(0, audio.duration - 0.25))
+    }, { once: true })
+    audio.addEventListener('play', () => {
+      if (!sessionCurrent(session)) return
+      session.clockBase = null
+      session.clockConfirmed = false
+      $('musicPlayerState').textContent = 'Preparing'
+      setStatus('Buffering local audio…')
+    })
+    audio.addEventListener('playing', () => {
+      if (!sessionCurrent(session) || audio.seeking || audio.error) return
+      session.clockBase = audio.currentTime
+    })
+    audio.addEventListener('seeking', () => {
+      if (!sessionCurrent(session)) return
+      session.clockBase = null
+      session.clockConfirmed = false
+    })
+    audio.addEventListener('pause', () => {
+      if (!sessionCurrent(session) || audio.ended) return
+      $('musicPlayerState').textContent = state.currentSong ? 'Paused' : 'Idle'
+      void queueProgress({ force: true }).then((saved) => {
+        if (sessionCurrent(session) && saved && audio.paused && !audio.ended && !audio.seeking && !audio.error) setStatus('Paused · position saved.')
+      })
+    })
+    audio.addEventListener('timeupdate', () => {
+      if (!confirmedPosition(session)) return
+      if (!audio.paused && !audio.ended && !session.clockConfirmed) {
+        if (session.clockBase === null) session.clockBase = audio.currentTime
+        else if (audio.currentTime > session.clockBase + 0.02) {
+          session.clockConfirmed = true
+          $('musicPlayerState').textContent = 'Playing'
+          setStatus(`${state.currentSong?.title || 'Track'} · playing locally`, 'success')
+        }
+      }
+      void queueProgress()
+    })
+    audio.addEventListener('seeked', () => {
+      if (!sessionCurrent(session)) return
+      session.clockBase = confirmedPosition(session) ? audio.currentTime : null
+      session.clockConfirmed = false
+      void queueProgress({ force: true })
+    })
+    audio.addEventListener('ended', async () => {
+      if (!sessionCurrent(session) || !audio.ended || audio.error) return
+      await queueProgress({ force: true })
+      if (!sessionCurrent(session) || !audio.ended || audio.error) return
+      if (String(state.player.repeatMode || 'off') === 'one') {
+        audio.currentTime = 0
+        state.lastSavedSeconds = 0
+        state.lastQueuedSeconds = 0
+        await trackImmediateProgress(postJson('/v1/music/player/seek', { positionSeconds: 0 }).catch(() => null))
+        if (!sessionCurrent(session)) return
+        try { await audio.play() } catch (_) {}
+        return
+      }
+      void navigate('next')
+    })
+    audio.addEventListener('error', () => failPlayback(session))
+  }
+
+  async function prepareSong(song, { autoplay = true, incrementPlay = true, resume = true, updatePlayer = true, explicit = true, enqueue = false } = {}) {
     const id = mediaId(song?.mediaId)
-    if (!id || state.loading) return false
-    state.loading = true
-    renderQueue()
+    if (!id || (!explicit && state.failure)) return false
+    const operation = beginOperation()
+    if (!operation) return false
     setStatus('Preparing secure local audio…')
+    let session = null
     try {
       await queueProgress({ force: true })
+      await state.saveChain.catch(() => false)
+      if (!operationCurrent(operation)) return false
+      if (enqueue) {
+        await ensureQueued(id, operation)
+        if (!operationCurrent(operation)) return false
+      }
+      // Obtain a fresh ticket only in a new preparation requested by the
+      // user (or the ordinary initial ready state). Never from error events.
+      const url = await issuePlayback(id)
+      if (!operationCurrent(operation)) return false
+      // The old track may have accepted additional valid progress while
+      // the new ticket was pending. Capture the latest confirmed position,
+      // then stop producing old-track saves synchronously. Keep the server's
+      // old selected ID until all accepted progress has actually settled.
+      void queueProgress({ force: true })
+      clearAudioSource()
+      await drainSelectionProgress()
+      if (!operationCurrent(operation)) return false
       if (updatePlayer) {
         const playerPayload = await postJson('/v1/music/player', { currentMediaId: id })
+        if (!operationCurrent(operation)) return false
         state.player = playerPayload.player || state.player
       }
       if (incrementPlay) {
         const statePayload = await postJson(`/v1/music/songs/${encodeURIComponent(id)}/state`, { incrementPlay: true })
+        if (!operationCurrent(operation)) return false
         if (statePayload.song) song = statePayload.song
       }
-      const url = await issuePlayback(id)
-      clearAudioSource()
+      const previousFailure = state.failure?.id === id ? state.failure : null
+      const startSeconds = resume ? Math.max(0, Number(previousFailure ? previousFailure.position : song.lastPosition) || 0) : 0
       state.currentSong = song
       state.player.currentMediaId = id
-      const audio = state.audio
-      if (!audio) throw new Error('Music player surface is unavailable')
-      const startSeconds = resume ? Math.max(0, Number(song.lastPosition) || 0) : 0
+      state.failure = null
+      const oldAudio = state.audio
+      if (!oldAudio) throw new Error('Music player surface is unavailable')
+      // A distinct element prevents queued events from a previous load from
+      // being mistaken for events belonging to the new ticket.
+      const audio = oldAudio.cloneNode(false)
+      oldAudio.replaceWith(audio)
+      state.audio = audio
       state.lastSavedSeconds = startSeconds
       state.lastQueuedSeconds = startSeconds
-      state.recoveryAttempts = 0
+      session = {
+        id, audio, credential: operation.credential, startSeconds,
+        confirmedSeconds: startSeconds, positionConfirmed: false, clockBase: null, clockConfirmed: false,
+      }
+      state.session = session
       audio.dataset.mediaId = id
-      audio.src = url
       audio.preload = 'metadata'
       audio.volume = Math.max(0, Math.min(Number(state.player.volume ?? 1), 1))
-      audio.addEventListener('loadedmetadata', () => {
-        if (mediaId(audio.dataset.mediaId) !== id || !startSeconds || !Number.isFinite(audio.duration) || audio.duration <= 0) return
-        audio.currentTime = Math.min(startSeconds, Math.max(0, audio.duration - 0.25))
-      }, { once: true })
+      bindAudioEvents(session)
+      audio.src = url
       audio.load()
       renderPlayer()
-      void loadLyrics(song)
+      void loadLyrics(song, session)
       if (!autoplay) {
         setStatus(`${song.title || 'Track'} · ready at ${formatDuration(startSeconds)}`)
         return true
       }
-      try {
-        await audio.play()
-        setStatus(`${song.title || 'Track'} · playing locally`, 'success')
-      } catch {
-        setStatus('Player is ready. Press play to begin.')
+      // Do not hold the selection lock while the decoder buffers. A new
+      // explicit selection can replace this element, and stale play results
+      // cannot update the new session. Only its advancing clock owns success.
+      const playRejected = () => {
+        if (sessionCurrent(session)) setStatus('Player is ready. Press play to begin.')
       }
-      return true
+      try { void audio.play().catch(playRejected) } catch { playRejected() }
+      return sessionCurrent(session)
     } catch (error) {
+      if (!operationCurrent(operation) || (session && !sessionCurrent(session))) return false
       setStatus(error instanceof Error ? error.message : 'Unable to start music playback', 'error')
       showError(error instanceof Error ? error.message : 'Unable to start music playback')
       return false
     } finally {
-      state.loading = false
-      renderQueue()
+      endOperation(operation)
     }
   }
 
   async function playFromLibrary(id) {
     const song = state.songs.find((item) => mediaId(item.mediaId) === id)
     if (!song || state.loading) return
-    try {
-      await ensureQueued(id)
-      await prepareSong(song, { autoplay: true, incrementPlay: true, resume: true, updatePlayer: true })
-      renderQueue()
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Unable to queue track', 'error')
-    }
+    await prepareSong(song, { autoplay: true, incrementPlay: true, resume: true, updatePlayer: true, enqueue: true })
+  }
+
+  async function retryCurrentTrack() {
+    const failure = state.failure
+    if (!failure || state.loading) return
+    const song = currentSongFromCollections() || state.currentSong
+    if (mediaId(song?.mediaId) !== failure.id) return
+    await prepareSong(song, { autoplay: true, incrementPlay: true, resume: true, updatePlayer: true })
   }
 
   async function navigate(direction) {
     if (state.loading || !['previous', 'next'].includes(direction)) return
-    state.loading = true
-    renderQueue()
-    let song = null
+    const operation = beginOperation()
+    if (!operation) return
+    let song = null, previous = null
     try {
-      await queueProgress({ force: true })
+      // Capture the old track before freezing its progress production. Even
+      // if additional events queued a write, all accepted writes must settle
+      // before the navigation API can change the server's selected ID.
+      void queueProgress({ force: true })
+      previous = state.session
+      if (previous) previous.navigationPending = true
+      await drainSelectionProgress()
+      if (!operationCurrent(operation)) return
       const payload = await postJson(`/v1/music/player/${direction}`, {})
+      if (!operationCurrent(operation)) {
+        if (previous && state.session === previous) clearAudioSource()
+        return
+      }
       state.player = payload.player || state.player
       song = payload.song || null
+      if (previous && state.session === previous) {
+        if (previous.id !== mediaId(state.player.currentMediaId) || previous.audio.error) clearAudioSource()
+        else previous.navigationPending = false
+      }
       if (!payload.moved && payload.boundary) {
         setStatus(direction === 'next' ? 'End of queue.' : 'Start of queue.')
         return
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Navigation failed', 'error')
+      if (previous && state.session === previous) clearAudioSource()
+      if (operationCurrent(operation)) setStatus(error instanceof Error ? error.message : 'Navigation failed', 'error')
       return
     } finally {
-      state.loading = false
-      renderQueue()
+      // A stale intent before the navigation POST never changed the server
+      // track; release its temporary progress freeze if it is still active.
+      if (previous && state.session === previous && previous.navigationPending) {
+        previous.navigationPending = false
+        if (previous.audio.error) failPlayback(previous)
+      }
+      endOperation(operation)
     }
     if (song) await prepareSong(song, { autoplay: true, incrementPlay: true, resume: true, updatePlayer: false })
   }
@@ -546,12 +796,16 @@
   }
 
   async function updatePlayerOptions(payload) {
+    const credential = credentialStamp()
+    if (!credential) return
     try {
       const result = await postJson('/v1/music/player', payload)
-      state.player = result.player || state.player
+      if (!sameCredential(credential)) return
+      // Option writes must not restore an earlier selected media ID.
+      if (result.player) state.player = { ...result.player, currentMediaId: state.player.currentMediaId }
       renderPlayer()
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : 'Player option update failed', 'error')
+      if (sameCredential(credential)) setStatus(error instanceof Error ? error.message : 'Player option update failed', 'error')
     }
   }
 
@@ -566,33 +820,6 @@
       setStatus(error instanceof Error ? error.message : 'Music sync failed', 'error')
     } finally {
       $('musicSyncButton').disabled = false
-    }
-  }
-
-  async function recoverPlayback() {
-    const audio = state.audio
-    const id = mediaId(state.currentSong?.mediaId)
-    if (!audio || !id || state.recoveryAttempts >= 1) {
-      setStatus('Playback stopped because the local audio stream became unavailable.', 'error')
-      return
-    }
-    state.recoveryAttempts += 1
-    const position = Math.max(0, Number(audio.currentTime) || state.lastSavedSeconds || 0)
-    const shouldResume = !audio.paused
-    try {
-      const url = await issuePlayback(id)
-      audio.src = url
-      audio.dataset.mediaId = id
-      audio.addEventListener('loadedmetadata', () => {
-        if (Number.isFinite(audio.duration) && audio.duration > 0) audio.currentTime = Math.min(position, Math.max(0, audio.duration - 0.25))
-      }, { once: true })
-      audio.load()
-      if (shouldResume) {
-        try { await audio.play() } catch (_) {}
-      }
-      setStatus('Playback stream refreshed.', 'success')
-    } catch {
-      setStatus('Playback stopped because the local audio stream became unavailable.', 'error')
     }
   }
 
@@ -615,6 +842,7 @@
     $('musicPrevious')?.addEventListener('click', () => void navigate('previous'))
     $('musicNext')?.addEventListener('click', () => void navigate('next'))
     $('musicClearQueue')?.addEventListener('click', () => void clearQueue())
+    $('musicRetryButton')?.addEventListener('click', () => void retryCurrentTrack())
     $('musicRepeat')?.addEventListener('change', () => void updatePlayerOptions({ repeatMode: $('musicRepeat').value }))
     $('musicShuffle')?.addEventListener('change', () => void updatePlayerOptions({ shuffle: Boolean($('musicShuffle').checked) }))
     $('musicVolume')?.addEventListener('input', () => {
@@ -624,36 +852,7 @@
       state.volumeTimer = window.setTimeout(() => void updatePlayerOptions({ volume: value }), 180)
     })
 
-    const audio = state.audio
-    if (audio) {
-      audio.addEventListener('play', () => {
-        state.recoveryAttempts = 0
-        $('musicPlayerState').textContent = 'Playing'
-        setStatus(`${state.currentSong?.title || 'Track'} · playing locally`, 'success')
-      })
-      audio.addEventListener('pause', () => {
-        if (audio.ended) return
-        $('musicPlayerState').textContent = state.currentSong ? 'Paused' : 'Idle'
-        void queueProgress({ force: true }).then((saved) => {
-          if (saved && audio.paused && !audio.ended) setStatus('Paused · position saved.')
-        })
-      })
-      audio.addEventListener('timeupdate', () => void queueProgress())
-      audio.addEventListener('seeked', () => void queueProgress({ force: true }))
-      audio.addEventListener('ended', async () => {
-        await queueProgress({ force: true })
-        if (String(state.player.repeatMode || 'off') === 'one') {
-          audio.currentTime = 0
-          state.lastSavedSeconds = 0
-          state.lastQueuedSeconds = 0
-          await postJson('/v1/music/player/seek', { positionSeconds: 0 }).catch(() => null)
-          try { await audio.play() } catch (_) {}
-          return
-        }
-        void navigate('next')
-      })
-      audio.addEventListener('error', () => void recoverPlayback())
-    }
+
   }
 
   document.addEventListener('click', (event) => {
@@ -663,7 +862,7 @@
       void showMusicView()
       return
     }
-    if (target.closest('[data-view], [data-ops-view]')) closeMusicView()
+    if (target.closest('.sidebar .nav-item')) closeMusicView()
 
     const play = target.closest('[data-music-play]')
     if (play) void playFromLibrary(mediaId(play.dataset.musicPlay))

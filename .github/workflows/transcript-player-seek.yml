@@ -12,6 +12,16 @@ on:
       - 'local-engine/web-dashboard/transcript-player.css'
       - 'local-engine/test_headless_media_playback_http.py'
       - 'local-engine/test_headless_transcript_player_ui.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-transcript-pending-intent.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/headless_transcript_api.py'
+      - 'local-engine/ai_workspace.py'
+      - 'local-engine/requirements.txt'
       - '.github/workflows/transcript-player-seek.yml'
   push:
     branches:
@@ -25,6 +35,16 @@ on:
       - 'local-engine/web-dashboard/transcript-player.css'
       - 'local-engine/test_headless_media_playback_http.py'
       - 'local-engine/test_headless_transcript_player_ui.py'
+      - 'scripts/test-local-headless-active-playback-failure.py'
+      - 'scripts/test-local-transcript-pending-intent.py'
+      - 'scripts/test-local-media-playback-read-identity.py'
+      - 'scripts/native_test_runtime.py'
+      - 'local-engine/local_download_paths.py'
+      - 'local-engine/media_library.py'
+      - 'local-engine/headless_service.py'
+      - 'local-engine/headless_transcript_api.py'
+      - 'local-engine/ai_workspace.py'
+      - 'local-engine/requirements.txt'
       - '.github/workflows/transcript-player-seek.yml'
 
 permissions:
@@ -61,3 +81,97 @@ jobs:
 
       - name: Run Transcript player UI tests
         run: python local-engine/test_headless_transcript_player_ui.py
+
+  active-playback-failure:
+    # Genuine locally generated silent videos, actual Chromium decoder and
+    # real same-origin HTTP. The test controls only socket-write pacing and
+    # mutation of the owned fixture after the media clock has advanced.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install local runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install silent fixture tools and UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual active Library and Transcript error, explicit recovery and release
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for surface in library transcript; do
+            for fault in version truncate; do
+              python -B scripts/test-local-headless-active-playback-failure.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --scene "$surface" --fault "$fault" --out "${{ runner.temp }}/active-playback-failure/$surface-$fault"
+            done
+          done
+      - name: Upload actual active-playback screenshots and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: active-playback-failure-${{ matrix.profile }}
+          path: ${{ runner.temp }}/active-playback-failure/
+          if-no-files-found: warn
+          retention-days: 7
+
+  pending-timestamp-intent:
+    # Actual production ticket/stream response timing, native browser clicks,
+    # decoded clock position and normal healthy seek. Independent of the
+    # active-playback-failure gate; no synthetic media event or response.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: desktop
+            width: 1440
+            height: 900
+          - profile: narrow
+            width: 390
+            height: 844
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Install local runtime and browser test dependencies
+        run: python -m pip install -r local-engine/requirements.txt playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Install silent fixture tools and UI fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+      - name: Actual delayed ticket navigation and latest timestamp playback
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          chromium=$(python -c 'from playwright.sync_api import sync_playwright; p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()')
+          for scene in ticket-navigation metadata-latest; do
+            python -B scripts/test-local-transcript-pending-intent.py --source "$GITHUB_WORKSPACE" --expect-commit "$(git rev-parse HEAD)" --expect-tree "$(git rev-parse HEAD^{tree})" --chromium "$chromium" --width "${{ matrix.width }}" --height "${{ matrix.height }}" --scene "$scene" --out "${{ runner.temp }}/pending-timestamp-intent/$scene"
+          done
+      - name: Upload actual pending timestamp screenshots and evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: pending-timestamp-intent-${{ matrix.profile }}
+          path: ${{ runner.temp }}/pending-timestamp-intent/
+          if-no-files-found: warn
+          retention-days: 7

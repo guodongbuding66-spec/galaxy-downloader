@@ -27,7 +27,7 @@ class HeadlessLearningPlayerUiTests(unittest.TestCase):
         self.assertIn("media.currentTime", script)
         for state in ("resume", "start", "completed", "empty"):
             self.assertIn(state, script)
-        for label in ("Continue learning", "Continue", "Start course", "Completed", "Unavailable"):
+        for label in ("继续学习", "继续", "开始课程", "已完成", "不可用"):
             self.assertIn(label, script)
 
     def test_player_does_not_expose_paths_or_put_bearer_in_media_url(self) -> None:

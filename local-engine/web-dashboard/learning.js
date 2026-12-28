@@ -14,6 +14,25 @@
     pollTimer: 0,
   }
 
+  class LearningUiError extends Error {}
+
+  function requestError(status) {
+    const messages = {
+      400: '请求参数不正确，请检查后重试。',
+      401: '连接认证已失效，请重新连接。',
+      403: '无权执行此操作，请检查权限。',
+      404: '所选资源已不可用，请刷新后重试。',
+      409: '资源状态已变化，请刷新后重试。',
+      415: '不支持当前文件格式。',
+      429: '请求过于频繁，请稍后重试。',
+    }
+    return new LearningUiError(messages[status] || `请求失败（HTTP ${status}），请稍后重试。`)
+  }
+
+  function displayError(error, fallback) {
+    return error instanceof LearningUiError ? error.message : fallback
+  }
+
   function authHeaders(extra = {}) {
     const headers = { Accept: 'application/json', ...extra }
     const token = sessionStorage.getItem('galaxy.headless.token') || ''
@@ -25,10 +44,10 @@
     const response = await fetch(path, { ...options, headers: authHeaders(options.headers || {}), cache: 'no-store' })
     if (response.status === 401) {
       $('credentialsPanel')?.classList.remove('is-hidden')
-      throw new Error('Headless API requires a valid Bearer token')
+      throw requestError(401)
     }
     const payload = await response.json().catch(() => ({}))
-    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
+    if (!response.ok) throw requestError(response.status)
     return payload
   }
 
@@ -43,6 +62,28 @@
     notice.classList.toggle('is-hidden', !message)
   }
 
+  function providerLabel(value) {
+    const original = String(value || 'generic')
+    switch (original.toLowerCase()) {
+      case 'generic': return '通用'
+      case 'auto': return '自动识别'
+      case 'udemy': return 'Udemy'
+      case 'hotmart': return 'Hotmart'
+      default: return original
+    }
+  }
+
+  function downloadStateLabel(value) {
+    const labels = { queued: '排队中', running: '下载中', pausing: '正在暂停', paused: '已暂停',
+      cancelling: '正在取消', cancelled: '已取消', completed: '已完成', failed: '下载失败' }
+    return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : '未知状态'
+  }
+
+  function syncStateLabel(value) {
+    const labels = { pending: '待同步', syncing: '同步中', synced: '已同步', failed: '同步失败' }
+    return Object.prototype.hasOwnProperty.call(labels, value) ? labels[value] : '未知状态'
+  }
+
   function installWorkspace() {
     const nav = document.querySelector('.sidebar nav')
     const main = document.querySelector('main')
@@ -52,7 +93,7 @@
     navButton.className = 'nav-item'
     navButton.type = 'button'
     navButton.dataset.learningView = 'learning'
-    navButton.textContent = 'Learning'
+    navButton.textContent = '学习中心'
     nav.appendChild(navButton)
 
     const view = document.createElement('section')
@@ -61,29 +102,29 @@
     view.innerHTML = `
       <section class="panel learning-download-panel">
         <div class="panel-header">
-          <div><h2>Managed course download</h2><p>Download an authorized course using an existing browser login and sync it into Learning.</p></div>
-          <button class="button secondary" id="learningRefreshButton" type="button">Refresh</button>
+          <div><h2>授权课程下载</h2><p>使用现有浏览器登录状态下载已授权的课程，并同步到学习中心。</p></div>
+          <button class="button secondary" id="learningRefreshButton" type="button">刷新</button>
         </div>
         <form id="learningDownloadForm" class="learning-form">
-          <label class="field learning-source"><span>Course URL</span><input id="learningSourceUrl" type="url" required maxlength="1200" autocomplete="off" placeholder="https://www.udemy.com/course/..."></label>
-          <label class="field"><span>Provider</span><select id="learningProvider"><option value="auto">Auto</option><option value="udemy">Udemy</option></select></label>
-          <label class="field"><span>Browser login</span><select id="learningBrowser"><option value="none">None</option><option value="edge">Edge</option><option value="chrome">Chrome</option><option value="firefox">Firefox</option><option value="brave">Brave</option></select></label>
-          <label class="field"><span>Target course</span><select id="learningTargetCourse"><option value="">Create new course</option></select></label>
-          <label class="field"><span>Course name</span><input id="learningCourseName" maxlength="180" placeholder="Optional when creating a course"></label>
-          <div class="learning-form-actions"><button class="button primary" id="learningDownloadButton" type="submit">Start download</button></div>
+          <label class="field learning-source"><span>课程链接</span><input id="learningSourceUrl" type="url" required maxlength="1200" autocomplete="off" placeholder="https://www.udemy.com/course/..."></label>
+          <label class="field"><span>课程平台</span><select id="learningProvider"><option value="auto">自动识别</option><option value="udemy">Udemy</option></select></label>
+          <label class="field"><span>浏览器登录</span><select id="learningBrowser"><option value="none">不使用</option><option value="edge">Edge</option><option value="chrome">Chrome</option><option value="firefox">Firefox</option><option value="brave">Brave</option></select></label>
+          <label class="field"><span>目标课程</span><select id="learningTargetCourse"><option value="">新建课程</option></select></label>
+          <label class="field"><span>课程名称</span><input id="learningCourseName" maxlength="180" placeholder="创建新课程时选填"></label>
+          <div class="learning-form-actions"><button class="button primary" id="learningDownloadButton" type="submit">开始下载</button></div>
         </form>
         <div id="learningDownloadStatus" class="learning-status is-hidden" aria-live="polite"></div>
       </section>
 
       <div class="learning-columns">
         <section class="panel learning-course-list-panel">
-          <div class="panel-header"><div><h2>Courses</h2><p id="learningCourseCount">0 courses</p></div></div>
-          <div id="learningCourseList" class="learning-course-list"><div class="empty">No courses.</div></div>
+          <div class="panel-header"><div><h2>课程列表</h2><p id="learningCourseCount">0 门课程</p></div></div>
+          <div id="learningCourseList" class="learning-course-list"><div class="empty">暂无课程。</div></div>
         </section>
         <section class="panel learning-detail-panel">
-          <div id="learningCourseEmpty" class="empty">Select a course to inspect its sections and lectures.</div>
+          <div id="learningCourseEmpty" class="empty">请选择课程以查看章节和课时。</div>
           <div id="learningCourseDetail" class="is-hidden">
-            <div class="learning-detail-head"><div><h2 id="learningDetailTitle">Course</h2><p id="learningDetailMeta"></p></div><span id="learningDetailProvider" class="ops-status"></span></div>
+            <div class="learning-detail-head"><div><h2 id="learningDetailTitle">课程</h2><p id="learningDetailMeta"></p></div><span id="learningDetailProvider" class="ops-status"></span></div>
             <div id="learningSections" class="learning-sections"></div>
           </div>
         </section>
@@ -101,7 +142,7 @@
     document.querySelectorAll('.sidebar .nav-item').forEach((button) => button.classList.remove('is-active'))
     $('learningView')?.classList.remove('is-hidden')
     document.querySelector('[data-learning-view="learning"]')?.classList.add('is-active')
-    if ($('viewTitle')) $('viewTitle').textContent = 'Learning'
+    if ($('viewTitle')) $('viewTitle').textContent = '学习中心'
     await loadLearning()
   }
 
@@ -112,30 +153,30 @@
       .filter(Boolean)
     const values = ['auto', ...new Set(discovered)]
     if (!values.includes('udemy')) values.push('udemy')
-    $('learningProvider').innerHTML = values.map((value) => `<option value="${esc(value)}">${esc(value === 'auto' ? 'Auto' : value === 'udemy' ? 'Udemy' : value)}</option>`).join('')
+    $('learningProvider').innerHTML = values.map((value) => `<option value="${esc(value)}">${esc(providerLabel(value))}</option>`).join('')
   }
 
   function renderTargetCourses() {
     const select = $('learningTargetCourse')
     const current = select.value
-    select.innerHTML = '<option value="">Create new course</option>' + state.courses.map((course) => `<option value="${esc(course.id)}">${esc(course.name || 'Untitled course')}</option>`).join('')
+    select.innerHTML = '<option value="">新建课程</option>' + state.courses.map((course) => `<option value="${esc(course.id)}">${esc(course.name || '未命名课程')}</option>`).join('')
     if (state.courses.some((course) => course.id === current)) select.value = current
   }
 
   function renderCourses() {
-    $('learningCourseCount').textContent = `${state.courses.length} course${state.courses.length === 1 ? '' : 's'}`
+    $('learningCourseCount').textContent = `${state.courses.length} 门课程`
     $('learningCourseList').innerHTML = state.courses.length ? state.courses.map((course) => {
       const active = course.id === state.selectedCourseId ? ' is-selected' : ''
       const provider = course.provider || 'generic'
-      return `<button class="learning-course-row${active}" data-learning-course="${esc(course.id)}" type="button"><strong>${esc(course.name || 'Untitled course')}</strong><span>${esc(provider)}${course.sourceUrl ? ` · ${esc(course.sourceUrl)}` : ''}</span></button>`
-    }).join('') : '<div class="empty">No courses yet. Start a managed download above.</div>'
+      return `<button class="learning-course-row${active}" data-learning-course="${esc(course.id)}" type="button"><strong>${esc(course.name || '未命名课程')}</strong><span>${esc(providerLabel(provider))}${course.sourceUrl ? ` · ${esc(course.sourceUrl)}` : ''}</span></button>`
+    }).join('') : '<div class="empty">暂无课程，可在上方开始下载已授权的课程。</div>'
     renderTargetCourses()
   }
 
   function itemRow(item) {
     const progress = Number(item.progressSeconds) || 0
-    const completion = item.completed ? 'Completed' : progress > 0 ? `${Math.round(progress)}s watched` : 'Not started'
-    return `<article class="learning-lecture"><div><strong>${esc(item.title || item.fileName || 'Lecture')}</strong><span>${esc(completion)}</span></div>${item.providerItemId ? `<span class="learning-provider-id">${esc(item.providerItemId)}</span>` : ''}</article>`
+    const completion = item.completed ? '已完成' : progress > 0 ? `已观看 ${Math.round(progress)} 秒` : '未开始'
+    return `<article class="learning-lecture"><div><strong>${esc(item.title || item.fileName || '课时')}</strong><span>${esc(completion)}</span></div>${item.providerItemId ? `<span class="learning-provider-id">${esc(item.providerItemId)}</span>` : ''}</article>`
   }
 
   function renderCourseDetail(payload) {
@@ -160,16 +201,16 @@
 
     $('learningCourseEmpty').classList.add('is-hidden')
     $('learningCourseDetail').classList.remove('is-hidden')
-    $('learningDetailTitle').textContent = course.name || 'Untitled course'
-    $('learningDetailMeta').textContent = course.sourceUrl || 'Local / manual course'
-    $('learningDetailProvider').textContent = course.provider || 'generic'
+    $('learningDetailTitle').textContent = course.name || '未命名课程'
+    $('learningDetailMeta').textContent = course.sourceUrl || '本地 / 手动课程'
+    $('learningDetailProvider').textContent = providerLabel(course.provider)
 
     const blocks = sections.map((section) => {
       const rows = bySection.get(String(section.id || '')) || []
-      return `<section class="learning-section"><div class="learning-section-head"><strong>${esc(section.title || 'Section')}</strong><span>${rows.length} lecture${rows.length === 1 ? '' : 's'}</span></div><div class="learning-lectures">${rows.map(itemRow).join('') || '<div class="empty compact-empty">No lectures in this section.</div>'}</div></section>`
+      return `<section class="learning-section"><div class="learning-section-head"><strong>${esc(section.title || '章节')}</strong><span>${rows.length} 个课时</span></div><div class="learning-lectures">${rows.map(itemRow).join('') || '<div class="empty compact-empty">本章节暂无课时。</div>'}</div></section>`
     })
-    if (unsectioned.length) blocks.push(`<section class="learning-section"><div class="learning-section-head"><strong>Unsectioned</strong><span>${unsectioned.length} item${unsectioned.length === 1 ? '' : 's'}</span></div><div class="learning-lectures">${unsectioned.map(itemRow).join('')}</div></section>`)
-    $('learningSections').innerHTML = blocks.join('') || '<div class="empty">This course has no items yet.</div>'
+    if (unsectioned.length) blocks.push(`<section class="learning-section"><div class="learning-section-head"><strong>未分章节</strong><span>${unsectioned.length} 个课时</span></div><div class="learning-lectures">${unsectioned.map(itemRow).join('')}</div></section>`)
+    $('learningSections').innerHTML = blocks.join('') || '<div class="empty">此课程暂无课时。</div>'
   }
 
   async function selectCourse(courseId) {
@@ -192,7 +233,7 @@
     const canCancel = job.id && !terminalJobs.has(jobState)
     const canSync = jobState === 'completed' && syncState === 'failed'
     status.classList.remove('is-hidden')
-    status.innerHTML = `<div><strong>${esc(jobState)}</strong><span>Course sync: ${esc(syncState)} · ${syncedCount}/${outputCount} indexed</span></div><div class="learning-status-actions">${canCancel ? '<button class="button secondary danger-button" data-learning-cancel type="button">Cancel</button>' : ''}${canSync ? '<button class="button secondary" data-learning-sync type="button">Retry sync</button>' : ''}</div>`
+    status.innerHTML = `<div><strong>${esc(downloadStateLabel(jobState))}</strong><span>课程同步：${esc(syncStateLabel(syncState))} · 已索引 ${syncedCount}/${outputCount}</span></div><div class="learning-status-actions">${canCancel ? '<button class="button secondary danger-button" data-learning-cancel type="button">取消</button>' : ''}${canSync ? '<button class="button secondary" data-learning-sync type="button">重试同步</button>' : ''}</div>`
   }
 
   function stopPolling() {
@@ -223,13 +264,13 @@
         if (state.selectedCourseId) await selectCourse(state.selectedCourseId)
       }
     } catch (error) {
-      showError(error instanceof Error ? error.message : 'Unable to refresh course download')
+      showError(displayError(error, '无法刷新课程下载状态，请重试。'))
     }
   }
 
   async function submitDownload() {
     const sourceUrl = $('learningSourceUrl').value.trim()
-    if (!sourceUrl) throw new Error('Course URL is required')
+    if (!sourceUrl) throw new LearningUiError('请输入课程链接。')
     const payload = {
       sourceUrl,
       provider: $('learningProvider').value || 'auto',
@@ -286,7 +327,7 @@
       else if (state.courses.length) await selectCourse(state.courses[0].id)
       showError('')
     } catch (error) {
-      showError(error instanceof Error ? error.message : 'Unable to load Learning workspace')
+      showError(displayError(error, '无法加载学习中心，请重试。'))
     }
   }
 
@@ -294,7 +335,7 @@
     installWorkspace()
     $('learningDownloadForm')?.addEventListener('submit', (event) => {
       event.preventDefault()
-      submitDownload().catch((error) => showError(error instanceof Error ? error.message : 'Course download failed'))
+      submitDownload().catch((error) => showError(displayError(error, '课程下载失败，请重试。')))
     })
     $('learningRefreshButton')?.addEventListener('click', () => loadLearning())
   })
@@ -302,15 +343,15 @@
   document.addEventListener('click', (event) => {
     const learningNav = event.target.closest('[data-learning-view]')
     if (learningNav) {
-      showLearningView().catch((error) => showError(error instanceof Error ? error.message : 'Unable to open Learning'))
+      showLearningView().catch((error) => showError(displayError(error, '无法打开学习中心，请重试。')))
       return
     }
     const navItem = event.target.closest('.sidebar .nav-item')
     if (navItem) closeLearningView()
     const course = event.target.closest('[data-learning-course]')
-    if (course) selectCourse(course.dataset.learningCourse).catch((error) => showError(error instanceof Error ? error.message : 'Unable to load course'))
-    if (event.target.closest('[data-learning-cancel]')) cancelDownload().catch((error) => showError(error instanceof Error ? error.message : 'Unable to cancel course download'))
-    if (event.target.closest('[data-learning-sync]')) retrySync().catch((error) => showError(error instanceof Error ? error.message : 'Unable to sync course'))
+    if (course) selectCourse(course.dataset.learningCourse).catch((error) => showError(displayError(error, '无法加载课程，请重试。')))
+    if (event.target.closest('[data-learning-cancel]')) cancelDownload().catch((error) => showError(displayError(error, '无法取消课程下载，请重试。')))
+    if (event.target.closest('[data-learning-sync]')) retrySync().catch((error) => showError(displayError(error, '无法同步课程，请重试。')))
   })
 
   window.addEventListener('beforeunload', stopPolling)

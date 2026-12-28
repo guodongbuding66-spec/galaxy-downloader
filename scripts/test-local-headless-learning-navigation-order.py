@@ -199,7 +199,7 @@ def run(args):
                             check('dom_visible_main_chapter_card_rows_match_authoritative_order',initial['detailCards']==[
                                   {'section':'Owned Chapter A','lessons':[f'Owned lesson {n}' for n in GROUPS['A']]},
                                   {'section':'Owned Chapter B','lessons':[f'Owned lesson {n}' for n in GROUPS['B']]},
-                                  {'section':'Unsectioned','lessons':[f'Owned lesson {n}' for n in GROUPS['U']]}])
+                                  {'section':'未分章节','lessons':[f'Owned lesson {n}' for n in GROUPS['U']]}])
                             shot('01-initial-real-course')
                             for i,n in enumerate(('A1','B1','U3')):
                                 chapters.nth(i).click()
@@ -254,7 +254,7 @@ def run(args):
                               &&document.querySelector('#learningNavigationLecture')?.options.length===3""",arg=legacy,timeout=12000)
                             legacy_state=snapshot();report['legacyActual']=legacy_state
                             check('dom_legacy_main_cards_keep_original_storage_order_without_ordinal',
-                                  legacy_state['detailCards']==[{'section':'Unsectioned','lessons':titles}])
+                                  legacy_state['detailCards']==[{'section':'未分章节','lessons':titles}])
                             check('dom_actual_legacy_detail_api_received',any(r['path']==f'/v1/learning/courses/{legacy}'
                                   and r['status']==200 for r in report['loopbackApiReceipts']))
                             shot('04-legacy-original-storage-order')

@@ -42,6 +42,69 @@ class HeadlessTranscriptPlayerUiTests(unittest.TestCase):
         self.assertNotIn("?token=", script)
         self.assertNotIn("?access_token=", script)
 
+    def test_transcript_failure_release_and_actual_clock_contract(self) -> None:
+        script = (_ROOT / "transcript-player.js").read_text(encoding="utf-8")
+        failure = script.split("function failTranscriptPlayer(", 1)[1].split("function seekMounted(", 1)[0]
+        self.assertIn("transcriptCurrent(media, generation)", failure)
+        self.assertIn("stopPlayer({ keepStatus: true })", failure)
+        self.assertIn("Click a timestamp again to reopen the current file", failure)
+        mount = script.split("function mountPlayer(", 1)[1].split("async function openAtTimestamp(", 1)[0]
+        play_event = mount.split("media.addEventListener('play',", 1)[1].split("media.addEventListener('playing',", 1)[0]
+        self.assertNotIn("'success'", play_event)
+        self.assertIn("now > lastClock + .01", mount)
+        self.assertIn("!media.seeking", mount)
+        self.assertIn("media.addEventListener('error', () => failTranscriptPlayer(media, generation))", mount)
+        seek = script.split("function seekMounted(", 1)[1].split("function mountPlayer(", 1)[0]
+        self.assertIn("if (!transcriptCurrent(media, generation)) return", seek)
+        self.assertIn("if (media.error) { failTranscriptPlayer(media, generation); return }", seek)
+        activation = script.split("async function openAtTimestamp(", 1)[1].split("const library =", 1)[0]
+        self.assertIn("state.mediaId === mediaId && !state.media.error", activation)
+        self.assertEqual(activation.count("await issuePlayback(mediaId, pending.signal)"), 1)
+        self.assertNotIn("issuePlayback(", mount)
+        self.assertNotIn("issuePlayback(", failure)
+
+    def test_transcript_lifecycle_uses_real_view_and_private_pending_ticket(self) -> None:
+        script = (_ROOT / "transcript-player.js").read_text(encoding="utf-8")
+        app = (_ROOT / "app.js").read_text(encoding="utf-8")
+        self.assertIn("classList.toggle('is-hidden', state.view !== name)", app)
+        visible = script.split("function transcriptVisible(", 1)[1].split("function stopPlayer(", 1)[0]
+        for marker in ("$('transcriptView')", "!view.hidden", "!view.classList.contains('is-hidden')",
+                       "credential-context-switching", "credential-cache-suspended"):
+            self.assertIn(marker, visible)
+        stop = script.split("function stopPlayer(", 1)[1].split("function transcriptCurrent(", 1)[0]
+        self.assertLess(stop.index("state.generation += 1"), stop.index("pending?.abort()"))
+        self.assertIn("state.pending = null", stop)
+        self.assertIn("media.removeAttribute('src')", stop)
+        activation = script.split("async function openAtTimestamp(", 1)[1].split("const library =", 1)[0]
+        self.assertIn("if (!transcriptVisible()) return", activation)
+        self.assertIn("const pending = new AbortController()", activation)
+        self.assertEqual(activation.count("generation !== state.generation || state.pending !== pending"), 2)
+        self.assertEqual(activation.count("if (!transcriptVisible()) { stopPlayer(); return }"), 2)
+        self.assertLess(activation.index("if (!transcriptVisible()) { stopPlayer(); return }"), activation.index("mountPlayer("))
+        self.assertLess(activation.index("state.mediaId === mediaId && !state.media.error"), activation.index("new AbortController()"))
+        lifecycle = script.split("function observeTranscriptLifecycle(", 1)[1].split("document.addEventListener('DOMContentLoaded'", 1)[0]
+        self.assertIn("new MutationObserver", lifecycle)
+        self.assertIn("(state.media || state.pending) && !transcriptVisible()", lifecycle)
+        self.assertIn("[view, document.body, document.documentElement]", lifecycle)
+        self.assertNotIn("setTimeout", lifecycle)
+        self.assertIn("observeTranscriptLifecycle()", script.split("document.addEventListener('DOMContentLoaded'", 1)[1])
+
+    def test_transcript_pending_metadata_uses_latest_explicit_timestamp(self) -> None:
+        script = (_ROOT / "transcript-player.js").read_text(encoding="utf-8")
+        stop = script.split("function stopPlayer(", 1)[1].split("function transcriptCurrent(", 1)[0]
+        self.assertIn("state.requestedSeconds = 0", stop)
+        self.assertIn("state.metadataReady = false", stop)
+        seek = script.split("function seekMounted(", 1)[1].split("function mountPlayer(", 1)[0]
+        self.assertLess(seek.index("state.requestedSeconds = target"), seek.index("if (!state.metadataReady) return true"))
+        self.assertLess(seek.index("if (!state.metadataReady) return true"), seek.index("media.currentTime ="))
+        self.assertLess(seek.index("if (!state.metadataReady) return true"), seek.index("media.play()"))
+        mount = script.split("function mountPlayer(", 1)[1].split("async function openAtTimestamp(", 1)[0]
+        self.assertIn("state.requestedSeconds = safeSeconds(seconds)", mount)
+        event = mount.split("media.addEventListener('loadedmetadata',", 1)[1].split("media.addEventListener('play',", 1)[0]
+        self.assertLess(event.index("if (!working()) return"), event.index("state.metadataReady = true"))
+        self.assertLess(event.index("state.metadataReady = true"), event.index("seekMounted(state.requestedSeconds)"))
+        self.assertNotIn("seekMounted(target)", event)
+
     def test_library_preview_reuses_registered_player_assets_and_existing_ticket(self) -> None:
         html = (_ROOT / "index.html").read_text(encoding="utf-8")
         app = (_ROOT / "app.js").read_text(encoding="utf-8")

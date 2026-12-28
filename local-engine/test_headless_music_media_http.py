@@ -4,7 +4,10 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from local_download_paths import inspect_download_path
 
 from headless_music_media_http import (
     HeadlessMusicMediaHttpMixin,
@@ -90,19 +93,29 @@ class MusicPlaybackHelpersTests(unittest.TestCase):
 
     def test_audio_source_rejects_non_audio(self) -> None:
         api = FakeMusicApi()
-        with patch("headless_music_media_http.resolve_media_item_path", return_value=Path("demo.mp4")):
-            with self.assertRaises(Exception) as caught:
-                _audio_source(api, MEDIA_ID)
-        self.assertEqual(getattr(caught.exception, "status", None), 415)
-        self.assertEqual(getattr(caught.exception, "code", None), "MUSIC_MEDIA_NOT_AUDIO")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            nonaudio = root / "demo.mp4"
+            nonaudio.write_bytes(b"owned non-audio suffix fixture")
+            context = SimpleNamespace(default_download_dir=lambda: root)
+            proof = inspect_download_path(context, nonaudio, capture_read_proof=True).read_proof
+            self.assertIsNotNone(proof)
+            with patch("headless_music_media_http.resolve_media_item_read_proof", return_value=proof):
+                with self.assertRaises(Exception) as caught:
+                    _audio_source(api, MEDIA_ID)
+            self.assertEqual(getattr(caught.exception, "status", None), 415)
+            self.assertEqual(getattr(caught.exception, "code", None), "MUSIC_MEDIA_NOT_AUDIO")
 
 
 class HeadlessMusicPlaybackHttpTests(unittest.TestCase):
     def setUp(self) -> None:
         _MUSIC_PLAYBACK_TICKETS.clear()
         self.temp = tempfile.TemporaryDirectory()
-        self.audio = Path(self.temp.name) / "track.mp3"
+        self.audio = Path(self.temp.name).resolve() / "track.mp3"
         self.audio.write_bytes(b"0123456789")
+        context = SimpleNamespace(default_download_dir=lambda: self.audio.parent)
+        self.proof = inspect_download_path(context, self.audio, capture_read_proof=True).read_proof
+        self.assertIsNotNone(self.proof)
 
     def tearDown(self) -> None:
         _MUSIC_PLAYBACK_TICKETS.clear()
@@ -111,7 +124,7 @@ class HeadlessMusicPlaybackHttpTests(unittest.TestCase):
     def _issue_ticket(self) -> str:
         handler = _Handler()
         handler.path = f"/v1/music/media/{MEDIA_ID}/playback-ticket"
-        with patch("headless_music_media_http.resolve_media_item_path", return_value=self.audio):
+        with patch("headless_music_media_http.resolve_media_item_read_proof", return_value=self.proof):
             handler.do_POST()
         self.assertEqual(handler.response[0], 200)
         playback = handler.response[1]["playback"]
@@ -132,7 +145,7 @@ class HeadlessMusicPlaybackHttpTests(unittest.TestCase):
         handler = _Handler()
         handler.path = f"/v1/music/playback/{ticket}/{MEDIA_ID}"
         handler.headers = {"Range": "bytes=2-5"}
-        with patch("headless_music_media_http.resolve_media_item_path", return_value=self.audio):
+        with patch("headless_music_media_http.resolve_media_item_read_proof", return_value=self.proof):
             handler.do_GET()
         self.assertEqual(handler.status, 206)
         self.assertEqual(handler.response_headers.get("Content-Range"), "bytes 2-5/10")
@@ -158,7 +171,7 @@ class HeadlessMusicPlaybackHttpTests(unittest.TestCase):
         handler = _Handler()
         handler.path = f"/v1/music/playback/{ticket}/{MEDIA_ID}"
         handler.headers = {"Range": "bytes=100-200"}
-        with patch("headless_music_media_http.resolve_media_item_path", return_value=self.audio):
+        with patch("headless_music_media_http.resolve_media_item_read_proof", return_value=self.proof):
             handler.do_GET()
         self.assertEqual(handler.status, 416)
         self.assertEqual(handler.response_headers.get("Content-Range"), "bytes */10")

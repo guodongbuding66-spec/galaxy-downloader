@@ -28,7 +28,7 @@ class HeadlessLearningNavigationUiTests(unittest.TestCase):
             "itemCount",
         ):
             self.assertIn(public_field, script)
-        for label in ("Chapter navigation & subtitles", "Manual", "Auto", "Previous", "Next"):
+        for label in ("章节导航与字幕", "手动", "自动", "上一课时", "下一课时"):
             self.assertIn(label, script)
         for private_field in (
             "providerItemId",

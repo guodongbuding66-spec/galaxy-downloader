@@ -96,11 +96,50 @@ class MusicPlayerUiContractTests(unittest.TestCase):
         self.assertIn("volume", self.js)
         self.assertNotIn("setInterval(", self.js)
 
+    def test_accepted_progress_drains_before_server_track_selection(self) -> None:
+        progress = self.js.split("  function queueProgress(", 1)[1].split("  function clearAudioSource(", 1)[0]
+        self.assertIn("state.saveChain = state.saveChain.catch(() => false).then(write)", progress)
+        self.assertIn("if (keepalive) return trackImmediateProgress(write())", progress)
+        self.assertIn("state.session === snapshot.session", progress)
+        drain = self.js.split("  async function drainSelectionProgress(", 1)[1].split("  function queueProgress(", 1)[0]
+        self.assertIn("await state.saveChain.catch(() => false)", drain)
+        self.assertIn("await Promise.allSettled([...state.immediateProgress])", drain)
+        prepare = self.js.split("  async function prepareSong(", 1)[1].split("  async function playFromLibrary(", 1)[0]
+        after_ticket = prepare.split("const url = await issuePlayback(id)", 1)[1]
+        # The valid position captured while the ticket was pending must not be
+        # discarded, and no new old-track work can enter after source teardown.
+        self.assertLess(after_ticket.index("void queueProgress({ force: true })"), after_ticket.index("clearAudioSource()"))
+        self.assertLess(after_ticket.index("clearAudioSource()"), after_ticket.index("await drainSelectionProgress()"))
+        self.assertLess(after_ticket.index("await drainSelectionProgress()"), after_ticket.index("postJson('/v1/music/player', { currentMediaId: id })"))
+        self.assertIn("if (!operationCurrent(operation)) return false", after_ticket.split("await drainSelectionProgress()", 1)[1].split("if (updatePlayer)", 1)[0])
+        navigate = self.js.split("  async function navigate(", 1)[1].split("  async function updateFavorite(", 1)[0]
+        self.assertLess(navigate.index("void queueProgress({ force: true })"), navigate.index("previous.navigationPending = true"))
+        self.assertLess(navigate.index("previous.navigationPending = true"), navigate.index("await drainSelectionProgress()"))
+        self.assertLess(navigate.index("await drainSelectionProgress()"), navigate.index("postJson(`/v1/music/player/${direction}`, {})"))
+        self.assertIn("trackImmediateProgress(postJson('/v1/music/player/seek', { positionSeconds: 0 })", self.js)
+
     def test_ticket_recovery_is_bounded(self) -> None:
-        self.assertIn("state.recoveryAttempts >= 1", self.js)
-        self.assertIn("state.recoveryAttempts += 1", self.js)
-        self.assertIn("state.recoveryAttempts = 0", self.js)
-        self.assertIn("Playback stream refreshed.", self.js)
+        # The old automatic fresh-ticket recovery silently switched file
+        # versions and persisted a failed seek. Preserve the recovery gate
+        # with the stronger explicit-user, confirmed-clock contract.
+        failure = self.js.split("  function failPlayback(session)", 1)[1].split("  function bindAudioEvents", 1)[0]
+        self.assertIn("if (!sessionCurrent(session)) return", failure)
+        self.assertIn("position = session.confirmedSeconds", failure)
+        self.assertIn("clearAudioSource()", failure)
+        self.assertNotIn("issuePlayback(", failure)
+        self.assertNotIn("recoverPlayback(", self.js)
+        self.assertNotIn("Playback stream refreshed.", self.js)
+        self.assertIn("if (prepareCurrent && !state.failure", self.js)
+        self.assertIn("void retryCurrentTrack()", self.js)
+        self.assertIn('id="musicRetryButton"', self.js)
+        self.assertIn("audio.addEventListener('error', () => failPlayback(session))", self.js)
+        self.assertIn("state.session = null", self.js)
+        self.assertIn("audio.seeking || audio.error || audio.readyState < 2", self.js)
+        self.assertIn("session.confirmedSeconds = seconds", self.js)
+        self.assertIn("audio.currentTime > session.clockBase + 0.02", self.js)
+        self.assertIn("operationCurrent(operation)", self.js)
+        self.assertIn("sameCredential(session.credential)", self.js)
+        self.assertIn("oldAudio.replaceWith(audio)", self.js)
 
     def test_accessibility_and_responsive_contract(self) -> None:
         js_contracts = (

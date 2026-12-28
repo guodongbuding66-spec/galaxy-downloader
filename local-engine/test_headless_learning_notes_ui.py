@@ -10,6 +10,18 @@ _ROOT = Path(__file__).with_name("web-dashboard")
 
 
 class HeadlessLearningNotesUiTests(unittest.TestCase):
+    def test_exact_resume_number_is_not_parsed_from_visible_status(self) -> None:
+        script = (_ROOT / "learning-notes.js").read_text(encoding="utf-8")
+        player = (_ROOT / "learning-player.js").read_text(encoding="utf-8")
+        self.assertNotIn("saved at", script)
+        self.assertNotIn("currentResumeSeconds", script)
+        self.assertNotIn("$('learningPlayerStatus')", script)
+        self.assertIn("state.resumeSeconds = itemId ? safeSeconds(resumePayload.resume?.progressSeconds) : 0", script)
+        self.assertIn("return state.resumeSeconds", script)
+        self.assertIn("publicId(media.dataset.learningItemId) === state.itemId", script)
+        self.assertIn("media.dataset.learningItemId = target.itemId", player)
+        self.assertIn("const timestampSeconds = activeSeconds()", script)
+
     def test_notes_assets_are_registered_and_injected(self) -> None:
         self.assertIn("/dashboard/learning-notes.js", _DASHBOARD_ASSETS)
         self.assertIn("/dashboard/learning-notes.css", _DASHBOARD_ASSETS)
@@ -25,9 +37,9 @@ class HeadlessLearningNotesUiTests(unittest.TestCase):
         self.assertIn("/v1/learning/notes/${encodeURIComponent(noteId)}/delete", script)
         self.assertIn("timestampSeconds", script)
         self.assertIn("media.currentTime", script)
-        self.assertIn("Save note", script)
-        self.assertIn("No notes for this lecture yet.", script)
-        self.assertIn("Loading timestamp notes…", script)
+        self.assertIn("保存笔记", script)
+        self.assertIn("当前课时暂无笔记。", script)
+        self.assertIn("正在加载时间点笔记…", script)
 
     def test_note_body_is_rendered_as_text_and_bearer_stays_in_headers(self) -> None:
         script = (_ROOT / "learning-notes.js").read_text(encoding="utf-8")

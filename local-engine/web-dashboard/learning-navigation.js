@@ -14,6 +14,25 @@
     observer: null,
   }
 
+  class LearningUiError extends Error {}
+
+  function requestError(status) {
+    const messages = {
+      400: '请求参数不正确，请检查后重试。',
+      401: '连接认证已失效，请重新连接。',
+      403: '无权执行此操作，请检查权限。',
+      404: '所选资源已不可用，请刷新后重试。',
+      409: '资源状态已变化，请刷新后重试。',
+      415: '不支持当前文件格式。',
+      429: '请求过于频繁，请稍后重试。',
+    }
+    return new LearningUiError(messages[status] || `请求失败（HTTP ${status}），请稍后重试。`)
+  }
+
+  function displayError(error, fallback) {
+    return error instanceof LearningUiError ? error.message : fallback
+  }
+
   function authHeaders(extra = {}) {
     const headers = { Accept: 'application/json', ...extra }
     const token = sessionStorage.getItem('galaxy.headless.token') || ''
@@ -23,8 +42,8 @@
 
   async function api(path) {
     const response = await fetch(path, { headers: authHeaders(), cache: 'no-store' })
-    if (response.status === 401) throw new Error('Headless API requires a valid Bearer token')
-    if (!response.ok) throw new Error(`Request failed (${response.status})`)
+    if (response.status === 401) throw requestError(401)
+    if (!response.ok) throw requestError(response.status)
     return response.json().catch(() => ({}))
   }
 
@@ -62,19 +81,19 @@
     panel.className = 'learning-navigation-panel'
     panel.innerHTML = `
       <div class="learning-navigation-head">
-        <div><h3>Chapter navigation & subtitles</h3><p>Jump by chapter or lecture. Only subtitle language and Manual/Auto type are displayed.</p></div>
-        <button class="button secondary" id="learningNavigationRefresh" type="button">Refresh</button>
+        <div><h3>章节导航与字幕</h3><p>按章节或课时跳转；仅显示字幕语言与手动/自动类型。</p></div>
+        <button class="button secondary" id="learningNavigationRefresh" type="button">刷新</button>
       </div>
       <div id="learningNavigationNotice" class="learning-navigation-notice is-hidden" aria-live="polite"></div>
       <div id="learningChapterNav" class="learning-chapter-nav"></div>
       <div class="learning-lecture-navigator">
-        <label class="field"><span>Lecture</span><select id="learningNavigationLecture"></select></label>
+        <label class="field"><span>课时</span><select id="learningNavigationLecture"></select></label>
         <div class="learning-navigation-actions">
-          <button class="button secondary" id="learningNavigationPrevious" type="button">← Previous</button>
-          <button class="button secondary" id="learningNavigationNext" type="button">Next →</button>
+          <button class="button secondary" id="learningNavigationPrevious" type="button">← 上一课时</button>
+          <button class="button secondary" id="learningNavigationNext" type="button">下一课时 →</button>
         </div>
       </div>
-      <div id="learningSubtitleSummary" class="learning-subtitle-summary"><span>No lecture selected.</span></div>`
+      <div id="learningSubtitleSummary" class="learning-subtitle-summary"><span>未选择课时。</span></div>`
     detail.appendChild(panel)
     $('learningNavigationRefresh')?.addEventListener('click', () => refreshCurrent())
     $('learningNavigationLecture')?.addEventListener('change', (event) => {
@@ -122,26 +141,26 @@
       const firstId = publicItemId(items[0]?.id)
       const total = Math.max(0, Number(section?.itemCount) || items.length)
       const completed = Math.max(0, Math.min(Number(section?.completedCount) || 0, total))
-      const label = `${index + 1}. ${String(section?.title || 'Section')} · ${completed}/${total}`
+      const label = `${index + 1}. ${String(section?.title || '章节')} · ${completed}/${total}`
       buttons.push(`<button class="learning-chapter-button" type="button" data-learning-chapter-first="${esc(firstId)}" ${firstId ? '' : 'disabled'}>${esc(label)}</button>`)
       bySection.delete(sectionId)
     }
     const unsectioned = orderedItems([...(bySection.get('') || []), ...[...bySection.entries()].filter(([key]) => key).flatMap(([, rows]) => rows)])
     const firstUnsectioned = publicItemId(unsectioned[0]?.id)
     if (unsectioned.length) {
-      buttons.push(`<button class="learning-chapter-button" type="button" data-learning-chapter-first="${esc(firstUnsectioned)}">Unsectioned · ${unsectioned.length}</button>`)
+      buttons.push(`<button class="learning-chapter-button" type="button" data-learning-chapter-first="${esc(firstUnsectioned)}">未分章节 · ${unsectioned.length}</button>`)
     }
-    node.innerHTML = buttons.join('') || '<span class="empty compact-empty">No chapters available.</span>'
+    node.innerHTML = buttons.join('') || '<span class="empty compact-empty">暂无章节。</span>'
   }
 
   function renderLectureOptions() {
     const select = $('learningNavigationLecture')
     if (!select) return
     const items = orderedItems(state.items).filter((item) => publicItemId(item?.id))
-    select.innerHTML = items.map((item, index) => `<option value="${esc(publicItemId(item.id))}">${esc(`${index + 1}. ${String(item.title || item.fileName || 'Lecture')}`)}</option>`).join('')
+    select.innerHTML = items.map((item, index) => `<option value="${esc(publicItemId(item.id))}">${esc(`${index + 1}. ${String(item.title || item.fileName || '课时')}`)}</option>`).join('')
     if (!items.length) {
       state.selectedItemId = ''
-      select.innerHTML = '<option value="">No lectures</option>'
+      select.innerHTML = '<option value="">暂无课时</option>'
       return
     }
     if (!items.some((item) => publicItemId(item.id) === state.selectedItemId)) {
@@ -162,7 +181,7 @@
     if (!item) {
       if (previous) previous.disabled = true
       if (next) next.disabled = true
-      if (summary) summary.innerHTML = '<span>No lecture selected.</span>'
+      if (summary) summary.innerHTML = '<span>未选择课时。</span>'
       return
     }
     const previousId = publicItemId(item.previousItemId)
@@ -172,8 +191,8 @@
     if (!summary) return
     const tracks = subtitleTracks(item)
     summary.innerHTML = tracks.length
-      ? `<strong>${esc(String(item.title || item.fileName || 'Lecture'))}</strong><div class="learning-subtitle-badges">${tracks.map((track) => `<span class="learning-subtitle-badge"><b>${esc(track.language)}</b> ${track.kind === 'manual' ? 'Manual' : 'Auto'}</span>`).join('')}</div>`
-      : `<strong>${esc(String(item.title || item.fileName || 'Lecture'))}</strong><span>No subtitle tracks.</span>`
+      ? `<strong>${esc(String(item.title || item.fileName || '课时'))}</strong><div class="learning-subtitle-badges">${tracks.map((track) => `<span class="learning-subtitle-badge"><b>${esc(track.language)}</b> ${track.kind === 'manual' ? '手动' : '自动'}</span>`).join('')}</div>`
+      : `<strong>${esc(String(item.title || item.fileName || '课时'))}</strong><span>暂无字幕。</span>`
   }
 
   function render(payload) {
@@ -214,7 +233,7 @@
       render(payload)
       notice('')
     } catch (error) {
-      notice(error instanceof Error ? error.message : 'Unable to load chapter navigation')
+      notice(displayError(error, '无法加载章节导航，请重试。'))
     }
   }
 
