@@ -316,6 +316,22 @@ def run(args):
                         persisted=page.evaluate("()=>JSON.parse(localStorage.getItem('galaxy.skin.v1')).background");report['linenPersistedBackground']=persisted
                         check('linen_actual_persisted_value_remains_exact_legacy_shorthand',persisted==linen_blur['background'] and persisted['value']==BACKGROUNDS['linen'])
                         shot('09-actual-linen-zoom-position-blur.png')
+                        # The corrected one-edit Undo restores the immediately
+                        # preceding position state, not the older mineral
+                        # choice across three subsequent actual edits.
+                        page.locator('#skinUndoButton').click();last_blur_undo=ui_state()
+                        report['linenLastBlurUndo']=last_blur_undo
+                        check('linen_actual_last_blur_undo_restores_immediate_position_state',last_blur_undo==linen_position)
+                        # Rebuild the exact earlier mineral/85 state through
+                        # ordinary visible user controls. Select linen once,
+                        # then Undo immediately, keeping the original R130
+                        # wallpaper-choice/ordinary-size restoration gate.
+                        page.locator('[data-skin-tab="library"]').click();page.locator('[data-skin-preset="workbench-light"]').click()
+                        page.locator('[data-skin-tab="background"]').click();page.locator('[data-skin-background="mineral"]').click()
+                        slider.focus();slider.press('End');page.wait_for_function("document.querySelector('#skinWallpaperOpacity').value==='85'")
+                        rebuilt_mineral=ui_state();report['linenUndoRebuiltMineral']=rebuilt_mineral
+                        assert rebuilt_mineral==applied, 'real mineral/85 precondition did not reproduce the original applied state'
+                        page.locator('[data-skin-background="linen"]').click();report['linenUndoImmediateChoice']=ui_state()
                         page.locator('#skinUndoButton').click();positive_restored=ui_state()
                         check('background_positive_choice_undo_restores_exact_prior_state',positive_restored['background']==applied['background']
                               and positive_restored['wallImage']==applied['wallImage'] and positive_restored['wallOpacity']==applied['wallOpacity']

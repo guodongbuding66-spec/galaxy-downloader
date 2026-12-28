@@ -216,6 +216,12 @@
     document.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
         event.preventDefault();
+        // The appearance drawer is a modal, not a second navigation surface.
+        // Do not move focus to the quick-download input behind it.
+        if (document.getElementById('skinStudioRoot')?.classList.contains('is-open')) {
+          event.stopImmediatePropagation();
+          return;
+        }
         document.querySelector('[data-view="dashboard"]')?.click();
         window.requestAnimationFrame(() => $('quickSourceUrl')?.focus());
       }
@@ -920,6 +926,38 @@
 
   function escapeHtml(text) { return String(text).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
+  function bindContinuousSkinEdit(control, readValue, currentValue, applyValue) {
+    let editing = false, pointerId = null, endTimer = null;
+    const end = () => {
+      if (endTimer !== null) clearTimeout(endTimer);
+      endTimer = null; editing = false; pointerId = null;
+    };
+    const endAfterCurrentEvent = () => {
+      if (endTimer !== null) clearTimeout(endTimer);
+      // A native range/color control can emit its final input/change in the
+      // pointer-up event sequence. Preserve the original gesture snapshot
+      // through that sequence, but not into the next user gesture.
+      endTimer = setTimeout(end, 0);
+    };
+    const apply = () => {
+      const next = readValue();
+      if (next === undefined || next === currentValue()) return;
+      if (!editing) { previousState=clone(state); editing=true; }
+      applyValue(next);
+    };
+    control.addEventListener('pointerdown', event=>{end();pointerId=event.pointerId;});
+    // Pointer release can occur outside the control. Only close the gesture
+    // that actually began on this control, not another control's edit.
+    for (const name of ['pointerup','pointercancel']) {
+      window.addEventListener(name,event=>{if(pointerId===event.pointerId)endAfterCurrentEvent();},true);
+    }
+    control.addEventListener('keydown', event=>{if(!event.repeat)end();});
+    control.addEventListener('keyup', endAfterCurrentEvent);
+    control.addEventListener('blur', endAfterCurrentEvent);
+    control.addEventListener('input', apply);
+    control.addEventListener('change', ()=>{apply();end();});
+  }
+
   function bindDrawer() {
     drawer.addEventListener('click', (event) => {
       const close = event.target.closest('[data-skin-close]'); if (close) { closeDrawer(); return; }
@@ -946,15 +984,21 @@
         return;
       }
       const densityButton = event.target.closest('#skinDensity [data-value]'); if (densityButton) {
-        previousState=clone(state); state.density=densityButton.dataset.value; state.id='custom'; state.customName='自定义皮肤'; applyState(state); return;
+        const next=densityButton.dataset.value;
+        if(['compact','standard','spacious'].includes(next)&&state.density!==next){previousState=clone(state); state.density=next; state.id='custom'; state.customName='自定义皮肤'; applyState(state);} return;
       }
     });
 
-    drawer.querySelectorAll('[data-skin-color]').forEach(input=>input.addEventListener('input',()=>{
-      const key=input.dataset.skinColor; state[key]=safeHex(input.value,state[key]); state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
-    }));
+    drawer.querySelectorAll('[data-skin-color]').forEach(input=>{
+      const key=input.dataset.skinColor;
+      bindContinuousSkinEdit(input,()=>safeHex(input.value,state[key]),()=>state[key],value=>{
+        state[key]=value; state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
+      });
+    });
     drawer.querySelectorAll('[data-skin-hex]').forEach(input=>input.addEventListener('change',()=>{
-      const key=input.dataset.skinHex; if(!isHex(input.value)){input.value=state[key];return;} state[key]=input.value.toUpperCase(); state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
+      const key=input.dataset.skinHex; if(!isHex(input.value)){input.value=state[key];return;}
+      const next=input.value.toUpperCase(); if(next===state[key]){syncColorPair(key);return;}
+      previousState=clone(state); state[key]=next; state.id='custom'; state.customName='自定义皮肤'; applyState(state); syncColorPair(key);
     }));
 
     const rangeMap = {
@@ -969,11 +1013,13 @@
     };
     Object.entries(rangeMap).forEach(([id,[path,parse,format]])=>{
       const el=document.getElementById(id); if(!el)return;
-      el.addEventListener('input',()=>{ setPath(state,path,parse(el.value)); state.id='custom'; state.customName='自定义皮肤'; applyState(state); const out=el.parentElement.querySelector('output'); if(out)out.textContent=format(getPath(state,path)); });
+      bindContinuousSkinEdit(el,()=>{const value=parse(el.value);return Number.isFinite(value)?value:undefined;},()=>getPath(state,path),value=>{
+        setPath(state,path,value); state.id='custom'; state.customName='自定义皮肤'; applyState(state); const out=el.parentElement.querySelector('output'); if(out)out.textContent=format(getPath(state,path));
+      });
     });
 
-    const font=document.getElementById('skinFontFamily'); if(font)font.addEventListener('change',()=>{state.fontFamily=font.value;state.id='custom';state.customName='自定义皮肤';applyState(state);});
-    const pos=document.getElementById('skinWallpaperPosition'); if(pos)pos.addEventListener('change',()=>{state.background.position=pos.value;state.id='custom';applyState(state);});
+    const font=document.getElementById('skinFontFamily'); if(font)font.addEventListener('change',()=>{if(!['system','rounded','mono'].includes(font.value)){font.value=state.fontFamily;return;}if(state.fontFamily===font.value)return;previousState=clone(state);state.fontFamily=font.value;state.id='custom';state.customName='自定义皮肤';applyState(state);});
+    const pos=document.getElementById('skinWallpaperPosition'); if(pos)pos.addEventListener('change',()=>{if(!['center','top','bottom','left','right'].includes(pos.value)){pos.value=state.background.position;return;}if(state.background.position===pos.value)return;previousState=clone(state);state.background.position=pos.value;state.id='custom';applyState(state);});
     const name=document.getElementById('skinCustomName'); if(name)name.addEventListener('input',()=>{state.customName=name.value.trim()||'我的皮肤';scheduleSave();syncShare();});
 
     const undo=document.getElementById('skinUndoButton'); if(undo)undo.addEventListener('click',()=>{if(previousState){const current=clone(state);applyState(previousState,{announce:true});previousState=current;}else toast('暂无可撤销的皮肤调整');});
@@ -1005,15 +1051,30 @@
     if(file.size>18*1024*1024){toast('图片超过 18 MB，请先压缩','error');return;}
     try{
       toast('正在优化背景图片…');
-      const data=await compressImage(file,2560,0.86); previousState=clone(state); state.background={...state.background,type:'image',value:data};state.id='custom';state.customName='自定义皮肤';applyState(state);toast('本地背景已应用','ok');
+      const data=await compressImage(file,2560,0.86);
+      previousState=clone(state);
+      const old=state.background;
+      const opacity=old.type==='none'&&old.opacity===0 ? DEFAULT_VISIBLE_BACKGROUND_OPACITY : old.opacity;
+      state.background={...old,type:'image',value:data,opacity};
+      state.id='custom';state.customName='自定义皮肤';applyState(state);toast('本地背景已应用','ok');
     }catch(err){toast(`背景处理失败：${err.message}`,'error');}
   }
 
   function compressImage(file,maxEdge=2560,quality=.86){
     return new Promise((resolve,reject)=>{
-      const img=new Image(); const url=URL.createObjectURL(file);
-      img.onload=()=>{try{let w=img.naturalWidth,h=img.naturalHeight;const scale=Math.min(1,maxEdge/Math.max(w,h));w=Math.max(1,Math.round(w*scale));h=Math.max(1,Math.round(h*scale));const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d',{alpha:false});ctx.drawImage(img,0,0,w,h);URL.revokeObjectURL(url);resolve(canvas.toDataURL('image/jpeg',quality));}catch(e){URL.revokeObjectURL(url);reject(e);}};
-      img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('无法读取图片'));}; img.src=url;
+      // The existing strict img-src allows local data URLs, not blob URLs.
+      // Read only the selected, type/size-checked File; keep decoding and
+      // compression in the browser without modifying CSP or issuing a request.
+      const reader=new FileReader();
+      reader.onerror=reader.onabort=()=>reject(new Error('无法读取图片'));
+      reader.onload=()=>{
+        if(typeof reader.result!=='string'){reject(new Error('无法读取图片'));return;}
+        const img=new Image();
+        img.onload=()=>{try{let w=img.naturalWidth,h=img.naturalHeight;const scale=Math.min(1,maxEdge/Math.max(w,h));w=Math.max(1,Math.round(w*scale));h=Math.max(1,Math.round(h*scale));const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d',{alpha:false});ctx.drawImage(img,0,0,w,h);resolve(canvas.toDataURL('image/jpeg',quality));}catch(e){reject(e);}};
+        img.onerror=()=>reject(new Error('无法读取图片'));
+        img.src=reader.result;
+      };
+      reader.readAsDataURL(file);
     });
   }
 
@@ -1023,7 +1084,11 @@
     if(name==='share')syncShare();
   }
   function openDrawer() {
-    injectDrawer(); lastFocused=document.activeElement; drawer.classList.add('is-open'); drawer.setAttribute('aria-hidden','false'); document.body.classList.add('skin-drawer-open');
+    injectDrawer();
+    // Repeating the shortcut must not replace the real opener with an
+    // element inside the modal or move the user's current modal focus.
+    if (drawer.classList.contains('is-open')) return;
+    lastFocused=document.activeElement; drawer.classList.add('is-open'); drawer.setAttribute('aria-hidden','false'); document.body.classList.add('skin-drawer-open');
     setTimeout(()=>drawer.querySelector('.skin-tab.is-active')?.focus(),20);
   }
   function closeDrawer() {
